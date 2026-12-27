@@ -617,6 +617,30 @@ TEST_CASE("A sender's transport file follows where it was told to send") {
     CHECK(active["transport_params"].asArray().front()["destination_port"].asNumber() == 5006);
 }
 
+TEST_CASE("Moving a sender keeps its source filters whole, for the new destination") {
+    ConnectionApi api;
+    ConnectionSender sender;
+    sender.id = "sender-1";
+    sender.label = "Mix A";
+    sender.sdp = kSdp +
+        "a=source-filter: incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51\r\n"
+        "a=source-filter: excl IN IP4 239.69.1.10 192.168.1.66\r\n";
+    api.addSender(sender);
+    REQUIRE(api.handle("PATCH", path("/single/senders/sender-1/staged/"),
+                       R"({"transport_params":[{"destination_ip":"239.69.1.20"}],
+                           "activation":{"mode":"activate_immediate"}})")
+                .status == 200);
+
+    const std::string file =
+        api.handle("GET", path("/single/senders/sender-1/transportfile/"), "").body;
+    CHECK(file.find("c=IN IP4 239.69.1.20") != std::string::npos);
+    CHECK(file.find("a=source-filter: incl IN IP4 239.69.1.20 192.168.1.50 192.168.1.51\r\n") !=
+          std::string::npos);
+    CHECK(file.find("a=source-filter: excl IN IP4 239.69.1.20 192.168.1.66\r\n") !=
+          std::string::npos);
+    CHECK(file.find("239.69.1.10") == std::string::npos);
+}
+
 TEST_CASE("Bulk stages every resource it names and answers for each one") {
     ConnectionApi api = apiWithOne();
 

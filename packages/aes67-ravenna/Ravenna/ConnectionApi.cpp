@@ -130,7 +130,7 @@ void followSdpToLeg(std::string& sdp, const JsonObject& leg) {
     if (destination != leg.end() && destination->second.isString() &&
         destination->second.asString() != "auto" &&
         destination->second.asString() != session->connectionAddress) {
-        session->connectionAddress = destination->second.asString();
+        session->setDestination(destination->second.asString());
         changed = true;
     }
     const auto port = leg.find("destination_port");

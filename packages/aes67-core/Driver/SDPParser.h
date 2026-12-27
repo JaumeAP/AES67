@@ -131,6 +131,10 @@ struct SDPSession {
     std::string direction{"recvonly"};  // sendonly, recvonly, sendrecv, inactive
     std::map<std::string, std::string> customAttributes;
 
+    /// Moves the stream to another destination address, and the source filters
+    /// that were about the old one with it.
+    void setDestination(const std::string& address);
+
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;

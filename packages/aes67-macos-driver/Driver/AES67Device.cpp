@@ -962,7 +962,7 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
 
     SDPSession wanted = *parsed;
     if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.connectionAddress = *patch.multicastAddress;
+        wanted.setDestination(*patch.multicastAddress);
     }
     if (patch.port.has_value()) wanted.port = *patch.port;
 
@@ -1091,7 +1091,7 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         wanted.originAddress = target.originAddress;
     }
     if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.connectionAddress = *patch.multicastAddress;
+        wanted.setDestination(*patch.multicastAddress);
     }
     if (patch.port.has_value()) {
         wanted.port = *patch.port;

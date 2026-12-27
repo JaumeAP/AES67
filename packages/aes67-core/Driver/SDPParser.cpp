@@ -446,12 +446,18 @@ std::string SDPSourceFilter::toString() const {
     return out;
 }
 
+void SDPSession::setDestination(const std::string& address) {
+    for (SDPSourceFilter& filter : sourceFilters) {
+        if (filter.destination == connectionAddress) filter.destination = address;
+    }
+    connectionAddress = address;
+}
+
 bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
     const auto filter = SDPSourceFilter::parse(value);
     if (!filter) return false;
 
-    // Only incl names a source. An excl list used to be read the same way, and
-    // the one address the description asks not to hear became its sender.
+    // Only incl names a source; excl lists who is not to be heard.
     if (!filter->exclude) session.sourceAddress = filter->sources.front();
     session.sourceFilters.push_back(*filter);
     return true;
@@ -670,11 +676,10 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
                                           session.sourceAddress) != filter.sources.end());
     }
     if (!session.sourceAddress.empty() && !sourceNamed) {
-        std::ostringstream sourceFilter;
-        sourceFilter << "a=source-filter: incl IN IP4 "
-                    << session.connectionAddress << " "
-                    << session.sourceAddress;
-        attributes.push_back(sourceFilter.str());
+        SDPSourceFilter own;
+        own.destination = session.connectionAddress;
+        own.sources = {session.sourceAddress};
+        attributes.push_back("a=source-filter: " + own.toString());
     }
 
     // PTP reference clock. The traceable form omits gmid and domain (RFC
