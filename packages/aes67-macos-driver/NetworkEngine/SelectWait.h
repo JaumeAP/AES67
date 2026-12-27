@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <poll.h>
 #include <sys/select.h>
 #include <sys/time.h>
 
@@ -67,6 +68,27 @@ inline SelectOutcome waitReadable(int maxFd, fd_set* readfds, int timeoutMs) noe
     if (ready > 0) return SelectOutcome::Ready;
     if (ready == 0) return SelectOutcome::Timeout;
     return errno == EINTR ? SelectOutcome::Interrupted : SelectOutcome::Failed;
+}
+
+/// The same answer from poll(), which a loop should prefer: it has no
+/// FD_SETSIZE, so a socket that gets a high number inside coreaudiod is waited
+/// for like any other, where addReadable() can only leave it out. The caller
+/// sets `fd` and `events`, and reads the sockets whose `revents` is not zero.
+///
+/// Failed leaves the reason in errno, EBADF for a descriptor that is not open.
+/// The kernel being short of something for a moment is one of them, so a loop
+/// that cannot be spared may wait and call again.
+inline SelectOutcome waitReadable(struct pollfd* sockets, nfds_t count, int timeoutMs) noexcept {
+    const int ready = ::poll(sockets, count, timeoutMs);
+    if (ready == 0) return SelectOutcome::Timeout;
+    if (ready < 0) return errno == EINTR ? SelectOutcome::Interrupted : SelectOutcome::Failed;
+    for (nfds_t i = 0; i < count; ++i) {
+        if ((sockets[i].revents & POLLNVAL) != 0) {
+            errno = EBADF;
+            return SelectOutcome::Failed;
+        }
+    }
+    return SelectOutcome::Ready;
 }
 
 } // namespace AES67
