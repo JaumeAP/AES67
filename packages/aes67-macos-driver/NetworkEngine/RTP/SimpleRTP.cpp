@@ -61,6 +61,10 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, const char*
         return false;
     }
 
+    // A unicast stream joins no group, and would otherwise hear on this port
+    // those of every other receiver on the host.
+    hearOwnMulticastOnly(sockfd_);
+
     // Bind to port
     struct sockaddr_in bindAddr;
     memset(&bindAddr, 0, sizeof(bindAddr));
@@ -119,7 +123,6 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, const char*
         mreq.imr_multiaddr.s_addr = inet_addr(multicastIP);
         mreq.imr_interface = ifaceAddr;
         multicastGroupAddr_.s_addr = mreq.imr_multiaddr.s_addr; // for rejoinMulticast()
-        hearOwnMulticastOnly(sockfd_);
 
         if (setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
             (void)fprintf(stderr, "AES67 RTP openReceiver: IP_ADD_MEMBERSHIP failed for %s:%u (errno=%d: %s)\n",

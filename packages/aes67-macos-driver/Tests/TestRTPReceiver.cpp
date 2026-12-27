@@ -476,17 +476,20 @@ TEST_CASE("A unicast destination opens without a group to join") {
     }
 }
 
-TEST_CASE("Two receivers on one port each hear their own group") {
-    // AES67 streams share port 5004 and differ in their group (RFC 3550 sec 11
-    // leaves the port to the session). Linux hands a socket bound to the port
-    // every group any socket of the host has joined unless told otherwise
+TEST_CASE("Two receivers on one port each hear their own stream") {
+    // AES67 streams share port 5004 and differ in their address (RFC 3550 sec
+    // 11 leaves the port to the session). Linux hands a socket bound to the
+    // port every group any socket of the host has joined unless told otherwise
     // (ip(7), IP_MULTICAST_ALL), so both receivers played both streams.
     constexpr uint16_t kPort = 45115;
+    const char* secondAddress = nullptr;
+    SUBCASE("the other one's is another group") { secondAddress = "239.255.77.79"; }
+    SUBCASE("the other one's is unicast") { secondAddress = "127.0.0.1"; }
     AES67::RTP::RTPSocket first;
     AES67::RTP::RTPSocket second;
     AES67::RTP::RTPSocket sender;
     if (!first.openReceiver("239.255.77.78", kPort, "127.0.0.1") ||
-        !second.openReceiver("239.255.77.79", kPort, "127.0.0.1") ||
+        !second.openReceiver(secondAddress, kPort, "127.0.0.1") ||
         !sender.openTransmitter("239.255.77.78", kPort, "127.0.0.1")) {
         MESSAGE("no multicast on this host; nothing was checked");
         return;
