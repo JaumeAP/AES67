@@ -1,0 +1,258 @@
+//
+// TestPTPOffsetTracker.cpp
+// AES67 Core
+//
+// When a slave is locked, by how well its offsets (IEEE 1588-2008 sec 11.2)
+// agree and never by how large they are. The two clocks are arithmetic here:
+// each case says where they start, how fast they run and how late each
+// measurement is.
+//
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "NetworkEngine/PTP/PTPOffsetTracker.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <random>
+
+using AES67::PTPOffsetTracker;
+using Outcome = PTPOffsetTracker::Outcome;
+
+namespace {
+
+constexpr int64_t kUs = 1'000;
+constexpr int64_t kMs = 1'000'000;
+constexpr int64_t kSecond = 1'000'000'000;
+constexpr int64_t kSync = kSecond / 8;  // AES67-2018 media profile: 125 ms
+/// 2026, in the nanoseconds of the slave's clock.
+constexpr int64_t kNow = 1'780'000'000 * kSecond;
+
+/// A slave `offset` ahead of its master, going `ppm` faster than it.
+struct Clocks {
+    int64_t offset{0};
+    double ppm{0.0};
+    int64_t interval{kSync};
+    int64_t time{kNow};
+    int64_t elapsed{0};
+
+    int64_t truth() const { return offset + std::llround(ppm * 1e-6 * static_cast<double>(elapsed)); }
+    Outcome next(PTPOffsetTracker& tracker, int64_t late = 0) {
+        time += interval;
+        elapsed += interval;
+        return tracker.add(time, truth() + late);
+    }
+    /// The slave's own clock is set: its time moves and the offset with it.
+    void setSlave(int64_t by) {
+        time += by;
+        offset += by;
+    }
+};
+
+/// Measurements until it is locked, or -1.
+int untilLocked(PTPOffsetTracker& tracker, Clocks& clocks, int most = 100) {
+    for (int n = 1; n <= most; ++n) {
+        clocks.next(tracker);
+        if (tracker.locked()) return n;
+    }
+    return -1;
+}
+
+}  // namespace
+
+TEST_CASE("It locks after eight that agree, whatever the size of the offset") {
+    int64_t offset = 0;
+    SUBCASE("none") {}
+    SUBCASE("a master on TAI") { offset = -37 * kSecond; }
+    SUBCASE("a slave on TAI") { offset = 37 * kSecond; }
+    SUBCASE("a master that counts from zero") { offset = kNow; }
+    SUBCASE("a slave that counts from zero") { offset = -kNow; }
+
+    PTPOffsetTracker tracker;
+    Clocks clocks;
+    clocks.offset = offset;
+    // It starts at the first one and not on its way there from zero.
+    clocks.next(tracker);
+    CHECK(tracker.offsetNs() == offset);
+    CHECK_FALSE(tracker.locked());
+    CHECK(untilLocked(tracker, clocks) == 7);
+    CHECK(tracker.offsetNs() == offset);
+    CHECK(tracker.deviationNs() == 0);
+}
+
+TEST_CASE("A drift of 200 ppm neither unlocks it nor biases it") {
+    // An average of eight would be 87.5 us behind at 8 Syncs a second.
+    for (const double ppm : {200.0, -200.0}) {
+        for (const int64_t interval : {kSecond / 16, kSync, kSecond, 2 * kSecond}) {
+            for (const int64_t offset : {int64_t{0}, -37 * kSecond, kNow}) {
+                CAPTURE(ppm);
+                CAPTURE(interval);
+                CAPTURE(offset);
+                PTPOffsetTracker tracker;
+                Clocks clocks{offset, ppm, interval};
+                REQUIRE(untilLocked(tracker, clocks) == 8);
+                int64_t worst = 0;
+                for (int i = 0; i < 5000; ++i) {
+                    REQUIRE(clocks.next(tracker) == Outcome::Agreed);
+                    REQUIRE(tracker.locked());
+                    worst = std::max<int64_t>(worst, std::llabs(tracker.offsetNs() - clocks.truth()));
+                }
+                CHECK(worst <= 1);
+                CHECK(tracker.rate() * 1e6 == doctest::Approx(ppm).epsilon(0.001));
+            }
+        }
+    }
+}
+
+TEST_CASE("Jitter is smoothed, reported, and leaves no bias behind") {
+    // Late by a tenth of a millisecond, one standard deviation, while drifting.
+    std::mt19937 random(1588);
+    std::normal_distribution<double> jitter(0.0, 100.0 * kUs);
+    PTPOffsetTracker tracker;
+    Clocks clocks{-37 * kSecond, 200.0};
+    for (int i = 0; i < 100; ++i) clocks.next(tracker, std::llround(jitter(random)));
+    REQUIRE(tracker.locked());
+
+    constexpr int kMany = 20000;
+    double error = 0.0;
+    double squares = 0.0;
+    double deviation = 0.0;
+    for (int i = 0; i < kMany; ++i) {
+        clocks.next(tracker, std::llround(jitter(random)));
+        REQUIRE(tracker.locked());
+        const auto off = static_cast<double>(tracker.offsetNs() - clocks.truth());
+        error += off / kMany;
+        squares += off * off / kMany;
+        deviation += static_cast<double>(tracker.deviationNs()) / kMany;
+    }
+    // The end of a line through n points has (4n - 2) / (n (n + 1)) of the
+    // variance of one: 0.645 of the deviation for eight.
+    CHECK(std::sqrt(squares) == doctest::Approx(64.5 * kUs).epsilon(0.05));
+    CHECK(std::abs(error) < 3.0 * kUs);
+    // Within the 4 % that the root of a mean over six degrees of freedom is low.
+    CHECK(deviation == doctest::Approx(96.0 * kUs).epsilon(0.03));
+}
+
+TEST_CASE("One that is late is left out and the lock stays") {
+    PTPOffsetTracker tracker;
+    Clocks clocks{-37 * kSecond, 50.0};
+    REQUIRE(untilLocked(tracker, clocks) == 8);
+    const int64_t before = tracker.offsetNs();
+    CHECK(clocks.next(tracker, 5 * kMs) == Outcome::LeftOut);
+    CHECK(tracker.offsetNs() == before);
+    CHECK(tracker.locked());
+    CHECK(clocks.next(tracker, 9 * kMs) == Outcome::LeftOut);
+    CHECK(clocks.next(tracker) == Outcome::Agreed);
+    CHECK(tracker.locked());
+    CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
+
+    // The tolerance is a millisecond from where the line has it.
+    PTPOffsetTracker still;
+    Clocks steady;
+    REQUIRE(untilLocked(still, steady) == 8);
+    CHECK(steady.next(still, kMs + 1) == Outcome::LeftOut);
+    CHECK(steady.next(still, kMs) == Outcome::Agreed);
+}
+
+TEST_CASE("A step is told at the third and is locked again at the eighth") {
+    int64_t step = 0;
+    bool ofTheSlave = false;
+    SUBCASE("the master forward") { step = -5 * kMs; }
+    SUBCASE("the master back") { step = 5 * kMs; }
+    SUBCASE("the master a leap second") { step = -kSecond; }
+    SUBCASE("the master starts again at zero") { step = kNow; }
+    SUBCASE("this host forward") { step = 3600 * kSecond; ofTheSlave = true; }
+    SUBCASE("this host back") { step = -3600 * kSecond; ofTheSlave = true; }
+
+    PTPOffsetTracker tracker;
+    Clocks clocks{37 * kSecond, 100.0};
+    REQUIRE(untilLocked(tracker, clocks) == 8);
+    for (int i = 0; i < 100; ++i) clocks.next(tracker);
+    if (ofTheSlave) {
+        clocks.setSlave(step);
+    } else {
+        clocks.offset += step;
+    }
+
+    CHECK(clocks.next(tracker) == Outcome::LeftOut);
+    CHECK(clocks.next(tracker) == Outcome::LeftOut);
+    CHECK(tracker.locked());
+    CHECK(clocks.next(tracker) == Outcome::Stepped);
+    CHECK_FALSE(tracker.locked());
+    // Nothing of the time before the step is in it.
+    CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
+    for (int i = 4; i <= 7; ++i) {
+        CHECK(clocks.next(tracker) == Outcome::Agreed);
+        CHECK_FALSE(tracker.locked());
+    }
+    clocks.next(tracker);
+    CHECK(tracker.locked());
+    CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
+}
+
+TEST_CASE("A first measurement that was wrong does not hold it up") {
+    PTPOffsetTracker tracker;
+    Clocks clocks{-37 * kSecond};
+    clocks.next(tracker, 20 * kMs);
+    CHECK(untilLocked(tracker, clocks) == 8);
+    CHECK(tracker.offsetNs() == clocks.offset);
+}
+
+TEST_CASE("An offset that wanders is never locked to") {
+    // Two per cent of a second either way, at random, and a sway of the same
+    // size that is smooth from one to the next.
+    std::mt19937 random(1588);
+    std::uniform_int_distribution<int64_t> anywhere(-20 * kMs, 20 * kMs);
+    PTPOffsetTracker noise;
+    PTPOffsetTracker sway;
+    Clocks a{-37 * kSecond};
+    Clocks b{-37 * kSecond};
+    for (int i = 0; i < 20000; ++i) {
+        a.next(noise, anywhere(random));
+        CHECK_FALSE(noise.locked());
+        b.next(sway, std::llround(20.0 * kMs * std::sin(2.0 * 3.14159265 * i / 16.0)));
+        CHECK_FALSE(sway.locked());
+    }
+}
+
+TEST_CASE("Nor is one that runs away in a straight line") {
+    // No crystal is a thousandth fast, let alone three.
+    PTPOffsetTracker tracker;
+    Clocks clocks{0, 3000.0};
+    CHECK(untilLocked(tracker, clocks, 1000) == -1);
+    // The same clock at a rate there is.
+    PTPOffsetTracker slower;
+    Clocks possible{0, 700.0};
+    CHECK(untilLocked(slower, possible) == 8);
+}
+
+TEST_CASE("A lock is lost when they stop agreeing with it and with each other") {
+    PTPOffsetTracker tracker;
+    Clocks clocks{kNow};
+    REQUIRE(untilLocked(tracker, clocks) == 8);
+    for (int i = 1; i <= 7; ++i) {
+        clocks.next(tracker, (i % 2 != 0 ? 1 : -1) * i * 10 * kMs);
+        CHECK(tracker.locked());
+    }
+    clocks.next(tracker, -80 * kMs);
+    CHECK_FALSE(tracker.locked());
+    CHECK(untilLocked(tracker, clocks) == 8);
+    CHECK(tracker.offsetNs() == clocks.offset);
+}
+
+TEST_CASE("The ends of the 64 bits are offsets like any other") {
+    PTPOffsetTracker tracker;
+    for (int i = 0; i < 8; ++i) tracker.add(INT64_MIN + i, INT64_MAX);
+    CHECK(tracker.locked());
+    CHECK(tracker.offsetNs() == INT64_MAX);
+    // Further away than a difference can say.
+    CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::LeftOut);
+    CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::LeftOut);
+    CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::Stepped);
+    CHECK(tracker.offsetNs() == INT64_MIN);
+    CHECK_FALSE(tracker.locked());
+
+    tracker.reset();
+    CHECK(tracker.offsetNs() == 0);
+}
