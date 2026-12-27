@@ -171,10 +171,6 @@ bool PTPMaster::createSockets() {
         int reuse = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
         setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
-        // A read follows a poll() that found something, and this bounds it
-        // when what was there turns out to be gone.
-        struct timeval tv{0, kReceiveWaitMs * 1000};
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         // The queue this master's Sync and Announce travel in. Unmarked
         // unless the configuration says otherwise.
         if (config_.dscp >= 0) {
@@ -376,7 +372,7 @@ void PTPMaster::receiveThread() {
 
         for (const struct pollfd& socket : sockets) {
             if (socket.revents == 0) continue;
-            ssize_t received = recv(socket.fd, buf, sizeof(buf), 0);
+            ssize_t received = recv(socket.fd, buf, sizeof(buf), MSG_DONTWAIT);
             if (received <= 0) continue;
 
             // Another domain's messages are not ours to judge, and with no
