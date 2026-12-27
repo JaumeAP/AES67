@@ -129,7 +129,10 @@ public:
     static std::optional<SDPSession> parseString(const std::string& sdp);
 
     /// The lines of `sdp` that describe the stream this driver would open: the
-    /// session-level ones and those of the first audio media, in order.
+    /// session-level ones and those of one audio media, in order. That media is
+    /// the first that can be opened -- a port that is not zero (RFC 3264
+    /// sec 5.1), not a=inactive, an encoding this carries -- or the first of
+    /// all when none can.
     ///
     /// Any other media goes with all its lines, wherever it stands -- the
     /// address on a video's c= is the video's (RFC 4566 sec 5.7) -- and so does
@@ -199,6 +202,12 @@ public:
     static SDPSession fromStreamInfo(const StreamInfo& info);
 
 private:
+    // Whether a stream can be opened from `media`, the lines of one audio
+    // media under the session-level ones. True as well for a media that is
+    // malformed: that is the parser's to refuse, not a reason to try the next.
+    static bool canBeOpened(const std::vector<std::string>& sessionLevel,
+                            const std::vector<std::string>& media);
+
     // Parsing helper functions
     static bool parseOriginLine(const std::string& line, SDPSession& session);
     static bool parseTimingLine(const std::string& line, SDPSession& session);

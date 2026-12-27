@@ -470,6 +470,56 @@ TEST_CASE("A v= or an o= after a media opens another description") {
     }
 }
 
+TEST_CASE("The stream is the first audio media that can be opened") {
+    // RFC 3264 sec 5.1: a media with port zero is not to be used. RFC 4566
+    // sec 6: one that is a=inactive carries nothing. And one in an encoding
+    // this does not carry is somebody else's alternative.
+    const std::string usable = "m=audio 5010 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n";
+    std::string media;
+    SUBCASE("the first has port zero") {
+        media = "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 L24/48000/8\r\n" + usable;
+    }
+    SUBCASE("the first is in another encoding") {
+        media = "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n" + usable;
+    }
+    SUBCASE("the first has a payload type nothing explains") {
+        media = "m=audio 5004 RTP/AVP 0\r\n" + usable;
+    }
+    SUBCASE("the first is inactive") { media = kAudio + "a=inactive\r\n" + usable; }
+    SUBCASE("the session is inactive and the second media is not") {
+        media = "a=inactive\r\n" + kAudio + usable + "a=recvonly\r\n";
+    }
+    SUBCASE("two in a row are not it") {
+        media = kAudio + "a=inactive\r\n" + "m=audio 0 RTP/AVP 96\r\n" + usable + kAudio;
+    }
+    const auto session = SDPParser::parseString(kSessionHead + media);
+    REQUIRE(session.has_value());
+    CHECK(session->port == 5010);
+    CHECK(session->payloadType == 97);
+    CHECK(session->numChannels == 2);
+    CHECK(session->direction == "recvonly");
+}
+
+TEST_CASE("With no audio media that can be opened, the first one is described") {
+    const std::string second = "m=audio 5010 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n";
+    // Inactive now is still the session's stream: it may start later.
+    const auto inactive = SDPParser::parseString(
+        kSessionHead + kAudio + "a=inactive\r\n" + second + "a=inactive\r\n");
+    REQUIRE(inactive.has_value());
+    CHECK(inactive->port == 5004);
+    CHECK(inactive->direction == "inactive");
+
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + "m=audio 0 RTP/AVP 96\r\na=rtpmap:96 L24/48000/8\r\n").has_value());
+    // A malformed media is a malformed description, not one to step over.
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + "m=audio 70000 RTP/AVP 96\r\na=rtpmap:96 L24/48000/8\r\n" +
+        second).has_value());
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000x/8\r\n" +
+        second).has_value());
+}
+
 TEST_CASE("A dash is no more of a session name than a space") {
     // RFC 8866 sec 5.3 recommends "s= " or "s=-" for a session with no
     // meaningful name.

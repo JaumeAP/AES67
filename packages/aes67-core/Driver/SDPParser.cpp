@@ -50,6 +50,16 @@ void replaceSessionClock(const std::string& attribute, bool& mediaNamedClock,
     mediaNamedClock = true;
 }
 
+/// The encodings a stream here can have, in the spelling everything compares.
+bool isCarriedEncoding(const std::string& encoding) {
+    return encoding == "L16" || encoding == "L24" || encoding == "AM824";
+}
+
+bool isDirection(const std::string& attribute) {
+    return attribute == "recvonly" || attribute == "sendonly" ||
+           attribute == "sendrecv" || attribute == "inactive";
+}
+
 } // namespace
 
 
@@ -76,7 +86,7 @@ std::vector<std::string> SDPSession::getValidationErrors() const {
         errors.emplace_back("Port must be non-zero");
     }
 
-    if (encoding != "L16" && encoding != "L24" && encoding != "AM824") {
+    if (!isCarriedEncoding(encoding)) {
         errors.push_back("Invalid encoding: " + encoding);
     }
 
@@ -106,27 +116,54 @@ std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
     return parseString(buffer.str());
 }
 
-std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
-    enum class Section { Session, Audio, Other };
-    Section section = Section::Session;
-    bool haveAudio = false;
+bool SDPParser::canBeOpened(const std::vector<std::string>& sessionLevel,
+                            const std::vector<std::string>& media) {
+    SDPSession session;
+    for (const std::string& line : sessionLevel) {
+        if (line.rfind("a=", 0) == 0 && isDirection(line.substr(2))) {
+            session.direction = line.substr(2);
+        }
+    }
+    for (const std::string& line : media) {
+        if (line.rfind("m=", 0) == 0) {
+            if (!parseMediaLine(line.substr(2), session)) return true;
+        } else if (line.rfind("a=rtpmap:", 0) == 0) {
+            if (!parseRTPMapAttribute(line.substr(9), session)) return true;
+        } else if (line.rfind("a=", 0) == 0 && isDirection(line.substr(2))) {
+            session.direction = line.substr(2);
+        }
+    }
+    return session.port != 0 && session.direction != "inactive" &&
+           isCarriedEncoding(session.encoding);
+}
 
+std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
     std::vector<std::string> kept;
+    std::vector<std::vector<std::string>> audio;
+    std::vector<std::string>* section = &kept;  // null in a media that is not audio
+    bool inMedia = false;
+
     for (std::string& line : splitLines(sdp)) {
         const char type = line.size() >= 2 && line[1] == '=' ? line[0] : '\0';
 
         // v= and o= belong before any media (RFC 4566 sec 5), so one after a
         // media opens another description. It is not this one's to read.
-        if ((type == 'v' || type == 'o') && section != Section::Session) break;
+        if ((type == 'v' || type == 'o') && inMedia) break;
 
         if (type == 'm') {
+            inMedia = true;
             const auto fields = fieldsOf(line.substr(2));
-            const bool audio = !fields.empty() && fields[0] == "audio" && !haveAudio;
-            section = audio ? Section::Audio : Section::Other;
-            haveAudio = haveAudio || audio;
+            section = nullptr;
+            if (!fields.empty() && fields[0] == "audio") section = &audio.emplace_back();
         }
-        if (section != Section::Other) kept.push_back(std::move(line));
+        if (section != nullptr) section->push_back(std::move(line));
     }
+
+    if (audio.empty()) return kept;
+    auto chosen = std::find_if(audio.begin(), audio.end(),
+                               [&kept](const auto& media) { return canBeOpened(kept, media); });
+    if (chosen == audio.end()) chosen = audio.begin();
+    kept.insert(kept.end(), chosen->begin(), chosen->end());
     return kept;
 }
 
@@ -363,8 +400,7 @@ bool SDPParser::parseAttributeLine(const std::string& line, SDPSession& session)
         return parsePTPRefClockAttribute(value, session);
     } else if (attribute == "mediaclk") {
         return parseMediaClockAttribute(value, session);
-    } else if (attribute == "recvonly" || attribute == "sendonly" ||
-               attribute == "sendrecv" || attribute == "inactive") {
+    } else if (isDirection(attribute)) {
         session.direction = attribute;
         return true;
     } else {
@@ -429,7 +465,7 @@ bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& sessi
     std::string upper = formatParts[0];
     std::transform(upper.begin(), upper.end(), upper.begin(),
                    [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
-    if (upper == "L16" || upper == "L24" || upper == "AM824") session.encoding = upper;
+    if (isCarriedEncoding(upper)) session.encoding = upper;
     session.sampleRate = static_cast<uint32_t>(*sampleRate);
     session.numChannels = numChannels;
 
