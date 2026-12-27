@@ -41,8 +41,18 @@ using namespace AES67;
 
 namespace {
 
-/// How long looking up a name takes.
+/// How long looking up a name takes, and how many times it was done.
 std::chrono::milliseconds lookupTakes{0};
+std::atomic<int> lookups{0};
+
+/// Makes it slow for as long as it is there.
+struct SlowLookup {
+    explicit SlowLookup(std::chrono::milliseconds time) {
+        lookups = 0;
+        lookupTakes = time;
+    }
+    ~SlowLookup() { lookupTakes = std::chrono::milliseconds(0); }
+};
 
 } // namespace
 
@@ -50,6 +60,7 @@ std::chrono::milliseconds lookupTakes{0};
 /// system's: the system's answer, after a while.
 extern "C" int getaddrinfo(const char* host, const char* service, const struct addrinfo* hints,
                            struct addrinfo** result) {
+    ++lookups;
     std::this_thread::sleep_for(lookupTakes);
     static const auto real =
         reinterpret_cast<decltype(&getaddrinfo)>(::dlsym(RTLD_NEXT, "getaddrinfo"));
@@ -372,7 +383,7 @@ TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
 }
 
 TEST_CASE("A Slow Lookup Does Not Use Up The Time For The Exchange") {
-    lookupTakes = std::chrono::milliseconds(400);
+    const SlowLookup slow(std::chrono::milliseconds(400));
     SUBCASE("http") {
         OneShotHTTP server(httpAnswer(kSDP));
         REQUIRE(server.start());
@@ -390,7 +401,8 @@ TEST_CASE("A Slow Lookup Does Not Use Up The Time For The Exchange") {
         CHECK(result.text.find("s=Studio Mic 1") != std::string::npos);
         server.stop();
     }
-    lookupTakes = std::chrono::milliseconds(0);
+    // Or the slow one was never asked, and nothing was tested.
+    REQUIRE(lookups >= 1);
 }
 
 TEST_CASE("HTTPS Says So Instead Of Failing Late") {
