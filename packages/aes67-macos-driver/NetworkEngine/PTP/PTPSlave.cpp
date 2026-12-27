@@ -607,11 +607,10 @@ void PTPSlave::storeFilteredPathDelay(int64_t delayNs) {
 namespace {
 
 // The header every peer-delay message shares. `length` is the message length
-// the type carries; `logInterval` is 0x7F for the ones the standard says
-// carry no rate.
+// the type carries.
 void BuildPeerHeader(uint8_t* msg, PTPMessageType type, size_t length,
                      uint8_t domain, const PTPPortIdentity& source,
-                     uint16_t sequenceId, int8_t logInterval, bool twoStep) {
+                     uint16_t sequenceId, bool twoStep) {
     std::memset(msg, 0, length);
     msg[0] = static_cast<uint8_t>(type);
     msg[1] = kPTPVersion;
@@ -625,7 +624,7 @@ void BuildPeerHeader(uint8_t* msg, PTPMessageType type, size_t length,
     msg[30] = static_cast<uint8_t>((sequenceId >> 8) & 0xFF);
     msg[31] = static_cast<uint8_t>(sequenceId & 0xFF);
     msg[32] = 5;                     // controlField: "all others", Table 23
-    msg[33] = static_cast<uint8_t>(logInterval);
+    msg[33] = 0x7F;                  // logMessageInterval: none of them carries one, Table 24
 }
 
 void WriteTimestamp(uint8_t* msg, size_t offset, uint64_t nanoseconds) {
@@ -660,7 +659,7 @@ PTPSlave::PdelayReqMessage PTPSlave::beginPdelayReq(const std::function<uint64_t
     std::lock_guard<std::mutex> lock(pdelayMutex_);
     BuildPeerHeader(msg.data(), PTPMessageType::Pdelay_Req, msg.size(),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
-                    ++pdelayReqSequenceId_, config_.logMinPdelayReqInterval, false);
+                    ++pdelayReqSequenceId_, false);
     // originTimestamp is left zero: t1 is our own send time, taken below, and
     // the responder never reads the field (sec 11.4.2).
 
@@ -707,7 +706,7 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     uint8_t resp[kMinPdelayRespSize];
     BuildPeerHeader(resp, PTPMessageType::Pdelay_Resp, sizeof(resp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
-                    request.sequenceId, 0x7F, true);
+                    request.sequenceId, true);
     WriteTimestamp(resp, kTimestampOffset, receiptTimeNs);   // t2
     WritePortIdentity(resp, kRequestingPortOffset, request.sourcePortIdentity);
 
@@ -729,7 +728,7 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     uint8_t followUp[kMinPdelayRespSize];
     BuildPeerHeader(followUp, PTPMessageType::Pdelay_Resp_FU, sizeof(followUp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
-                    request.sequenceId, 0x7F, false);
+                    request.sequenceId, false);
     WriteTimestamp(followUp, kTimestampOffset, t3);
     WritePortIdentity(followUp, kRequestingPortOffset,
                       request.sourcePortIdentity);

@@ -440,6 +440,7 @@ TEST_CASE("A Pdelay_Req is whole before it leaves, and each answer has its own t
     CHECK(timesRead == 1);
     CHECK((first[0] & 0x0F) == 2);
     CHECK(first[3] == 54);
+    CHECK(first[33] == 0x7F);  // logMessageInterval, Table 24
 
     // The answer is there at once. A link of 700 ns.
     deliverEvent(slave, answerTo(first), t1 + 1400);
