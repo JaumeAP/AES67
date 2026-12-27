@@ -16,6 +16,7 @@ on:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-profiles/**'
       - 'packages/t41-ptp'
+      - 'external/doctest'
       - 'scripts/check-tidy.sh'
       - '.github/workflows/linux-audio.yml'
   pull_request:
@@ -28,6 +29,7 @@ on:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-profiles/**'
       - 'packages/t41-ptp'
+      - 'external/doctest'
       - 'scripts/check-tidy.sh'
       - '.github/workflows/linux-audio.yml'
 

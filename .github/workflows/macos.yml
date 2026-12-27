@@ -23,6 +23,7 @@ on:
       - 'packages/aes67-profiles/**'
       - 'packages/aes67-ravenna/**'
       - 'packages/t41-ptp'
+      - 'external/doctest'
       - '.github/workflows/macos.yml'
   pull_request:
     paths:
@@ -33,6 +34,7 @@ on:
       - 'packages/aes67-profiles/**'
       - 'packages/aes67-ravenna/**'
       - 'packages/t41-ptp'
+      - 'external/doctest'
       - '.github/workflows/macos.yml'
 
 jobs:
