@@ -11,6 +11,7 @@
 
 #include "Service.h"
 #include "support/FakeParts.h"
+#include "support/LoopbackMulticast.h"
 
 #include <netinet/in.h>
 #include <sys/resource.h>
@@ -25,6 +26,8 @@
 using namespace AES67;
 using namespace AES67::LinuxAudio;
 using namespace AES67::LinuxAudio::Test;
+using TestSupport::noMulticast;
+using TestSupport::sendToGroup;
 
 namespace {
 
@@ -115,51 +118,6 @@ std::string stateOf(const std::vector<StreamStatus>& streams, const std::string&
         if (stream.name == name) return stream.state;
     }
     return "not there";
-}
-
-/// Sends this over the loopback to a group, once.
-void sendToGroup(uint32_t address, uint16_t port, const std::string& packet) {
-    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    REQUIRE(fd >= 0);
-    in_addr loopback{};
-    loopback.s_addr = htonl(INADDR_LOOPBACK);
-    ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback));
-    sockaddr_in group{};
-    group.sin_family = AF_INET;
-    group.sin_port = htons(port);
-    group.sin_addr.s_addr = htonl(address);
-    (void)::sendto(fd, packet.data(), packet.size(), 0,
-                   reinterpret_cast<const sockaddr*>(&group), sizeof(group));
-    ::close(fd);
-}
-
-/// Not every machine carries multicast on its loopback; one that does not has
-/// nothing to say here. Asked of plain sockets, so that a service which hears
-/// nothing is not taken for such a machine.
-bool noMulticast() {
-    static const bool none = [] {
-        constexpr uint32_t kGroup = 0xEFFF50FA;  // 239.255.80.250
-        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-        sockaddr_in here{};
-        here.sin_family = AF_INET;
-        here.sin_addr.s_addr = htonl(INADDR_ANY);
-        socklen_t size = sizeof(here);
-        ip_mreq membership{};
-        membership.imr_multiaddr.s_addr = htonl(kGroup);
-        membership.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
-        const timeval patience{1, 0};
-        REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&here), sizeof(here)) == 0);
-        REQUIRE(::getsockname(fd, reinterpret_cast<sockaddr*>(&here), &size) == 0);
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
-        ::setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
-        sendToGroup(kGroup, ntohs(here.sin_port), "x");
-        char byte = 0;
-        const bool heard = ::recv(fd, &byte, 1, 0) == 1;
-        ::close(fd);
-        return !heard;
-    }();
-    if (none) MESSAGE("no multicast over the loopback on this host; nothing was checked");
-    return none;
 }
 
 }  // namespace

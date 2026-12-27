@@ -146,7 +146,7 @@ if(BUILD_TESTS)
         # called Resampler, Settings and so on.
         function(add_audiod_test suite label library)
             add_executable(TestAudiod${suite} Tests/Test${suite}.cpp)
-            target_include_directories(TestAudiod${suite} PRIVATE Tests)
+            target_include_directories(TestAudiod${suite} PRIVATE Tests ../aes67-core/Tests)
             target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
             add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
