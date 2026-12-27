@@ -12,6 +12,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -486,6 +487,16 @@ TEST_CASE("The stream is the first audio media that can be opened") {
     SUBCASE("the first has a payload type nothing explains") {
         media = "m=audio 5004 RTP/AVP 0\r\n" + usable;
     }
+    SUBCASE("the first has a clock rate of nothing") {
+        media = "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n" + usable;
+    }
+    SUBCASE("the first is one this cannot decode") {
+        media = "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 AM824/48000/2\r\n" + usable;
+    }
+    SUBCASE("the first is on IPv6") {
+        media = "m=audio 5004 RTP/AVP 96\r\nc=IN IP6 FF15::101\r\na=rtpmap:96 L24/48000/8\r\n" +
+                usable;
+    }
     SUBCASE("the first is inactive") { media = kAudio + "a=inactive\r\n" + usable; }
     SUBCASE("the session is inactive and the second media is not") {
         media = "a=inactive\r\n" + kAudio + usable + "a=recvonly\r\n";
@@ -519,6 +530,59 @@ TEST_CASE("With no audio media that can be opened, the first one is described") 
     CHECK_FALSE(SDPParser::parseString(
         kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000x/8\r\n" +
         second).has_value());
+}
+
+TEST_CASE("A stream only another receiver could open is still described") {
+    // Preferring L16 and L24 on IPv4 is a choice between streams, not a rule
+    // about what a description may say.
+    for (const std::string media :
+         {"m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 AM824/48000/2\r\n",
+          "m=audio 5004 RTP/AVP 96\r\nc=IN IP6 FF15::101\r\na=rtpmap:96 L24/48000/2\r\n"}) {
+        CAPTURE(media);
+        const auto session = SDPParser::parseString(
+            kSessionHead + kAudio + "a=inactive\r\n" + media + "m=audio 0 RTP/AVP 10\r\n");
+        REQUIRE(session.has_value());
+        CHECK(session->port == 5004);
+        CHECK(session->numChannels == 2);
+        CHECK(session->direction == "recvonly");
+    }
+}
+
+TEST_CASE("The lines a listing reads are those of the stream that is opened") {
+    std::string audio;
+    for (const std::string& line : SDPParser::streamLines(
+             kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n" +
+             "m=audio 5010 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")) {
+        if (line.rfind("m=", 0) == 0) audio += line;
+    }
+    CHECK(audio == "m=audio 5010 RTP/AVP 97");
+}
+
+TEST_CASE("Choosing among many media costs what reading them costs") {
+    // Each of these is a megabyte. Reading the session's part again for every
+    // media made the first take tens of seconds; read once, it takes well
+    // under one, so the bound can leave room for the slowest build there is.
+    constexpr size_t kHalf = 512 * 1024;
+    const auto repeated = [](const std::string& lines) {
+        std::string text;
+        while (text.size() < kHalf) text += lines;
+        return text;
+    };
+    std::string sdp;
+    SUBCASE("many session lines, and media with port zero") {
+        sdp = kSessionHead + repeated("a=\n") + repeated("m=audio 0 x 0\n");
+    }
+    SUBCASE("a long session, and media that fail only at the last check") {
+        sdp = kSessionHead + "i=" + std::string(kHalf, 'x') + "\r\n" +
+              repeated("m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n");
+    }
+    SUBCASE("a long name, and no address for any media") {
+        sdp = "v=0\r\ns=" + std::string(kHalf, 'x') + "\r\n" +
+              repeated("m=audio 5004 RTP/AVP 10\r\n");
+    }
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(SDPParser::parseString(sdp).has_value());
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
 }
 
 TEST_CASE("A dash is no more of a session name than a space") {

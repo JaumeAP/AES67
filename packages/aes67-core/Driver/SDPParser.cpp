@@ -125,31 +125,9 @@ std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
     return parseString(buffer.str());
 }
 
-bool SDPParser::canBeOpened(const std::vector<std::string>& sessionLevel,
-                            const std::vector<std::string>& media) {
-    SDPSession session;
-    for (const std::string& line : sessionLevel) {
-        if (line.rfind("a=", 0) == 0 && isDirection(line.substr(2))) {
-            session.direction = line.substr(2);
-        }
-    }
-    for (const std::string& line : media) {
-        if (line.rfind("m=", 0) == 0) {
-            if (!parseMediaLine(line.substr(2), session)) return true;
-        } else if (line.rfind("a=rtpmap:", 0) == 0) {
-            if (!parseRTPMapAttribute(line.substr(9), session)) return true;
-        } else if (line.rfind("a=", 0) == 0 && isDirection(line.substr(2))) {
-            session.direction = line.substr(2);
-        }
-    }
-    return session.port != 0 && session.direction != "inactive" &&
-           isCarriedEncoding(session.encoding);
-}
-
-std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
-    std::vector<std::string> kept;
-    std::vector<std::vector<std::string>> audio;
-    std::vector<std::string>* section = &kept;  // null in a media that is not audio
+SDPParser::Sections SDPParser::splitSections(const std::string& sdp) {
+    Sections sections;
+    std::vector<std::string>* section = &sections.session;  // null in a media that is not audio
     bool inMedia = false;
 
     for (std::string& line : splitLines(sdp)) {
@@ -163,17 +141,48 @@ std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
             inMedia = true;
             const auto fields = fieldsOf(line.substr(2));
             section = nullptr;
-            if (!fields.empty() && fields[0] == "audio") section = &audio.emplace_back();
+            if (!fields.empty() && fields[0] == "audio") section = &sections.audio.emplace_back();
         }
         if (section != nullptr) section->push_back(std::move(line));
     }
+    return sections;
+}
 
-    if (audio.empty()) return kept;
-    auto chosen = std::find_if(audio.begin(), audio.end(),
-                               [&kept](const auto& media) { return canBeOpened(kept, media); });
-    if (chosen == audio.end()) chosen = audio.begin();
-    kept.insert(kept.end(), chosen->begin(), chosen->end());
-    return kept;
+size_t SDPParser::chooseMedia(const SDPSession& base, const Sections& sections) {
+    // Every media is read over what the session says, but over a copy of only
+    // the part that decides: a whole one for each media would cost the square
+    // of the description's length. That the session has a name decides, and not
+    // which. The address is a host name at most, so it is short.
+    SDPSession deciding;
+    if (!base.sessionName.empty()) deciding.sessionName = "-";
+    deciding.connectionNetwork = base.connectionNetwork;
+    deciding.connectionAddress = base.connectionAddress;
+    deciding.direction = base.direction;
+
+    std::optional<size_t> second;
+    for (size_t i = 0; i < sections.audio.size(); ++i) {
+        SDPSession session = deciding;
+        // A malformed media is the parser's to refuse, not one to step over.
+        if (!readLines(sections.audio[i], session).empty()) return i;
+        if (session.direction == "inactive" || !session.isValid()) continue;
+        if (session.connectionNetwork == "IP4" &&
+            (session.encoding == "L16" || session.encoding == "L24")) {
+            return i;
+        }
+        if (!second) second = i;
+    }
+    return second.value_or(0);
+}
+
+std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
+    Sections sections = splitSections(sdp);
+    if (!sections.audio.empty()) {
+        SDPSession base;
+        (void)readLines(sections.session, base);
+        const auto& chosen = sections.audio[chooseMedia(base, sections)];
+        sections.session.insert(sections.session.end(), chosen.begin(), chosen.end());
+    }
+    return std::move(sections.session);
 }
 
 std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
@@ -183,11 +192,30 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
         return std::nullopt;
     };
 
+    const Sections sections = splitSections(sdp);
     SDPSession session;
+    std::string malformed = readLines(sections.session, session);
+    if (!malformed.empty()) return refuse(malformed);
+
+    // Without an audio media everything the stream is made of is still this
+    // struct's defaults, which nobody described.
+    if (sections.audio.empty()) return refuse("no audio media (m=audio)");
+
+    malformed = readLines(sections.audio[chooseMedia(session, sections)], session);
+    if (!malformed.empty()) return refuse(malformed);
+
+    const auto errors = session.getValidationErrors();
+    if (!errors.empty()) return refuse(printable(errors.front()));
+
+    return session;
+}
+
+std::string SDPParser::readLines(const std::vector<std::string>& lines, SDPSession& session) {
+    std::string malformed;
     bool inMedia = false;
     bool mediaNamedClock = false;
 
-    for (const auto& line : streamLines(sdp)) {
+    for (const auto& line : lines) {
         if (line.empty() || line[0] == '#') {
             continue;  // Skip empty lines and comments
         }
@@ -260,18 +288,11 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
                 break;
         }
 
-        if (expected != nullptr) {
-            return refuse("line \"" + printable(line) + "\": expected " + expected);
+        if (expected != nullptr && malformed.empty()) {
+            malformed = "line \"" + printable(line) + "\": expected " + expected;
         }
     }
-
-    // Validate parsed session. Without an audio media everything the stream is
-    // made of is still this struct's defaults, which nobody described.
-    if (!inMedia) return refuse("no audio media (m=audio)");
-    const auto errors = session.getValidationErrors();
-    if (!errors.empty()) return refuse(printable(errors.front()));
-
-    return session;
+    return malformed;
 }
 
 bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {

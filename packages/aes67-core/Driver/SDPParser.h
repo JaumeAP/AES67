@@ -133,9 +133,9 @@ public:
 
     /// The lines of `sdp` that describe the stream this driver would open: the
     /// session-level ones and those of one audio media, in order. That media is
-    /// the first that can be opened -- a port that is not zero (RFC 3264
-    /// sec 5.1), not a=inactive, an encoding this carries -- or the first of
-    /// all when none can.
+    /// the first that is valid and not a=inactive, with L16 or L24 on IPv4,
+    /// which is what a receiver here opens, before anything else; or the first
+    /// of all when none is. A port of zero is not valid (RFC 3264 sec 5.1).
     ///
     /// Any other media goes with all its lines, wherever it stands -- the
     /// address on a video's c= is the video's (RFC 4566 sec 5.7) -- and so does
@@ -205,11 +205,23 @@ public:
     static SDPSession fromStreamInfo(const StreamInfo& info);
 
 private:
-    // Whether a stream can be opened from `media`, the lines of one audio
-    // media under the session-level ones. True as well for a media that is
-    // malformed: that is the parser's to refuse, not a reason to try the next.
-    static bool canBeOpened(const std::vector<std::string>& sessionLevel,
-                            const std::vector<std::string>& media);
+    // One description by its parts: the session-level lines, and those of each
+    // audio media. No other media is kept.
+    struct Sections {
+        std::vector<std::string> session;
+        std::vector<std::vector<std::string>> audio;
+    };
+    static Sections splitSections(const std::string& sdp);
+
+    // Which of the audio media, of which there is at least one, is the stream:
+    // see streamLines(). `base` is what the session-level lines say. The choice
+    // stops at a media that is malformed, for the parser to refuse.
+    static size_t chooseMedia(const SDPSession& base, const Sections& sections);
+
+    // Reads the lines of one part into `session`. Returns what is wrong with
+    // the first malformed one, empty when none is. The rest are still read,
+    // since streamLines() also serves descriptions that are refused.
+    static std::string readLines(const std::vector<std::string>& lines, SDPSession& session);
 
     // Parsing helper functions
     static bool parseOriginLine(const std::string& line, SDPSession& session);
