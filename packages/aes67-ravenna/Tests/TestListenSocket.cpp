@@ -179,9 +179,9 @@ TEST_CASE("A request that does not come whole reaches no handler") {
     using AES67::TestSupport::askOnce;
     const auto status = [](const std::string& answer) { return answer.substr(0, 12); };
     std::atomic<int> handled{0};
-    HttpServer http([&handled](const std::string&, const std::string&, const std::string&) {
+    HttpServer http([&handled](const std::string&, const std::string&, const std::string& body) {
         ++handled;
-        return ApiResponse{200, "text/plain", "done"};
+        return ApiResponse{200, "text/plain", "[" + body + "]"};
     });
     std::string error;
     REQUIRE(http.start(0, error));
@@ -197,6 +197,9 @@ TEST_CASE("A request that does not come whole reaches no handler") {
     CHECK(patched("-1", "{}") == "HTTP/1.1 400");
     CHECK(patched("two", "{}") == "HTTP/1.1 400");
     CHECK(patched("", "{}") == "HTTP/1.1 400");
+    // RFC 9112 sec 6.3 and 6.1: two lengths, and a coding this does not read.
+    CHECK(patched("2\r\nContent-Length: 3", "{}") == "HTTP/1.1 400");
+    CHECK(patched("2\r\nTransfer-Encoding: chunked", "{}") == "HTTP/1.1 501");
     CHECK(status(askOnce(http.port(), "PATCH /x HTTP/1.1\nContent-Length: 3\n\n{}")) ==
           "HTTP/1.1 408");
     CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\r\n")) == "HTTP/1.1 408");
@@ -211,7 +214,11 @@ TEST_CASE("A request that does not come whole reaches no handler") {
     CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\r\n"
                                       "X-Uncompressed-Content-Length: 500\r\n\r\n")) ==
           "HTTP/1.1 200");
-    CHECK(handled.load() == 3);
+    CHECK(patched("2\r\nContent-Length: 2", "{}") == "HTTP/1.1 200");
+    CHECK(handled.load() == 4);
+    // The body is as long as it said, whatever comes with it.
+    CHECK(askOnce(http.port(), patch + "2\r\n\r\n{}GET /y").find("\r\n\r\n[{}]") !=
+          std::string::npos);
 
     const SessionCatalogue catalogue;
     RtspServer rtsp(catalogue);
@@ -220,6 +227,25 @@ TEST_CASE("A request that does not come whole reaches no handler") {
     const std::string describe = "DESCRIBE /by-name/Mic RTSP/1.0\r\nCSeq: 1\r\n";
     CHECK(askOnce(rtsp.port(), describe) == "");
     CHECK(askOnce(rtsp.port(), describe + "\r\n") != "");
+}
+
+TEST_CASE("A client that falls silent holds up the next one for a moment only") {
+    HttpServer server(noHandler());
+    std::string error;
+    REQUIRE(server.start(0, error));
+    const Serving serving(server);
+    const int silent =
+        AES67::TestSupport::askWithoutReading(server.port(), "GET /x HTTP/1.1\r\n");
+    REQUIRE(silent >= 0);
+    const auto begun = std::chrono::steady_clock::now();
+    const std::string answer =
+        AES67::TestSupport::askOnce(server.port(), "GET /x HTTP/1.1\r\n\r\n");
+    const auto took = std::chrono::steady_clock::now() - begun;
+    ::close(silent);
+    CHECK(answer.rfind("HTTP/1.1 ", 0) == 0);
+    // 0.3 s for its request and 0.2 s for what it may still send, and not the
+    // whole second the answer has.
+    CHECK(took < std::chrono::milliseconds(1200));
 }
 
 TEST_CASE("The RTSP server forgets its port the same way") {

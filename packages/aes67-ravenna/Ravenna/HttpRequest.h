@@ -33,7 +33,7 @@ std::optional<std::string> headerValue(const std::string& text, const std::strin
 std::optional<size_t> digitsOnly(const std::string& text);
 
 struct ReceivedRequest {
-    std::string text;   ///< Empty when the client said nothing at all.
+    std::string text;   ///< Up to the end of its body. Empty when nothing came.
     size_t bodyAt{0};   ///< Where the body begins, when it is whole.
     int refusal{0};     ///< 0 when it is whole, or else the status to answer.
 };
@@ -41,12 +41,15 @@ struct ReceivedRequest {
 /// Reads one request: the headers, and as much body as Content-Length says. It
 /// is refused, and nothing may act on it, when it does not come whole by the
 /// deadline or without a silence of `silenceMs` (408), when it is longer than
-/// `most` or says so (413), and when its length is not a number (400).
+/// `most` or says so (413), when its length is not one number (400), and when
+/// its body is in a transfer coding, which this reads none of (501, RFC 9112
+/// sec 6.1).
 ReceivedRequest receiveRequest(int fd, SocketDeadline deadline, int silenceMs, size_t most);
 
 /// Ends what is sent and reads what is still coming, until the client closes or
-/// the deadline. Closing a socket with something unread resets the connection,
-/// and the client may lose the answer with it (RFC 9112 sec 9.6).
+/// is silent for a moment, or the deadline. Closing a socket with something
+/// unread resets the connection, and the client may lose the answer with it
+/// (RFC 9112 sec 9.6).
 void finishSending(int fd, SocketDeadline deadline);
 
 } // namespace AES67::Ravenna

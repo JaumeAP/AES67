@@ -11,8 +11,46 @@
 
 #include <algorithm>
 #include <limits>
+#include <vector>
 
 namespace AES67::Ravenna {
+namespace {
+
+/// How long a client may say nothing while finishSending() waits for it: what
+/// it had on its way is there by then, and a server's only thread waits too.
+constexpr int kFinishSilenceMs = 200;
+
+/// What every line of that header says, in their order.
+std::vector<std::string> headerValues(const std::string& text, const std::string& name) {
+    std::vector<std::string> values;
+    const std::string wanted = lowered(name);
+    const size_t end = std::min(endOfHeaders(text), text.size());
+    size_t lineStart = text.find('\n');
+    while (lineStart != std::string::npos && ++lineStart < end) {
+        const size_t lineEnd = text.find('\n', lineStart);
+        const std::string line = text.substr(lineStart, std::min(lineEnd, end) - lineStart);
+        const size_t colon = line.find(':');
+        if (colon != std::string::npos && lowered(trimmed(line.substr(0, colon))) == wanted) {
+            values.push_back(trimmed(line.substr(colon + 1)));
+        }
+        lineStart = lineEnd;
+    }
+    return values;
+}
+
+/// How long the body is, or nothing when that is not a number or two different
+/// ones (RFC 9112 sec 6.3).
+std::optional<size_t> bodyLength(const std::string& text) {
+    const std::vector<std::string> stated = headerValues(text, "Content-Length");
+    if (stated.empty()) return 0;
+    const std::optional<size_t> length = digitsOnly(stated.front());
+    const bool isOne = std::all_of(stated.begin(), stated.end(), [&](const std::string& other) {
+        return digitsOnly(other) == length;
+    });
+    return isOne ? length : std::nullopt;
+}
+
+} // namespace
 
 size_t endOfHeaders(const std::string& text) {
     for (size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', end + 1)) {
@@ -23,19 +61,9 @@ size_t endOfHeaders(const std::string& text) {
 }
 
 std::optional<std::string> headerValue(const std::string& text, const std::string& name) {
-    const std::string wanted = lowered(name);
-    const size_t end = std::min(endOfHeaders(text), text.size());
-    size_t lineStart = text.find('\n');
-    while (lineStart != std::string::npos && ++lineStart < end) {
-        const size_t lineEnd = text.find('\n', lineStart);
-        const std::string line = text.substr(lineStart, std::min(lineEnd, end) - lineStart);
-        const size_t colon = line.find(':');
-        if (colon != std::string::npos && lowered(trimmed(line.substr(0, colon))) == wanted) {
-            return trimmed(line.substr(colon + 1));
-        }
-        lineStart = lineEnd;
-    }
-    return std::nullopt;
+    const std::vector<std::string> values = headerValues(text, name);
+    if (values.empty()) return std::nullopt;
+    return values.front();
 }
 
 std::optional<size_t> digitsOnly(const std::string& text) {
@@ -70,18 +98,22 @@ ReceivedRequest receiveRequest(int fd, SocketDeadline deadline, int silenceMs, s
             if (text.size() >= most) return refused(413);
             continue;
         }
-        const std::optional<size_t> length =
-            digitsOnly(headerValue(text, "Content-Length").value_or("0"));
+        if (headerValue(text, "Transfer-Encoding")) return refused(501);
+        const std::optional<size_t> length = bodyLength(text);
         if (!length) return refused(400);
         if (request.bodyAt > most || *length > most - request.bodyAt) return refused(413);
-        if (text.size() - request.bodyAt >= *length) return request;
+        if (text.size() - request.bodyAt >= *length) {
+            text.resize(request.bodyAt + *length);
+            return request;
+        }
     }
 }
 
 void finishSending(int fd, SocketDeadline deadline) {
     ::shutdown(fd, SHUT_WR);
     char buffer[4096];
-    while (receiveBefore(deadline, fd, buffer, sizeof(buffer)) > 0) {
+    while (receiveBefore(std::min(deadline, deadlineAfter(kFinishSilenceMs)), fd, buffer,
+                         sizeof(buffer)) > 0) {
     }
 }
 
