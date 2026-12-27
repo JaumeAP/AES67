@@ -3,23 +3,27 @@
 // AES67 core
 //
 // The rate the playing thread runs at (RateMatcher), what it does at the ends
-// of the device's ring (RingGuard), and both together with PlayoutCursor over
-// several minutes of a stream. The minutes are counted and not waited for: no
-// clock, no thread and no socket.
+// of the device's ring (RingGuard), and both over several minutes of a stream,
+// with the schedule the receiver plays by (PlayoutSchedule). The minutes are
+// counted and not waited for: no clock, no thread and no socket.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
 #include "NetworkEngine/RTP/PlayoutCursor.h"
+#include "NetworkEngine/RTP/PlayoutSchedule.h"
 #include "NetworkEngine/RTP/RateMatcher.h"
 #include "NetworkEngine/RTP/RingGuard.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 using AES67::RTP::PlayoutCursor;
+using AES67::RTP::PlayoutSchedule;
 using AES67::RTP::RateMatcher;
 using AES67::RTP::RingGuard;
 
@@ -66,8 +70,8 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
     const double sentEvery = packetTime / (1.0 + ppm * 1e-6);
     const double readEvery = kBlock / kRate;
 
-    PlayoutCursor cursor(kCushion, kSlots);
-    RateMatcher matcher(kCushion);
+    PlayoutSchedule schedule(kCushion, kSlots,
+                             std::chrono::nanoseconds(std::llround(packetTime * 1e9)));
     RingGuard guard(kRing);
     Outcome outcome;
 
@@ -91,16 +95,14 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
         }
         while (arrival(sent) <= due) ++sent;
 
-        const PlayoutCursor::Step step = cursor.next(sent, /*runStart=*/1);
+        const PlayoutSchedule::Turn turn = schedule.next(sent, /*runStart=*/1);
+        const PlayoutCursor::Step& step = turn.step;
         const bool settled = due > kSettled;
         if (settled && step.skipped) ++outcome.skips;
         if (settled && step.action == PlayoutCursor::Action::Underrun) ++outcome.dry;
-        if (step.action != PlayoutCursor::Action::Wait) {
-            matcher.observe(step.waiting);
-            if (settled) {
-                outcome.fewest = std::min(outcome.fewest, step.waiting);
-                outcome.most = std::max(outcome.most, step.waiting);
-            }
+        if (settled && step.action != PlayoutCursor::Action::Wait) {
+            outcome.fewest = std::min(outcome.fewest, step.waiting);
+            outcome.most = std::max(outcome.most, step.waiting);
         }
         const size_t length = static_cast<size_t>(frames);
         if (step.action == PlayoutCursor::Action::Play && !guarded) {
@@ -111,7 +113,8 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
             REQUIRE(ring <= kRing);
             if (settled && (write.underrun || write.overrun)) outcome.recoveries.push_back(due);
         }
-        due += packetTime * (1.0 + sign * matcher.adjustment());
+        const double interval = std::chrono::duration<double>(turn.untilNext).count();
+        due += packetTime + sign * (interval - packetTime);
     }
     return outcome;
 }

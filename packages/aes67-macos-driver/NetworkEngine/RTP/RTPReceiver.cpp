@@ -347,7 +347,8 @@ void RTPReceiver::consumeLoop() {
     // using sleep_until (mirrors RTPTransmitter::transmitLoop pattern).
     //
     // It walks the positions SequenceTracker hands out, which are contiguous
-    // whatever the sender does, and PlayoutCursor says what to do at each one.
+    // whatever the sender does, and PlayoutSchedule says what to do at each one
+    // and when the next is due.
     // Three words pass between the two threads, and each has one writer:
     //
     //   runStart_         receive thread: where the latest run of packets
@@ -371,27 +372,22 @@ void RTPReceiver::consumeLoop() {
     // While the cushion fills, at the start and at every new run, Core Audio
     // reads empty ring buffers and fills silence (existing AES67IOHandler
     // behavior).
-    RTP::PlayoutCursor cursor(prefillPacketCount_, jitterBuffer_.getMaxBufferSize());
+    RTP::PlayoutSchedule schedule(prefillPacketCount_, jitterBuffer_.getMaxBufferSize(),
+                                  packetInterval_);
 
     // Target absolute wall-clock times so we don't accumulate drift from
     // variable decode/write latency. This is the same pattern used by
     // RTPTransmitter::transmitLoop().
     auto nextConsumeTime = std::chrono::steady_clock::now();
 
-    RTP::RateMatcher rate(prefillPacketCount_);
-
     while (running_) {
         std::this_thread::sleep_until(nextConsumeTime);
 
-        // Advance target time (with rate adjustment applied)
-        auto adjustedInterval = std::chrono::nanoseconds(
-            static_cast<int64_t>(packetInterval_.count() * (1.0 + rate.adjustment()))
-        );
-        nextConsumeTime += adjustedInterval;
-
         const uint64_t newest = newestPosition_.load(std::memory_order_acquire);
-        const RTP::PlayoutCursor::Step step =
-            cursor.next(newest, runStart_.load(std::memory_order_relaxed));
+        const RTP::PlayoutSchedule::Turn turn =
+            schedule.next(newest, runStart_.load(std::memory_order_relaxed));
+        const RTP::PlayoutCursor::Step& step = turn.step;
+        nextConsumeTime += turn.untilNext;
         if (step.skipped) stats_.overruns.fetch_add(1, std::memory_order_relaxed);
 
         const bool plays = step.action == RTP::PlayoutCursor::Action::Play;
@@ -404,10 +400,9 @@ void RTPReceiver::consumeLoop() {
 
         // Every position before this one is settled now, one way or the
         // other: a packet for one that is still on its way is too late.
-        playingPosition_.store(cursor.playing(), std::memory_order_release);
+        playingPosition_.store(schedule.playing(), std::memory_order_release);
 
         if (step.action == RTP::PlayoutCursor::Action::Wait) continue;
-        rate.observe(step.waiting);
 
         if (step.action == RTP::PlayoutCursor::Action::Underrun) {
             stats_.underruns.fetch_add(1, std::memory_order_relaxed);
