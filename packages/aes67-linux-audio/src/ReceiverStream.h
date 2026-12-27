@@ -29,7 +29,7 @@ public:
     /// `card` is what was asked for: a card that is not there yet does not
     /// keep a stream from being received.
     ReceiverStream(ReceiverSettings settings, const CardSettings& card, PlaybackEngine& engine,
-                   Rings& rings, std::string interfaceIP, DescriptionSource::Announced announced);
+                   Rings& rings, std::string interfaceIP, const SessionBook* book);
     ~ReceiverStream();
     ReceiverStream(const ReceiverStream&) = delete;
     ReceiverStream& operator=(const ReceiverStream&) = delete;

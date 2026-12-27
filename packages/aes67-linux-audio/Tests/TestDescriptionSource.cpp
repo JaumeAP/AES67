@@ -34,17 +34,31 @@ SDPSession announcedAs(const std::string& name, const std::string& group,
     return made;
 }
 
+/// These sessions, each heard from the host it names as its origin.
+std::vector<SAPAnnouncement> heard(const std::vector<SDPSession>& sessions) {
+    std::vector<SAPAnnouncement> made;
+    for (const SDPSession& session : sessions) {
+        SAPAnnouncement one;
+        one.sessionDescription = SDPParser::generate(session);
+        one.sourceAddress = session.originAddress;
+        made.push_back(std::move(one));
+    }
+    return made;
+}
+
 }  // namespace
 
 TEST_CASE("A session is waited for by its name, and followed where it goes") {
     std::vector<SDPSession> announced{announcedAs("Other", "239.1.1.1")};
-    DescriptionSource source(DescribedBy::Session, "Studio A",
-                             [&]() -> const std::vector<SDPSession>& { return announced; });
+    SessionBook book("127.0.0.1");
+    book.read(heard(announced));
+    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     std::optional<SDPSession> inUse;
     CHECK_FALSE(source.poll(inUse, false, kNow));
     CHECK(source.note().find("Studio A") != std::string::npos);
 
     announced.push_back(announcedAs("Studio A", "239.1.1.2"));
+    book.read(heard(announced));
     inUse = source.poll(inUse, false, kNow);
     REQUIRE(inUse);
     CHECK(inUse->connectionAddress == "239.1.1.2");
@@ -55,6 +69,7 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     // one beside it until that has not been repeated for five minutes.
     announced.push_back(announcedAs("Studio A", "239.1.1.3"));
     announced.back().sessionVersion = announced[1].sessionVersion + 1;
+    book.read(heard(announced));
     const auto moved = source.poll(inUse, true, kNow);
     REQUIRE(moved);
     CHECK(moved->connectionAddress == "239.1.1.3");
@@ -67,7 +82,7 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
 
     // A device that begins its versions again is followed once its old
     // announcement is gone.
-    announced = {announcedAs("Studio A", "239.1.1.4")};
+    book.read(heard({announcedAs("Studio A", "239.1.1.4")}));
     const auto again = source.poll(moved, true, kNow);
     REQUIRE(again);
     CHECK(again->connectionAddress == "239.1.1.4");
@@ -77,24 +92,25 @@ TEST_CASE("The version of one session says nothing about another one") {
     std::vector<SDPSession> announced{announcedAs("Studio A", "239.1.1.2"),
                                       announcedAs("Studio B", "239.1.1.3", "192.0.2.2")};
     announced[1].sessionVersion = 900;
-    DescriptionSource source(DescribedBy::Session, "Studio A",
-                             [&]() -> const std::vector<SDPSession>& { return announced; });
+    SessionBook book("127.0.0.1");
+    book.read(heard(announced));
+    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     const auto found = source.poll(std::nullopt, false, kNow);
     REQUIRE(found);
     CHECK(found->connectionAddress == "239.1.1.2");
 }
 
 TEST_CASE("A stranger with the same name is not followed, and is told of") {
-    std::vector<SDPSession> announced{announcedAs("Studio A", "239.1.1.2")};
-    DescriptionSource source(DescribedBy::Session, "Studio A",
-                             [&]() -> const std::vector<SDPSession>& { return announced; });
+    SessionBook book("127.0.0.1");
+    book.read(heard({announcedAs("Studio A", "239.1.1.2")}));
+    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
     REQUIRE(inUse);
-    announced = {announcedAs("Studio A", "239.6.6.6", "198.51.100.9")};
+    book.read(heard({announcedAs("Studio A", "239.6.6.6", "198.51.100.9")}));
     CHECK_FALSE(source.poll(inUse, true, kNow));
     CHECK(source.note().find("198.51.100.9") != std::string::npos);
     // An announcement that is over leaves what is received as it is.
-    announced.clear();
+    book.read({});
     CHECK_FALSE(source.poll(inUse, true, kNow));
 }
 
@@ -130,7 +146,7 @@ TEST_CASE("A file is read, read again while nothing arrives, and refused with th
     ::close(fd);
     const auto write = [&](const std::string& text) { std::ofstream(path) << text; };
 
-    DescriptionSource source(DescribedBy::File, path, {});
+    DescriptionSource source(DescribedBy::File, path, nullptr);
     std::optional<SDPSession> got;
     auto now = kNow;
     const auto poll = [&] { got = source.poll(std::nullopt, false, now); };

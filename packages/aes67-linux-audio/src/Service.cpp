@@ -6,8 +6,6 @@
 namespace AES67::LinuxAudio {
 namespace {
 
-const std::vector<SDPSession> kNothingAnnounced;
-
 /// Takes out the streams that `wanted` does not have as they are, and gives
 /// the settings of those that are still to be made. The old go first: what
 /// replaces them may need their channels.
@@ -71,9 +69,7 @@ void Service::matchReceivers() {
     for (const auto& settings : missingAfterRemoving(receivers_, settings_.receivers)) {
         receivers_.push_back(std::make_unique<ReceiverStream>(
             settings, *settings_.playback, *playback_, *playbackRings_, place_.address,
-            [this]() -> const std::vector<SDPSession>& {
-                return book_ ? book_->sessions() : kNothingAnnounced;
-            }));
+            book_.get()));
     }
 }
 
@@ -145,16 +141,7 @@ ServiceStatus Service::status() const {
     }
     if (playback_) status.playback = playback_->status();
     if (capture_) status.capture = capture_->status();
-    const std::string deaf = book_ ? book_->error() : "";
-    for (const auto& receiver : receivers_) {
-        StreamStatus one = receiver->status();
-        // Why no session is found, which the receiver cannot know.
-        if (!deaf.empty() && one.state == "waiting" &&
-            receiver->settings().describedBy == DescribedBy::Session) {
-            one.error = deaf;
-        }
-        status.receivers.push_back(std::move(one));
-    }
+    for (const auto& receiver : receivers_) status.receivers.push_back(receiver->status());
     for (const auto& sender : senders_) status.senders.push_back(sender->status());
     return status;
 }

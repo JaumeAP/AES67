@@ -31,8 +31,8 @@ bool isOutdated(const SDPSession& session, const std::vector<SDPSession>& all) {
 
 }  // namespace
 
-DescriptionSource::DescriptionSource(DescribedBy kind, std::string source, Announced announced)
-    : kind_(kind), source_(std::move(source)), announced_(std::move(announced)) {}
+DescriptionSource::DescriptionSource(DescribedBy kind, std::string source, const SessionBook* book)
+    : kind_(kind), source_(std::move(source)), book_(book) {}
 
 std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession>& inUse,
                                                   bool heard, Clock::time_point now) {
@@ -42,7 +42,7 @@ std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession
 std::optional<SDPSession> DescriptionSource::fromAnnounced(
     const std::optional<SDPSession>& inUse) {
     note_.clear();
-    const std::vector<SDPSession>& all = announced_();
+    const std::vector<SDPSession>& all = book_->sessions();
     for (const SDPSession& session : all) {
         if (isOutdated(session, all)) continue;
         if (!inUse) {
@@ -64,7 +64,7 @@ std::optional<SDPSession> DescriptionSource::fromAnnounced(
                 break;
         }
     }
-    if (!inUse) note_ = "no session \"" + source_ + "\" announced yet";
+    if (!inUse) note_ = book_->whyMissing(source_);
     return std::nullopt;
 }
 

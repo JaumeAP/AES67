@@ -42,11 +42,12 @@ public:
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }
 
-    /// Why nothing is heard, empty while it listens.
-    std::string error() const;
+    /// Why there is no session of this name.
+    std::string whyMissing(const std::string& name) const;
 
 private:
     std::string interfaceIP_;
+    std::string error_;  ///< why nothing is heard, empty while it listens
     std::unique_ptr<SAPListener> listener_;  ///< null while it cannot listen
     Clock::time_point nextTry_{};
     std::map<std::string, std::optional<SDPSession>> read_;

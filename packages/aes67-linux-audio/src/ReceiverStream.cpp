@@ -32,14 +32,14 @@ uint64_t mostDelayMs(uint32_t frames, uint32_t rate) {
 
 ReceiverStream::ReceiverStream(ReceiverSettings settings, const CardSettings& card,
                                PlaybackEngine& engine, Rings& rings, std::string interfaceIP,
-                               DescriptionSource::Announced announced)
+                               const SessionBook* book)
     : settings_(std::move(settings)),
       asked_{card.rate, card.channels, SampleFormat::S32, card.period,
              card.bufferFor(card.period)},
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),
-      source_(settings_.describedBy, settings_.source, std::move(announced)) {}
+      source_(settings_.describedBy, settings_.source, book) {}
 
 ReceiverStream::~ReceiverStream() { stop(); }
 
