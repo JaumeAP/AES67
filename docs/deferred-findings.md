@@ -42,16 +42,16 @@ fixes it.
   it has to do without one.
 
 - **Two sinks of one name are one receiver to a controller.** The NMOS id of a
-  receive stream is made from its name (`AES67Device.cpp:998` and `1042`, in
+  receive stream is made from its name (`AES67Device.cpp:1002` and `1050`, in
   `packages/aes67-macos-driver/Driver`), so two called "Mix" are listed with
   the same id and a patch reaches the first. The other can be moved only from
   the device itself. The id has to come from the stream's own, which is saved
   with it; ids that controllers already hold for existing streams change once.
 
 - **Saving loses the streams that were not loaded.**
-  `StreamManager::loadSavedStreams` (`StreamManager.cpp:1337`, in
+  `StreamManager::loadSavedStreams` (`StreamManager.cpp:1351`, in
   `packages/aes67-macos-driver/NetworkEngine`) passes over a stream that is
-  disabled or that it cannot use, and `saveAllStreamsInternal` (`1460`) writes
+  disabled or that it cannot use, and `saveAllStreamsInternal` (`1472`) writes
   only the ones that run, so the next save removes it from the file. What was
   not loaded has to be kept and written back.
 
@@ -67,12 +67,35 @@ fixes it.
 
 - **Which source a moved receiver hears is decided in several places.**
   `resolveAutoLeg`, `legOf` and `followSdpToLeg`
-  (`packages/aes67-ravenna/Ravenna/ConnectionApi.cpp:110`, `130` and `169`) and
+  (`packages/aes67-ravenna/Ravenna/ConnectionApi.cpp:110`, `130` and `173`) and
   `patchAddresses`
   (`packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp:257`)
   each say it: the one named, or any source on a new group, or the file's own.
-  They agree today. One function of `SDPSession` that takes the group and the
-  source, each if it was given, can serve the four.
+  They agree today. `sourceSaid` (`ConnectionApi.cpp:489`) and
+  `SDPSession::sourceChosen` are also one fact, that a controller named the
+  source, worked out once on each side. One function of `SDPSession` that takes
+  the group and the source, each if it was given, can serve the four and set
+  the mark.
+
+- **`canCarry` answers two questions through a pointer that may be null.**
+  `StreamManager::canCarry` (`StreamManager.cpp:971`) skips the channel counts
+  and compares other clocks when `inPlaceOf` is given. Split it into three:
+  whether the device can carry the format, whether there are channels left for
+  one more, and whether its clock agrees with a given one. A new stream asks
+  the three, and one that moves asks the first and the last.
+
+- **`ManagedStream` copies the saved configuration field by field.**
+  `StreamManager.h:418`. What is not copied is lost at the next save: the
+  `description` becomes the session's `i=` line, `createdTimestamp` becomes the
+  time of the save, and `sourcePort` has no field in the file, so a flow that is
+  told by its source port comes back without it. Let `ManagedStream` hold the
+  `PersistedStreamConfig` itself, and give that a `sourcePort`.
+
+- **A description is turned into a `StreamInfo` in two places.** `describe`
+  (`StreamManager.cpp:107`) and `SDPParser::toStreamInfo`
+  (`packages/aes67-core/Driver/SDPParser.cpp:761`), which only a test calls.
+  Keep the core's, with what the other one fills, and call it from the
+  manager.
 
 - **`ConnectionAPIServer::parsePatch` has no caller in the driver.** Only
   `TestConnectionAPI.cpp` and `Tests/fuzz/FuzzDriverParsers.cpp:75` call it
