@@ -1,6 +1,6 @@
 //
 // SourceFilterSet.h
-// AES67 Core
+// AES67 macOS Driver
 //
 // The source filters of a session (RFC 4570), as a receiver applies them to
 // the address each packet came from.

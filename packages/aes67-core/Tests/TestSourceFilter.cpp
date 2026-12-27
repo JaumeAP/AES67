@@ -2,21 +2,20 @@
 // TestSourceFilter.cpp
 // AES67 Core
 //
-// a=source-filter (RFC 4570): read, written, moved with the stream it is
-// about, and applied to the address a packet came from.
+// a=source-filter (RFC 4570): read, written, and moved with the stream it is
+// about. Applying it to a packet's address takes a socket header, so that and
+// its suite, TestSourceFilterSet, belong to the driver.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
 #include "Driver/SDPParser.h"
-#include "NetworkEngine/RTP/SourceFilterSet.h"
 
 #include <optional>
 #include <string>
 #include <vector>
 
 using namespace AES67;
-using AES67::RTP::SourceFilterSet;
 
 namespace {
 
@@ -28,24 +27,7 @@ std::optional<SDPSession> parseWithFilters(const std::string& lines) {
         "a=rtpmap:97 L24/48000/2\r\n" + lines);
 }
 
-/// The set a receiver of 239.69.83.171 makes of these filters.
-SourceFilterSet setOf(const std::vector<std::string>& values) {
-    std::vector<SDPSourceFilter> filters;
-    for (const std::string& value : values) {
-        const auto filter = SDPSourceFilter::parse(value);
-        REQUIRE(filter);
-        filters.push_back(*filter);
-    }
-    return {filters, "239.69.83.171"};
-}
-
-in_addr_t ip(const char* address) { return inet_addr(address); }
-
 } // namespace
-
-// ============================================================================
-// In the description
-// ============================================================================
 
 TEST_CASE("An excl source filter names nobody as the source") {
     // RFC 4570: excl lists who is not to be heard.
@@ -130,57 +112,4 @@ TEST_CASE("A source filter with a part missing is refused") {
     CHECK_FALSE(SDPSourceFilter::parse("only IN IP4 239.69.83.171 10.0.0.1"));
     CHECK(SDPSourceFilter::parse(" incl IN IP4 239.69.83.171  10.0.0.1 ")->toString() ==
           "incl IN IP4 239.69.83.171 10.0.0.1");
-}
-
-// ============================================================================
-// On a packet's address
-// ============================================================================
-
-TEST_CASE("Without a filter everybody is taken") {
-    SourceFilterSet none;
-    CHECK(none.takes(ip("10.0.0.1")));
-    CHECK(none.refused() == 0);
-}
-
-TEST_CASE("Incl takes those it lists, excl all but those") {
-    SourceFilterSet included = setOf({"incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2"});
-    CHECK(included.takes(ip("10.0.0.1")));
-    CHECK(included.takes(ip("10.0.0.2")));
-    CHECK_FALSE(included.takes(ip("10.0.0.3")));
-    CHECK_FALSE(included.takes(ip("10.0.0.3")));
-    CHECK(included.refused() == 2);
-
-    SourceFilterSet excluded = setOf({"excl IN IP4 * 10.0.0.1"});
-    CHECK_FALSE(excluded.takes(ip("10.0.0.1")));
-    CHECK(excluded.takes(ip("10.0.0.2")));
-    CHECK(excluded.refused() == 1);
-}
-
-TEST_CASE("Several filters hold together, and one for another destination does not count") {
-    SourceFilterSet set = setOf({"incl IN IP4 239.69.83.171 10.0.0.1",
-                                 "incl IN IP4 * 10.0.0.2",
-                                 "excl IN IP4 239.69.83.171 10.0.0.2",
-                                 "excl IN IP4 239.1.1.1 10.0.0.1"});
-    CHECK(set.takes(ip("10.0.0.1")));
-    CHECK_FALSE(set.takes(ip("10.0.0.2")));
-    CHECK_FALSE(set.takes(ip("10.0.0.3")));
-}
-
-TEST_CASE("One incl entry that cannot be read switches every incl list off") {
-    SourceFilterSet set = setOf({"incl IN IP4 239.69.83.171 10.0.0.1",
-                                 "incl IN * 239.69.83.171 studio-a.example",
-                                 "excl IN IP4 239.69.83.171 10.0.0.66"});
-    CHECK_FALSE(set.includeReadable());
-    CHECK(set.unreadable() == std::vector<std::string>{"studio-a.example"});
-    CHECK(set.takes(ip("10.0.0.3")));           // it may be studio-a
-    CHECK_FALSE(set.takes(ip("10.0.0.66")));    // this one was named to be kept out
-}
-
-TEST_CASE("An excl entry that cannot be read is reported, and the rest holds") {
-    SourceFilterSet set = setOf({"incl IN IP4 239.69.83.171 10.0.0.1",
-                                 "excl IN * 239.69.83.171 studio-b.example 10.0.0.66"});
-    CHECK(set.includeReadable());
-    CHECK(set.unreadable() == std::vector<std::string>{"studio-b.example"});
-    CHECK(set.takes(ip("10.0.0.1")));
-    CHECK_FALSE(set.takes(ip("10.0.0.3")));
 }
