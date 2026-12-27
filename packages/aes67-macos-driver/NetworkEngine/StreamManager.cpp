@@ -7,6 +7,7 @@
 #include "StreamManager.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/TxSession.h"
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "Driver/DebugLog.h"
@@ -150,15 +151,14 @@ StreamID StreamManager::addStream(const SDPSession& sdp) {
 }
 
 std::string StreamManager::nameFor(const SDPSession& sdp) const {
-    const std::string label = sdp.label();
-    if (sdp.isNamed()) return label;
+    if (sdp.isNamed()) return sdp.label();
 
-    std::string name = label;
+    std::string name = madeUpName(sdp);
     const auto isTaken = [this, &name] {
         return std::any_of(streams_.begin(), streams_.end(),
                            [&name](const auto& entry) { return entry.second.info.name == name; });
     };
-    for (int number = 2; isTaken(); ++number) name = label + " (" + std::to_string(number) + ")";
+    for (int number = 2; isTaken(); ++number) name = madeUpName(sdp, number);
     return name;
 }
 

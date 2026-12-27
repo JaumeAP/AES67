@@ -12,7 +12,7 @@
 // seen sending, and ages rows out when they stop appearing.
 //
 // It is deliberately socket-free and time-injected so it can be unit-tested
-// on its own (TestPTPPeerTable), exactly like StreamManager::evaluateSinkFollow.
+// on its own (TestPTPPeerTable), exactly like evaluateSinkFollow().
 // PTPPeerObserver owns the sockets and thread and feeds this.
 //
 // Why this exists: a Dolby amplifier (DAC3202/DMA) is a receiver in our

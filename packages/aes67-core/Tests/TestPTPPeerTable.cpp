@@ -4,7 +4,7 @@
 // Pins the passive-PTP-peer aggregation core: role inference from message
 // types, OUI extraction from a clock identity, dedup by identity, and
 // timeout eviction. Socket-free, time-injected — no PTPPeerObserver, no
-// network — exactly like TestStreamManager pins evaluateSinkFollow.
+// network — exactly like TestSinkFollow pins evaluateSinkFollow.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"

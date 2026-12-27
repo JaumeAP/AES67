@@ -300,7 +300,8 @@ public:
     // session with no name is matched by its whole o= identity instead. A
     // change in channel count is deliberately NOT followed (it would force a
     // device-channel re-map that could collide with neighbouring streams) —
-    // skipped and logged instead. Returns how many receive streams were
+    // skipped and logged instead. The decision is evaluateSinkFollow()
+    // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
     // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
     size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
 
@@ -318,88 +319,6 @@ public:
     /// stream, the channel count is another one, this device cannot carry what
     /// is described, or the new receiver does not start.
     bool repointReceiveStream(const StreamID& id, const SDPSession& wanted);
-
-    // Outcome of matching a SAP announcement against one stored receive
-    // stream — the pure decision behind auto sink-follow, exposed static so
-    // it can be unit-tested without a live StreamManager (no sockets):
-    //   NotBound            - announcement isn't this sink's source
-    //   Unchanged           - same source, identical transport: nothing to do
-    //   ChannelCountChanged - source moved but changed channel count; not
-    //                         auto-followed (would force a device re-map)
-    //   Follow              - source moved; re-subscribe to the new transport
-    enum class SinkFollowDecision { NotBound, Unchanged, ChannelCountChanged, Follow };
-    static SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
-                                                 const SDPSession& announced) {
-        // Defined inline so it can be unit-tested without linking the rest of
-        // StreamManager (receivers, sockets, PTP).
-        const bool sameSession = announced.isNamed()
-            ? stored.sessionName == announced.sessionName
-            : isSameNamelessSession(stored, announced);
-        if (!sameSession) return SinkFollowDecision::NotBound;
-        // The origin address (SDP "o=") has to be known on BOTH sides and
-        // match. SAP announcements are unauthenticated multicast: matching on
-        // the session name alone lets any host on the network re-point a live
-        // receiver at its own multicast group simply by announcing a session
-        // with the same name, and the sourceAddress check below never fired
-        // because no SDP parse populates that field — only a config reload
-        // does (2026-09-04 audit). "o=" is mandatory in a well-formed SDP, so
-        // requiring it costs nothing against a real source; SAPListener
-        // separately refuses an announcement whose origin disagrees with the
-        // host that sent it.
-        if (stored.originAddress.empty() || announced.originAddress.empty() ||
-            stored.originAddress != announced.originAddress) {
-            return SinkFollowDecision::NotBound;
-        }
-        // Only where sourceAddress is a claim about identity. Next to a
-        // filter it is the filter's first address, part of what a source
-        // may change and the sink has to follow.
-        if (stored.sourceFilters.empty() && announced.sourceFilters.empty() &&
-            !stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
-            stored.sourceAddress != announced.sourceAddress) {
-            return SinkFollowDecision::NotBound;
-        }
-        if (sameTransport(stored, announced)) return SinkFollowDecision::Unchanged;
-        if (stored.numChannels != announced.numChannels) {
-            return SinkFollowDecision::ChannelCountChanged;
-        }
-        return SinkFollowDecision::Follow;
-    }
-
-    /// Whether a receiver of one description takes the other's packets as they
-    /// are. The channel count is not part of it: no stream here changes that.
-    static bool sameTransport(const SDPSession& a, const SDPSession& b) {
-        return a.connectionAddress == b.connectionAddress &&
-               a.port == b.port &&
-               a.payloadType == b.payloadType &&
-               a.encoding == b.encoding &&
-               a.sampleRate == b.sampleRate &&
-               a.ptimeUs == b.ptimeUs &&
-               a.framecount == b.framecount &&
-               a.sourceFilters == b.sourceFilters;
-    }
-
-    /// Whether a session announced without a name is the one a stream was made
-    /// from. The stream goes by a name made up here (nameFor()), which nobody
-    /// announces, so what tells is the o= line: its user name, session id and
-    /// address are what identifies a session (RFC 4566 sec 5.2). An id of 0 is
-    /// what a sender that never chose one writes, and identifies nothing.
-    static bool isSameNamelessSession(const SDPSession& stored, const SDPSession& announced) {
-        return isMadeUpName(stored.sessionName) &&
-               announced.sessionID != 0 &&
-               stored.sessionID == announced.sessionID &&
-               stored.originUsername == announced.originUsername &&
-               stored.originAddress == announced.originAddress;
-    }
-
-    /// Whether a name has the form nameFor() gives: "239.1.1.1:5004", or the
-    /// same with a number, "239.1.1.1:5004 (2)".
-    static bool isMadeUpName(const std::string& name) {
-        const std::string place = name.substr(0, name.find(" ("));
-        const size_t colon = place.rfind(':');
-        return colon != std::string::npos &&
-               SDPFields::isIPv4Literal(place.substr(0, colon)) &&
-               SDPFields::parseDecimal(place.substr(colon + 1), 65535).has_value();
-    }
 
     // Effective DSCP for a transmit stream: the stream's own override when
     // set (>= 0), else the active profile's recommendedDscp. Inline + static
