@@ -212,6 +212,23 @@ fixes it.
   again from the mapping for each packet, with bounds checks of its own. Let the first keep pairs of stream and device channel, in stream
   order, and the second go through them.
 
+- **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
+  makes both sets of rings, hands them to the engines and to the streams, and
+  has to outlive both. Let each engine own its set and give out what is free.
+
+- **Two things of `aes67-linux-audio` are in the shared code already.**
+  `systemNanoseconds` (`PtpStreamClock.cpp`) is `ptpSystemTimeNs` (`PTPTime.h`)
+  with a sign, and the FNV hash of `SenderStream.cpp` is also in
+  `SAPAnnouncer.cpp`. One of each is enough.
+
+- **`AlsaPcm::read` and `AlsaPcm::write` are the same loop twice.** Only the
+  call to ALSA and the side the conversion is on differ. One function that
+  takes the call can hold the waiting and the recovery.
+
+- **`CardRunner` says why a card stopped with two flags.** `lost_` and `stuck_`
+  can be set in three ways that mean something and one that does not. One
+  atomic enumeration (running, failed, stuck) says it.
+
 ## Comparing nameless SAP announcements reads both descriptions again
 
 **Where:** `SAPListener::sameSession`
@@ -270,6 +287,15 @@ request. The RTSP client escapes its path; this one does not.
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
   `RTSPClient::parseURL` returns.
+- A sender of `aes67-audiod` has 8 channels at most, because the compatibility
+  profile it is made with says so (`maxChannelsPerFlow`). AES67 asks for 1 to 8
+  and allows more where the packet holds them.
+- `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
+  periods out in almost every case, and `TestDebugLog.cpp` and
+  `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
+- The deadline of an HTTP or RTSP exchange does not bound the lookup of a host
+  name: `getaddrinfo()` takes no time limit, so a DNS server that does not
+  answer holds the caller for as long as the resolver is set to try.
 
 ## PTP
 
