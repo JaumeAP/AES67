@@ -34,12 +34,23 @@ fixes it.
   measured. The output ring needs two writes too, and something that keeps the
   transmitters from letting it fill, since what waits there is latency.
 
-- **Moved to another group by address alone, a sink can be taken back.** An
-  IS-05 patch with a `multicast_ip` and no transport file does not say who
-  sends there, so the sink keeps the origin of the sender it left. If that
-  sender announces itself with SAP, its next announcement points the sink at
-  the old group again. The sink has to forget its origin, and what depends on
-  it has to do without one.
+- **The first audio of a session is the oldest that waits.** While nobody reads,
+  `RingGuard` lets 2048 frames collect in the ring and leaves out what comes
+  after, so a device that begins to read late plays up to 42 ms of old audio at
+  48 kHz before the stream's present. Throwing it away belongs to the reader,
+  since a ring's writer cannot take back what it wrote, and
+  `AES67IOHandler::processInput` cannot do it channel by channel: it reads while
+  a packet is being written, so two channels of one stream can hold a packet
+  more and a packet less, and keeping the newest frames of each would leave them
+  that far apart from then on. It needs one number for all the channels of a
+  stream, which the receiver knows and the device does not.
+
+- **Moved to another group or port by the parameters alone, a sink can be taken
+  back.** An IS-05 patch with a `multicast_ip` or a `destination_port` and no
+  transport file does not say who sends there, so the sink keeps the origin of
+  the sender it left. If that sender announces itself with SAP, its next
+  announcement points the sink at the old place again. The sink has to forget
+  its origin, and what depends on it has to do without one.
 
 - **Two sinks of one name are one receiver to a controller.** The NMOS id of a
   receive stream is made from its name (`AES67Device.cpp:1002` and `1050`, in
@@ -49,9 +60,9 @@ fixes it.
   with it; ids that controllers already hold for existing streams change once.
 
 - **Saving loses the streams that were not loaded.**
-  `StreamManager::loadSavedStreams` (`StreamManager.cpp:1351`, in
+  `StreamManager::loadSavedStreams` (`StreamManager.cpp:1326`, in
   `packages/aes67-macos-driver/NetworkEngine`) passes over a stream that is
-  disabled or that it cannot use, and `saveAllStreamsInternal` (`1472`) writes
+  disabled or that it cannot use, and `saveAllStreamsInternal` (`1468`) writes
   only the ones that run, so the next save removes it from the file. What was
   not loaded has to be kept and written back.
 
@@ -65,9 +76,14 @@ fixes it.
 
 - **A move that cannot be made is tried at every announcement.** When the new
   receiver of a followed sink does not start, `StreamManager` starts the old one
-  again and keeps nothing of the failure, so the next announcement of the same
-  description stops the old receiver once more, with a gap in the audio each
-  time. What was refused has to be remembered until the description changes.
+  again and keeps only the reason, `refusedMove`, so as to log it once. The next
+  announcement of the same description stops the old receiver once more, with a
+  gap in the audio each time. A move that `canCarry` refuses is tried again too.
+  That does not touch the audio, but `hasMulticastRoute`
+  (`NetworkUtils.cpp:195`) runs `netstat` in a shell for each try, with
+  `streamsMutex_` held and everything that wants the streams waiting. The
+  description that was refused has to be remembered until it changes, or until
+  something on this side does.
 
 ## Code to tidy
 
@@ -75,7 +91,7 @@ fixes it.
   `resolveAutoLeg`, `legOf` and `followSdpToLeg`
   (`packages/aes67-ravenna/Ravenna/ConnectionApi.cpp:110`, `130` and `173`) and
   `patchAddresses`
-  (`packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp:257`)
+  (`packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp:258`)
   each say it: the one named, or any source on a new group, or the file's own.
   They agree today. `sourceSaid` (`ConnectionApi.cpp:489`) and
   `SDPSession::sourceChosen` are also one fact, that a controller named the
@@ -84,14 +100,14 @@ fixes it.
   the mark.
 
 - **`canCarry` answers two questions through a pointer that may be null.**
-  `StreamManager::canCarry` (`StreamManager.cpp:971`) skips the channel counts
+  `StreamManager::canCarry` (`StreamManager.cpp:967`) skips the channel counts
   and compares other clocks when `inPlaceOf` is given. Split it into three:
   whether the device can carry the format, whether there are channels left for
   one more, and whether its clock agrees with a given one. A new stream asks
   the three, and one that moves asks the first and the last.
 
 - **`ManagedStream` copies the saved configuration field by field.**
-  `StreamManager.h:418`. What is not copied is lost at the next save: the
+  `StreamManager.h:425`. What is not copied is lost at the next save: the
   `description` becomes the session's `i=` line, `createdTimestamp` becomes the
   time of the save, and `sourcePort` has no field in the file, so a flow that is
   told by its source port comes back without it. Let `ManagedStream` hold the
@@ -99,9 +115,43 @@ fixes it.
 
 - **A description is turned into a `StreamInfo` in two places.** `describe`
   (`StreamManager.cpp:107`) and `SDPParser::toStreamInfo`
-  (`packages/aes67-core/Driver/SDPParser.cpp:761`), which only a test calls.
+  (`packages/aes67-core/Driver/SDPParser.cpp:776`), which only a test calls.
   Keep the core's, with what the other one fills, and call it from the
   manager.
+
+- **`sessionName` is the sender's name or the sink's.** In a description that
+  was announced or sent by a controller it is the sender's; in a stream that
+  `StreamManager` holds it is the sink's, and `senderName` has the sender's when
+  the two differ. `nameOfSender` (`SinkFollow.h`) tells them apart, and who
+  forgets to ask matches the wrong one. Let the sink's name be a field of
+  `ManagedStream` and of the saved file, and the session's always the sender's.
+
+- **`moveReceiver` decides what is logged for two callers.** It keeps quiet
+  about a refusal it has already logged, which is right for announcements that
+  repeat themselves; a controller that asks for the same move twice is refused
+  the second time with nothing in the log. Return the reason, and let each
+  caller log it.
+
+- **The check on the unicast source in `evaluateSinkFollow` cannot fire in the
+  driver.** It needs an announcement with a `sourceAddress` and no source
+  filter (`SinkFollow.h:105`), and the parser fills that address from a filter
+  only. Remove it, with its case in `TestSinkFollow.cpp`.
+
+- **The logs give the size of one ring for both.** `AES67Device` logs what
+  `CalculateRingBufferSize` returns, 2048 frames, as the size of the ring and as
+  its latency (`AES67Device.cpp:135`, `1362`); the input ring holds 8192 and
+  neither number is its latency. `ResizeRingBuffers` (`1723`) has no caller and
+  resizes nothing.
+
+- **The simulation in `TestPlayoutTiming.cpp` takes seven positional
+  arguments.** `play(48, ppm, 1200.0, 1.0, true, block, 8192)` does not say what
+  it asks for. A struct with a name and a default for each does.
+
+- **`StreamChannelMapper::toJSON` does not escape the stream's name**
+  (`packages/aes67-core/NetworkEngine/StreamChannelMapper.cpp:412`), and
+  `fromJSON` ends an entry at the first `}`, inside a name or not. The driver
+  keeps its mappings in `streams.json` and not through these; use `jsonEscape`
+  or remove the four functions.
 
 - **`ConnectionAPIServer::parsePatch` has no caller in the driver.** Only
   `TestConnectionAPI.cpp` and `Tests/fuzz/FuzzDriverParsers.cpp:75` call it
