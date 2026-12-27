@@ -44,7 +44,9 @@ fixes it.
 - **The first audio of a session is the oldest that waits.** While nobody reads,
   `RingGuard` lets 2048 frames collect in the ring and leaves out what comes
   after, so a device that begins to read late plays up to 42 ms of old audio at
-  48 kHz before the stream's present. Throwing it away belongs to the reader,
+  48 kHz before the stream's present. It is worse after one read that empties
+  the full ring and then a pause: the guard has forgotten how much is read at a
+  time and uses the whole ring, so 8160 frames collect, 170 ms. Throwing it away belongs to the reader,
   since a ring's writer cannot take back what it wrote, and
   `AES67IOHandler::processInput` cannot do it channel by channel: it reads while
   a packet is being written, so two channels of one stream can hold a packet
@@ -104,6 +106,17 @@ fixes it.
   can contradict each other; one type with the four is enough. One function of
   `SDPSession` that takes the group and that answer can serve them all and set
   the mark.
+
+- **"auto" with a sender's file that names the source already chosen drops the
+  filter.** `SDPSession::sameSourceAs` cannot tell that file from the one this
+  receiver listed with the choice in it, so the source goes with the choice and
+  the receiver takes any until the sender is next announced. The filters the
+  sender gave have to be kept next to the choice, and put back when it is let go.
+
+- **`ConnectionAPIServer` knows a changed resource by a string.**
+  `syncResources` joins the fields of each sender and receiver into one and
+  compares it with what `seeded_` kept, so a new field has to be added there by
+  hand. Keep the structs and give them a defaulted `operator==`.
 
 - **A media's own lines replace the session's by two helpers with a flag each.**
   `replaceSessionClock` and `replaceSessionFilters` (`SDPParser.cpp`) do the same
