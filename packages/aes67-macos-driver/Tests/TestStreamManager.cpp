@@ -15,10 +15,8 @@
 #include "Driver/SDPParser.h"
 #include "support/ConfigFile.h"
 #include "support/ManagerFixture.h"
+#include "support/PortHolder.h"
 #include "support/SdpFixture.h"
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -430,6 +428,25 @@ TEST_CASE("Resolve Effective Dscp") {
 
 using AES67::TestSupport::ConfigFile;
 using AES67::TestSupport::ManagerFixture;
+using AES67::TestSupport::PortHolder;
+
+TEST_CASE("A Transmit Stream Is Listed With All Of Its Description") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const StreamID id =
+        fixture.manager.createTxStream("Listed", "239.69.8.7", 5010, 2, createTestMapping(2, 0));
+    REQUIRE_FALSE(id.isNull());
+    const SDPSession announced = fixture.manager.getTransmitSessions().front();
+    const StreamInfo info = *fixture.manager.getStreamInfo(id);
+    CHECK(info.name == "Listed");
+    CHECK(info.multicast.ip == "239.69.8.7");
+    CHECK(info.multicast.port == 5010);
+    CHECK(info.source.ip == announced.sourceAddress);
+    CHECK(info.source.port == 5010);
+    CHECK(info.ptime == announced.ptimeUs);
+    CHECK(info.framecount == announced.framecount);
+    CHECK(info.ptp.domain == announced.ptpDomain);
+}
 
 TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
     std::cout << "Test: a transmitter with its port taken starts no clock... ";
@@ -443,24 +460,16 @@ TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
 
     // A socket that does not share its port is what a transmitter cannot bind
     // beside.
-    const int taken = ::socket(AF_INET, SOCK_DGRAM, 0);
-    REQUIRE(taken >= 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    socklen_t length = sizeof(address);
-    REQUIRE(::bind(taken, reinterpret_cast<sockaddr*>(&address), length) == 0);
-    REQUIRE(::getsockname(taken, reinterpret_cast<sockaddr*>(&address), &length) == 0);
-    const uint16_t port = ntohs(address.sin_port);
+    const PortHolder taken(0);
+    REQUIRE(taken.holds());
 
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
     fixture.manager.setPTPEnabled(true);
     fixture.manager.setIOActive(true);
     CHECK(fixture.manager.createTxStream("Port Taken", "239.69.8.8", 5004, 2,
-                                         createTestMapping(2, 0), port).isNull());
+                                         createTestMapping(2, 0), taken.port()).isNull());
     CHECK_FALSE(running(domain));
-    ::close(taken);
 
     // The same stream with its port free starts, and then there is a clock.
     fixture.manager.setIOActive(false);
