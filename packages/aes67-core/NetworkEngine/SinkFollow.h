@@ -98,8 +98,7 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     // host that sent it.
     if (stored.originAddress.empty() || announced.originAddress.empty() ||
         stored.originAddress != announced.originAddress) {
-        return announced.isNamed() ? SinkFollowDecision::OtherOrigin
-                                   : SinkFollowDecision::NotBound;
+        return SinkFollowDecision::OtherOrigin;
     }
     // Only where sourceAddress is a claim about identity. Next to a
     // filter it is the filter's first address, part of what a source
