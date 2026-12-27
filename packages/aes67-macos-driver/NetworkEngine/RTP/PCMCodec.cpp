@@ -34,8 +34,8 @@ constexpr float kL24Full  = 8388608.0f;  // 2^23,     decode
 /// Not vDSP, in the encoders alone: its conversions truncate or follow the
 /// processor's rounding mode, which takes halves to even, and its clip turns
 /// NaN into a different number on Intel and on Apple silicon. There are no
-/// branches here, so the compiler vectorises the loops around it, and they run
-/// as fast as the vDSP ones did.
+/// branches here, so the compiler vectorises the loops around it. Those are
+/// slower than vDSP's on long buffers and take under a microsecond a packet.
 ///
 /// Not a cast of x + 0.5 either: for the float just under a half that sum
 /// rounds up to 1.0. What is left over after the cast below is exact.
