@@ -56,6 +56,13 @@ target_link_libraries(aes67_ptp_wire PUBLIC aes67_core)
 target_compile_options(aes67_ptp_wire PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The NIC's hardware clock on its own, so that a program which sends audio
+    # on this machine reads the same clock through the same code.
+    add_library(aes67_phc_clock STATIC src/PhcClock.cpp)
+    target_include_directories(aes67_phc_clock PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(aes67_phc_clock PUBLIC aes67_core)
+    target_compile_options(aes67_phc_clock PRIVATE -Wall -Wextra -Wpedantic)
+
     # ptp-servo.cpp is the Teensy library's servo, compiled in rather than
     # rewritten: it is platform-free on purpose, and a second PI loop against
     # a one-per-second reference is a second thing to get wrong.
@@ -64,11 +71,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/Options.cpp
         src/ExternalReference.cpp
         src/Grandmaster.cpp
-        src/PhcClock.cpp
         src/PtpSockets.cpp
         ${AES67_T41_PTP_DIR}/ptp/ptp-servo.cpp
     )
-    target_link_libraries(aes67-ptpd PRIVATE aes67_ptp_wire)
+    target_link_libraries(aes67-ptpd PRIVATE aes67_ptp_wire aes67_phc_clock)
     target_compile_options(aes67-ptpd PRIVATE -Wall -Wextra -Wpedantic)
 
     install(TARGETS aes67-ptpd RUNTIME DESTINATION bin)
