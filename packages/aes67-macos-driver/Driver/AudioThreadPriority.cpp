@@ -1,4 +1,6 @@
 #include "AudioThreadPriority.h"
+
+#ifdef __APPLE__
 #include <mach/mach.h>
 #include <mach/mach_error.h>
 #include <mach/mach_time.h>
@@ -122,3 +124,53 @@ std::uint32_t AudioThreadPriority::millisToAbsoluteForTest(double ms) {
 }
 
 } // namespace AES67
+
+#else  // Linux
+
+#include <cstdio>
+#include <cstring>
+
+namespace AES67 {
+
+namespace {
+
+// Above every ordinary process and below the kernel's own real-time threads
+// (interrupt threads run at 50): the network card has to be serviced before
+// the thread that waits on it.
+constexpr int kRealTimePriority = 45;
+
+} // namespace
+
+bool AudioThreadPriority::configureForRealTime() {
+    return configureForRealTime(1.0);
+}
+
+bool AudioThreadPriority::configureForRealTime(double periodMs) {
+    return configureThreadForRealTime(pthread_self(), periodMs);
+}
+
+// SCHED_FIFO takes a priority and no deadline, so the period has nothing to
+// say here. SCHED_DEADLINE would take one, but it refuses a thread that is
+// pinned to a CPU, which is how a dedicated sender is meant to run.
+bool AudioThreadPriority::configureThreadForRealTime(pthread_t thread, double /*periodMs*/) {
+    sched_param param{};
+    param.sched_priority = kRealTimePriority;
+    const int result = pthread_setschedparam(thread, SCHED_FIFO, &param);
+    if (result != 0) {
+        // Without CAP_SYS_NICE or an rtprio limit this is the normal answer,
+        // and the caller carries on at ordinary priority.
+        (void)fprintf(stderr, "AES67 AudioThreadPriority: SCHED_FIFO failed (%s)\n",
+                      std::strerror(result));
+        return false;
+    }
+    return true;
+}
+
+void AudioThreadPriority::restoreNormalPriority() {
+    sched_param param{};
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &param);
+}
+
+} // namespace AES67
+
+#endif

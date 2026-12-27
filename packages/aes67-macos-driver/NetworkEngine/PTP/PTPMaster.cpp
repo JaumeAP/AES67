@@ -10,6 +10,7 @@
 #include "PTPMaster.h"
 
 #include "NetworkEngine/PTP/PTPIntervals.h"
+#include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
 
 #include <algorithm>
@@ -20,7 +21,6 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <ifaddrs.h>
-#include <net/if_dl.h>
 #include <unistd.h>
 #include <cstring>
 #include <iostream>
@@ -221,17 +221,7 @@ void PTPMaster::closeSockets() {
 }
 
 bool PTPMaster::getInterfaceMAC(uint8_t mac[6]) const {
-    struct ifaddrs* ifaddrs_ptr = nullptr;
-    if (getifaddrs(&ifaddrs_ptr) != 0) return false;
-    bool found = false;
-    for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK) continue;
-        if (config_.interfaceName != ifa->ifa_name) continue;
-        auto* sdl = reinterpret_cast<struct sockaddr_dl*>(ifa->ifa_addr);
-        if (sdl->sdl_alen == 6) { std::memcpy(mac, LLADDR(sdl), 6); found = true; break; }
-    }
-    freeifaddrs(ifaddrs_ptr);
-    return found;
+    return copyInterfaceMAC(config_.interfaceName, mac);
 }
 
 // ============================================================================

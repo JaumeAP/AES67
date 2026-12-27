@@ -17,6 +17,9 @@ namespace AES67 {
  * KERN_NOT_SUPPORTED on every arm64 Mac). period/computation/constraint are
  * derived from the caller's actual packet period, not fixed guesses.
  *
+ * On Linux the same calls ask for SCHED_FIFO, which has a priority and no
+ * deadline: the period is ignored there.
+ *
  * Critical for preventing audio dropouts due to thread preemption.
  */
 class AudioThreadPriority {
@@ -53,6 +56,7 @@ public:
      */
     static void restoreNormalPriority();
 
+#ifdef __APPLE__
     /**
      * milliseconds -> Mach absolute time, clamped to a representable
      * uint32_t rather than left to an out-of-range double-to-integer cast
@@ -64,6 +68,7 @@ public:
      * unreasonable value.
      */
     static std::uint32_t millisToAbsoluteForTest(double ms);
+#endif
 };
 
 } // namespace AES67

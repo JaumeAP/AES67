@@ -16,12 +16,14 @@ on:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-core/**'
       - 'packages/aes67-profiles/**'
+      - 'packages/aes67-macos-driver/**'
       - '.github/workflows/ravenna.yml'
   pull_request:
     paths:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-core/**'
       - 'packages/aes67-profiles/**'
+      - 'packages/aes67-macos-driver/**'
       - '.github/workflows/ravenna.yml'
 
 jobs:
@@ -54,6 +56,16 @@ jobs:
         env:
           AES67_ANALYSE: '1'
         run: packages/aes67-ravenna/scripts/gate.sh
+
+      # The driver's own network layer, minus the parts that need macOS: the
+      # same sources and the same test files as on the Mac, see
+      # packages/aes67-macos-driver/Tests/portable.
+      - name: aes67-macos-driver, the portable network layer
+        run: |
+          sudo ip link set lo multicast on
+          cmake -S packages/aes67-macos-driver -B build-net -DBUILD_EXAMPLES=OFF
+          cmake --build build-net -j
+          ctest --test-dir build-net -R '^Portable\.' --output-on-failure --no-tests=error
 
       # The coverage-guided fuzzers, which the gates cannot build on the Mac
       # this is written on: Apple's clang ships no libFuzzer runtime.

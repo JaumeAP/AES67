@@ -85,6 +85,13 @@ target_include_directories(aes67_core PUBLIC
 )
 
 target_link_libraries(aes67_core PUBLIC aes67_profiles)
+
+# LockFreePacketPool swaps a sixteen-byte tagged pointer. GCC on Linux calls
+# libatomic for that width instead of emitting the instruction, and does not
+# link it by itself.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(aes67_core PUBLIC atomic)
+endif()
 target_compile_options(aes67_core PRIVATE -Wall -Wextra -Wpedantic -Wshadow
     -Wno-unused-parameter -Wno-missing-field-initializers)
 
