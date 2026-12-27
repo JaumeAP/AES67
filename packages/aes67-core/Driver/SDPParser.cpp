@@ -6,6 +6,8 @@
 
 #include "SDPParser.h"
 
+#include "SDPFields.h"
+
 #include "NetworkEngine/RTP/RTPHeader.h"
 
 #include <cmath>
@@ -16,6 +18,8 @@
 #include <ctime>
 
 namespace AES67 {
+
+using namespace SDPFields;
 
 namespace {
 
@@ -33,112 +37,17 @@ std::string formatPTimeMs(uint32_t ptimeUs) {
     return out;
 }
 
-/// The fields of an SDP value. RFC 4566 separates them with one space, and a
-/// writer that used two has still written the same fields: splitting on every
-/// space made an empty one of the gap and moved the rest along, which is how
-/// "c=IN  IP4 239.1.1.1" came to name the address "IP4".
-std::vector<std::string> fieldsOf(const std::string& value) {
-    std::istringstream stream(value);
-    std::vector<std::string> fields;
-    std::string field;
-    while (stream >> field) fields.push_back(field);
-    return fields;
-}
-
-bool allDigits(const std::string& text) {
-    return !text.empty() && text.find_first_not_of("0123456789") == std::string::npos;
-}
-
-/// A decimal number no greater than `max`, or nothing. The std::sto* family
-/// takes a sign, leading blanks and trailing rubbish, and what it returns is
-/// then narrowed: a TTL of 288 became 32 and a rate of 2^32 + 48000 became
-/// 48000.
-std::optional<uint64_t> parseDecimal(const std::string& text, uint64_t max) {
-    if (!allDigits(text)) return std::nullopt;
-    uint64_t value = 0;
-    for (const char c : text) {
-        const uint64_t digit = static_cast<uint64_t>(c - '0');
-        if (value > (max - digit) / 10) return std::nullopt;
-        value = value * 10 + digit;
-    }
-    return value;
-}
-
-std::vector<std::string> splitOn(const std::string& text, char separator) {
-    std::vector<std::string> parts(1);
-    for (const char c : text) {
-        if (c == separator) parts.emplace_back();
-        else parts.back() += c;
-    }
-    return parts;
-}
-
-// The three address forms, read by hand: this file is part of the
-// platform-free core, and inet_pton would drag a socket header in.
-
-bool isIPv4Literal(const std::string& text) {
-    const auto octets = splitOn(text, '.');
-    // A leading zero is refused with the rest: RFC 4566's grammar has none,
-    // and inet_addr() would read the octet in base eight.
-    return octets.size() == 4 && std::all_of(octets.begin(), octets.end(), [](const auto& o) {
-        return parseDecimal(o, 255).has_value() && (o.size() == 1 || o[0] != '0');
-    });
-}
-
-bool isIPv6Literal(const std::string& text) {
-    // Sixteen-bit groups on one side of a "::", or -1 for what is not groups.
-    const auto countGroups = [](const std::string& side, bool last) {
-        if (side.empty()) return 0;
-        const auto groups = splitOn(side, ':');
-        int count = 0;
-        for (size_t i = 0; i < groups.size(); ++i) {
-            const std::string& group = groups[i];
-            if (last && i + 1 == groups.size() && isIPv4Literal(group)) {
-                count += 2;
-                continue;
-            }
-            if (group.empty() || group.size() > 4 ||
-                group.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
-                return -1;
-            }
-            ++count;
-        }
-        return count;
-    };
-
-    const size_t gap = text.find("::");
-    if (gap == std::string::npos) return countGroups(text, true) == 8;
-    const int before = countGroups(text.substr(0, gap), false);
-    const int after = countGroups(text.substr(gap + 2), true);
-    return before >= 0 && after >= 0 && before + after <= 7;
-}
-
-bool isHostName(const std::string& text) {
-    // Four characters at least is RFC 4566's own rule for a FQDN, and it is
-    // what keeps a stray "IP4" from being one.
-    if (text.size() < 4 || text.size() > 255) return false;
-    auto labels = splitOn(text, '.');
-    if (labels.back().empty()) labels.pop_back();  // a rooted name
-    // A name whose last label is a number is a broken IPv4 address.
-    if (labels.empty() || allDigits(labels.back())) return false;
-    return std::all_of(labels.begin(), labels.end(), [](const std::string& label) {
-        // The underscore is no part of a host name and is common in them.
-        return !label.empty() && label.size() <= 63 && label.front() != '-' &&
-               label.back() != '-' &&
-               label.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
-                                       "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                                       "0123456789-_") == std::string::npos;
-    });
-}
-
-/// Whether <nettype> <addrtype> <address>, as c= and o= both write them, name
-/// an address. "IN" with IP4 or IP6 is all RFC 4566 defines.
-bool isInternetAddress(const std::string& netType, const std::string& addrType,
-                       const std::string& address) {
-    if (netType != "IN") return false;
-    if (addrType == "IP4") return isIPv4Literal(address) || isHostName(address);
-    if (addrType == "IP6") return isIPv6Literal(address) || isHostName(address);
-    return false;
+/// Forgets the reference clock in `session` when `attribute` is the first
+/// a=ts-refclk of the media: that one replaces the session's rather than
+/// adding to it (RFC 7273 sec 4), and one clock is spread over three fields.
+void replaceSessionClock(const std::string& attribute, bool& mediaNamedClock,
+                         SDPSession& session) {
+    if (mediaNamedClock || attribute.rfind("ts-refclk:", 0) != 0) return;
+    const SDPSession unset;
+    session.ptpDomain = unset.ptpDomain;
+    session.ptpMasterMAC = unset.ptpMasterMAC;
+    session.ptpTraceable = unset.ptpTraceable;
+    mediaNamedClock = true;
 }
 
 } // namespace
@@ -297,17 +206,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                 break;
 
             case 'a':  // Attribute
-                // The media's own reference clock replaces the session's
-                // rather than adding to it (RFC 7273 sec 4). It takes three
-                // fields to hold one, and a named grandmaster over a traceable
-                // one left both standing.
-                if (inMedia && !mediaNamedClock && value.rfind("ts-refclk:", 0) == 0) {
-                    const SDPSession unset;
-                    session.ptpDomain = unset.ptpDomain;
-                    session.ptpMasterMAC = unset.ptpMasterMAC;
-                    session.ptpTraceable = unset.ptpTraceable;
-                    mediaNamedClock = true;
-                }
+                if (inMedia) replaceSessionClock(value, mediaNamedClock, session);
                 if (!parseAttributeLine(value, session)) {
                     return std::nullopt;
                 }
@@ -352,15 +251,13 @@ bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
         return false;
     }
 
+    const auto sessionID = parseDecimal(parts[1], UINT64_MAX);
+    const auto sessionVersion = parseDecimal(parts[2], UINT64_MAX);
+    if (!sessionID || !sessionVersion) return false;
+
     session.originUsername = parts[0];
-
-    try {
-        session.sessionID = std::stoull(parts[1]);
-        session.sessionVersion = std::stoull(parts[2]);
-    } catch (...) {
-        return false;
-    }
-
+    session.sessionID = *sessionID;
+    session.sessionVersion = *sessionVersion;
     session.originNetworkType = parts[3];
     session.originAddressType = parts[4];
     session.originAddress = parts[5];
@@ -390,11 +287,8 @@ bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session
     size_t countAt = 1;
     if (hasTtl && pieces.size() > 1) {
         const auto stated = parseDecimal(pieces[1], 255);
-        if (stated) {
-            ttl = static_cast<uint8_t>(*stated);
-        } else if (pieces[1].find_first_of("0123456789") != std::string::npos) {
-            return false;  // a number, and not one a TTL can be
-        }
+        if (!stated) return false;
+        ttl = static_cast<uint8_t>(*stated);
         countAt = 2;
     }
     if (pieces.size() > countAt + 1) return false;
@@ -410,17 +304,17 @@ bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session
 
 bool SDPParser::parseTimingLine(const std::string& line, SDPSession& session) {
     // Format: t=<start-time> <stop-time>
-    auto parts = splitString(line, ' ');
+    const auto parts = fieldsOf(line);
     if (parts.size() < 2) {
         return false;
     }
 
-    try {
-        session.timeStart = std::stoull(parts[0]);
-        session.timeStop = std::stoull(parts[1]);
-    } catch (...) {
-        return false;
-    }
+    const auto start = parseDecimal(parts[0], UINT64_MAX);
+    const auto stop = parseDecimal(parts[1], UINT64_MAX);
+    if (!start || !stop) return false;
+
+    session.timeStart = *start;
+    session.timeStop = *stop;
 
     return true;
 }
@@ -460,8 +354,7 @@ bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     // formats, which need no a=rtpmap. A dynamic type (96-127) says nothing
     // until its a=rtpmap does (sec 3), and any other static type is not linear
     // PCM: the encoding is left empty for the rtpmap to fill, and validation
-    // refuses the description if none did. It used to stay at this struct's
-    // defaults, so an unexplained payload type was opened as L24/48000/2.
+    // refuses the description if none did.
     session.encoding.clear();
     if (session.payloadType == 10 || session.payloadType == 11) {
         session.encoding = "L16";
@@ -659,9 +552,7 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
         const size_t lastColon = rest.rfind(':');
         if (lastColon != std::string::npos && lastColon + 1 < rest.size()) {
             const std::string tail = rest.substr(lastColon + 1);
-            const bool allDigits = !tail.empty() &&
-                tail.find_first_not_of("0123456789") == std::string::npos;
-            if (allDigits) {
+            if (allDigits(tail)) {
                 session.ptpMasterMAC = rest.substr(0, lastColon);
                 session.ptpDomain = parseDomainOr(tail, session.ptpDomain);
                 return true;
@@ -702,11 +593,8 @@ void SDPParser::nameOwnSource(SDPSession& session) {
     // platform-free core and inet_pton would drag a socket header in. A
     // unicast destination needs no filter -- there is only one place the
     // traffic can arrive from.
-    const size_t dot = session.connectionAddress.find('.');
-    if (dot == std::string::npos || dot == 0) return;
-    const std::string first = session.connectionAddress.substr(0, dot);
-    if (first.find_first_not_of("0123456789") != std::string::npos) return;
-    const int octet = std::stoi(first);
+    if (!isIPv4Literal(session.connectionAddress)) return;
+    const int octet = std::stoi(session.connectionAddress);  // up to the first dot
     if (octet < 224 || octet > 239) return;
     session.sourceAddress = session.originAddress;
 }

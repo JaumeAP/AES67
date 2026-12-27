@@ -906,22 +906,21 @@ TEST_CASE("A connection address without a TTL keeps the default one") {
     CHECK(parsed->ttl == 32);
 }
 
-TEST_CASE("A TTL that is not a number falls back to 32 rather than failing") {
-    const std::string sdp =
-        "v=0\r\n"
-        "s=Studio A\r\n"
-        "c=IN IP4 239.69.83.171/none\r\n"
-        "m=audio 5004 RTP/AVP 96\r\n"
-        "a=rtpmap:96 L24/48000/8\r\n";
-
-    const auto parsed = SDPParser::parseString(sdp);
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->connectionAddress == "239.69.83.171");
-    CHECK(parsed->ttl == 32);
+TEST_CASE("A TTL that is not a number is refused") {
+    // RFC 4566 sec 5.7 and its grammar: what follows the slash is a number.
+    for (const std::string suffix : {"none", "abc", ""}) {
+        CAPTURE(suffix);
+        CHECK_FALSE(SDPParser::parseString(
+            "v=0\r\n"
+            "s=Studio A\r\n"
+            "c=IN IP4 239.69.83.171/" + suffix + "\r\n"
+            "m=audio 5004 RTP/AVP 96\r\n"
+            "a=rtpmap:96 L24/48000/8\r\n").has_value());
+    }
 }
 
 // ===========================================================================
-// What RFC 4566 and RFC 3551 settle and this parser used to guess.
+// What RFC 4566 and RFC 3551 settle.
 // ===========================================================================
 
 namespace {
@@ -1169,6 +1168,56 @@ TEST_CASE("An origin line is read by its fields, not by its spaces") {
         "v=0\r\no=- 7 8 IP4 IN 192.168.1.50\r\n" + rest).has_value());
 }
 
+TEST_CASE("The session id and version are whole decimal numbers") {
+    // RFC 4566 sec 5.2 and sec 9: both are numeric strings, digits only.
+    const auto origin = [](const std::string& numbers) {
+        return SDPParser::parseString("v=0\r\no=- " + numbers + " IN IP4 192.168.1.50\r\n" +
+                                      "s=Studio A\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\n" + kAudio);
+    };
+    const auto largest = origin("18446744073709551615 18446744073709551615");
+    REQUIRE(largest.has_value());
+    CHECK(largest->sessionID == UINT64_MAX);
+    CHECK(largest->sessionVersion == UINT64_MAX);
+
+    for (const std::string bad : {"-1 1", "1 -1", "12abc 1", "1 12abc", "+1 1", "abc 1",
+                                  "18446744073709551616 1"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(origin(bad).has_value());
+    }
+}
+
+TEST_CASE("A timing line is read by its fields, and they are whole numbers") {
+    const auto timing = [](const std::string& value) {
+        return SDPParser::parseString("v=0\r\ns=Studio A\r\nc=IN IP4 239.69.0.1/32\r\nt=" +
+                                      value + "\r\n" + kAudio);
+    };
+    REQUIRE(timing("0  0").has_value());
+    const auto bounded = timing("3034423619   3042462419");
+    REQUIRE(bounded.has_value());
+    CHECK(bounded->timeStart == 3034423619u);
+    CHECK(bounded->timeStop == 3042462419u);
+
+    for (const std::string bad : {"0", "-1 0", "0 -1", "0 12abc"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(timing(bad).has_value());
+    }
+}
+
+TEST_CASE("Only an IPv4 multicast literal gets a source filter of its own") {
+    const auto sourceFor = [](const std::string& destination) {
+        SDPSession session;
+        session.originAddress = "192.168.1.50";
+        session.connectionAddress = destination;
+        SDPParser::nameOwnSource(session);
+        return session.sourceAddress;
+    };
+    CHECK(sourceFor("239.69.0.1") == "192.168.1.50");
+    CHECK(sourceFor("192.168.1.7").empty());
+    // Host names that start like an address, one with a number no int holds.
+    CHECK(sourceFor("239.example.com").empty());
+    CHECK(sourceFor("99999999999.example.com").empty());
+}
+
 TEST_CASE("A dynamic payload type says nothing without its rtpmap") {
     // RFC 3551 sec 3 and 6: 96-127 are bound to an encoding by the description
     // and by nothing else.
@@ -1244,7 +1293,7 @@ TEST_CASE("A number that does not fit its field is refused, never wrapped") {
     // The payload type an rtpmap names is a number too: 352 is not 96.
     CHECK_FALSE(SDPParser::parseString(
         kSessionHead + kAudio + "a=rtpmap:352 L16/48000/2\r\n").has_value());
-    // 4294967296 used to come out as "no framecount".
+    // 2^32, which 32 bits would hold as 0: "no framecount".
     CHECK_FALSE(SDPParser::parseString(
         kSessionHead + kAudio + "a=framecount:4294967296\r\n").has_value());
 }

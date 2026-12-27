@@ -38,6 +38,7 @@ add_library(aes67_core
     Shared/Config.cpp
     Shared/NonBlockingLogger.cpp
     Shared/ErrorRecoveryManager.cpp
+    Driver/SDPFields.cpp
     Driver/SDPParser.cpp
     NetworkEngine/PTP/PTPProtocolTypes.cpp
     NetworkEngine/StreamChannelMapper.cpp

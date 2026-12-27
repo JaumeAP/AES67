@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../Shared/Types.h"
+#include "SDPFields.h"
 #include <string>
 #include <vector>
 #include <optional>
@@ -100,10 +101,9 @@ struct SDPSession {
     std::string direction{"recvonly"};  // sendonly, recvonly, sendrecv, inactive
     std::map<std::string, std::string> customAttributes;
 
-    /// Whether the name says which session this is. RFC 4566 sec 5.3 writes
-    /// "s= " for a session with no meaningful name, and sessionName keeps that
-    /// space as received; two sessions that both have it are not the same one.
-    bool isNamed() const { return sessionName.find_first_not_of(' ') != std::string::npos; }
+    /// Whether the name says which session this is. sessionName keeps the one
+    /// space of "s= " as received; see SDPFields::isMeaningfulSessionName().
+    bool isNamed() const { return SDPFields::isMeaningfulSessionName(sessionName); }
 
     // Validation
     bool isValid() const;
