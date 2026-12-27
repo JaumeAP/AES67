@@ -3,12 +3,16 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <charconv>
 #include <cstring>
 #include <mutex>
+#include <numeric>
+#include <sstream>
 #include <thread>
 #include <iostream>
 #include <vector>
 #include <algorithm>
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/MulticastRejoiner.h"
 
 namespace AES67 {
@@ -184,20 +188,6 @@ public:
     }
     
 private:
-    // Two packets describe the same session when their SAP identity matches
-    // (Message ID Hash + originating source, present in announcements and
-    // deletions alike). Falls back to (sessionName, sourceAddress) only when
-    // the sender supplied no hash — never matches on an empty name, so an
-    // unnamed session can't be confused with another unnamed one.
-    static bool sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
-        if (a.msgIdHash != 0 && b.msgIdHash != 0) {
-            return a.msgIdHash == b.msgIdHash && a.originatingSource == b.originatingSource;
-        }
-        return !a.sessionName.empty() &&
-               a.sessionName == b.sessionName &&
-               a.sourceAddress == b.sourceAddress;
-    }
-
     void listenLoop() {
         char buffer[2048];
         
@@ -297,92 +287,78 @@ private:
 
 namespace {
 
-/// The connection address out of an SDP `c=` line, without the multicast
-/// suffix. RFC 4566 SS 5.7 writes a multicast connection as
-/// `<base address>/<ttl>[/<number of addresses>]`, so `c=IN IP4
-/// 239.1.1.1/32` names the group 239.1.1.1 with a TTL of 32 -- and the
-/// whole string, TTL included, is not an address any receiver can join.
-/// The TTL is dropped rather than recorded: nothing here acts on it.
-std::string connectionAddress(const std::string& line) {
-    const size_t addrStart = line.rfind(' ');
-    if (addrStart == std::string::npos) return {};
-    std::string address = line.substr(addrStart + 1);
-    const size_t suffix = address.find('/');
-    if (suffix != std::string::npos) address.resize(suffix);
-    return address;
-}
-
-/// One SDP line, already stripped of its line ending.
-///
-/// The body of this used to be written twice in parseSDPInfo below -- once
-/// inside the loop over lines and once again afterwards, for a last line with
-/// no newline after it -- and the two had already started to differ: the loop
-/// carried an `a=rtpmap:` branch the tail did not. That branch does nothing
-/// today, so nothing was wrong yet; the next field added to one copy and not
-/// the other would have been read out of an announcement ending in a newline
-/// and not out of one that does not.
-void parseSDPLine(const std::string& line, SAPAnnouncement& announcement) {
-    // Parse session name
-    if (line.length() >= 2 && line.substr(0, 2) == "s=") {
-        announcement.sessionName = line.substr(2);
-    }
-    // Parse connection information
-    else if (line.length() >= 2 && line.substr(0, 2) == "c=") {
-        // Format: c=<nettype> <addrtype> <address>[/<ttl>[/<count>]]
-        announcement.multicastAddress = connectionAddress(line);
-    }
-    // Parse media information
-    else if (line.length() >= 2 && line.substr(0, 2) == "m=") {
-        // Format: m=audio <port> RTP/AVP <payload_type>
-        size_t portStart = line.find(' ', 2);
-        if (portStart != std::string::npos) {
-            portStart++; // Skip the space
-            size_t portEnd = line.find(' ', portStart);
-            if (portEnd != std::string::npos) {
-                std::string portStr = line.substr(portStart, portEnd - portStart);
-                try {
-                    announcement.port = std::stoi(portStr);
-                } catch (...) {
-                    announcement.port = 0;
-                }
-            }
-        }
-    }
-    // Parse RTP attribute (a=rtpmap)
-    else if (line.length() >= 9 && line.substr(0, 9) == "a=rtpmap:") {
-        // Format: a=rtpmap:<payload_type> <encoding_name>/<clock_rate>[/<channels>]
-        // This can be used for additional stream information if needed
-    }
+/// The port of an SDP `m=` value, `<media> <port>[/<count>] <proto> <fmt>`,
+/// or 0 when what stands there is not one.
+int mediaPort(const std::string& value) {
+    std::istringstream fields(value);
+    std::string media, port;
+    fields >> media >> port;
+    uint16_t number = 0;
+    const char* const end = port.data() + port.size();
+    const auto [stop, failure] = std::from_chars(port.data(), end, number);
+    if (failure != std::errc{} || (stop != end && *stop != '/')) return 0;
+    return number;
 }
 
 /// Pull the session name, connection address and media port out of an SDP
 /// body. Free function rather than a member: parseAnnouncement is static, and
 /// this is the only thing it needs.
 ///
-/// RFC 4566 SS 5 ends every line with CRLF, and a sender that leaves the last
-/// one off is still describing the same session -- so the last line is a line
-/// like the others here, rather than a second copy of the parsing.
+/// SDPParser's answer when it has one, so that what is listed is what would be
+/// opened. A description it refuses -- no rtpmap, an encoding this driver does
+/// not carry -- is still a session somebody announced, and is listed under the
+/// fields it does have, read from the same lines: the session's and the first
+/// audio media's. Taking every line left the last media's address and port.
 void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
-    size_t lastPos = 0;
+    if (const auto session = SDPParser::parseString(sdp)) {
+        announcement.sessionName = session->sessionName;
+        announcement.multicastAddress = session->connectionAddress;
+        announcement.port = session->port;
+        return;
+    }
 
-    while (lastPos < sdp.length()) {
-        const size_t pos = sdp.find('\n', lastPos);
-        const bool lastLine = (pos == std::string::npos);
-
-        std::string line = lastLine ? sdp.substr(lastPos)
-                                    : sdp.substr(lastPos, pos - lastPos);
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back(); // Remove carriage return if present
+    for (const std::string& line : SDPParser::streamLines(sdp)) {
+        if (line.size() < 2 || line[1] != '=') continue;
+        const std::string value = line.substr(2);
+        if (line[0] == 's') {
+            announcement.sessionName = value;
+        } else if (line[0] == 'c') {
+            // Empty when it cannot be read, and not what an earlier line
+            // said: that one is not where this stream is.
+            SDPSession connection;
+            announcement.multicastAddress = SDPParser::parseConnectionLine(value, connection)
+                                                ? connection.connectionAddress
+                                                : std::string{};
+        } else if (line[0] == 'm') {
+            announcement.port = mediaPort(value);
         }
-
-        parseSDPLine(line, announcement);
-
-        if (lastLine) break;
-        lastPos = pos + 1;
     }
 }
 
+/// FNV-1a, 32 bits: every byte of the address reaches every bit of the result.
+uint32_t hashAddress(const std::array<uint8_t, 16>& address) {
+    return std::accumulate(address.begin(), address.end(), uint32_t{2166136261u},
+                           [](uint32_t hash, uint8_t byte) { return (hash ^ byte) * 16777619u; });
+}
+
 } // namespace
+
+// Two packets describe the same session when their SAP identity matches
+// (Message ID Hash + originating source, present in announcements and
+// deletions alike). Falls back to (sessionName, sourceAddress) only when
+// the sender supplied no hash — never matches on an empty name, or on the
+// single space that stands for none (RFC 4566 §5.3), so an unnamed session
+// can't be confused with another unnamed one.
+bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+    if (a.msgIdHash != 0 && b.msgIdHash != 0) {
+        return a.msgIdHash == b.msgIdHash &&
+               a.originatingSource == b.originatingSource &&
+               a.originatingSourceV6 == b.originatingSourceV6;
+    }
+    return a.sessionName.find_first_not_of(' ') != std::string::npos &&
+           a.sessionName == b.sessionName &&
+           a.sourceAddress == b.sourceAddress;
+}
 
 SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
                                           const std::string& sourceAddress) {
@@ -394,7 +370,8 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     // Byte 0: V(3) | A(1) | R(1) | T(1) | E(1) | C(1)
     // Byte 1: Auth length
     // Bytes 2-3: Message ID Hash
-    // Bytes 4-7: Originating source (IPv4)
+    // Bytes 4-7: Originating source (IPv4, A = 0)
+    // Bytes 4-19: Originating source (IPv6, A = 1)
     static constexpr size_t kMinSAPHeaderSize = 4;
     static constexpr size_t kMaxSAPPacketSize = 4096; // Reasonable upper bound
 
@@ -413,15 +390,25 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     announcement.isDeletion = ((sapHeader >> 2) & 0x01) != 0;
 
     // Stable identity, present in both announcements and deletions:
-    // Message ID Hash (bytes 2-3) and originating source (bytes 4-7).
-    // Needs the full 8-byte header; below the minimum we can't identify
+    // Message ID Hash (bytes 2-3) and originating source, whose length the
+    // address type bit gives (RFC 2974 §3): reading four bytes whatever it
+    // said left the other twelve in front of the SDP.
+    // Needs the full header; below the minimum we can't identify
     // it, so leave the hash at 0 and let the name-based fallback apply.
-    if (length >= 8) {
+    const bool sourceIsIPv6 = (sapHeader & 0x10) != 0;
+    const size_t headerSize = 4 + (sourceIsIPv6 ? 16 : 4);
+    if (length >= headerSize) {
         const uint8_t* u = reinterpret_cast<const uint8_t*>(data);
         announcement.msgIdHash = static_cast<uint16_t>((u[2] << 8) | u[3]);
-        announcement.originatingSource =
-            (static_cast<uint32_t>(u[4]) << 24) | (static_cast<uint32_t>(u[5]) << 16) |
-            (static_cast<uint32_t>(u[6]) << 8) | static_cast<uint32_t>(u[7]);
+        if (sourceIsIPv6) {
+            auto& address = announcement.originatingSourceV6.emplace();
+            std::copy_n(u + 4, address.size(), address.begin());
+            announcement.originatingSource = hashAddress(address);
+        } else {
+            announcement.originatingSource =
+                (static_cast<uint32_t>(u[4]) << 24) | (static_cast<uint32_t>(u[5]) << 16) |
+                (static_cast<uint32_t>(u[6]) << 8) | static_cast<uint32_t>(u[7]);
+        }
     }
 
     // Check encryption and compression bits — we don't support them
@@ -444,8 +431,8 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     // Auth length (number of 32-bit words of authentication data)
     uint8_t authLen = static_cast<uint8_t>(data[1]);
 
-    // Calculate payload offset: 4 (base header) + 4 (originating source) + authLen*4
-    size_t payloadStart = 8 + (static_cast<size_t>(authLen) * 4);
+    // Calculate payload offset: header, originating source included, + authLen*4
+    size_t payloadStart = headerSize + (static_cast<size_t>(authLen) * 4);
     if (payloadStart >= length) {
         return announcement; // No room for payload
     }

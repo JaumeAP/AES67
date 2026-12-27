@@ -1,7 +1,10 @@
 #ifndef SAP_LISTENER_H
 #define SAP_LISTENER_H
 
+#include <array>
 #include <chrono>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 #include <thread>
@@ -38,8 +41,15 @@ struct SAPAnnouncement {
     /// than by the optional, editable session name. 0/0 means the sender
     /// didn't supply a hash, in which case the listener falls back to
     /// (sessionName, sourceAddress).
+    ///
+    /// An IPv6 announcer (the header's A bit) has a 128-bit source instead.
+    /// originatingSourceV6 holds it whole and is what the listener compares;
+    /// originatingSource is then a 32-bit FNV-1a hash of all sixteen bytes,
+    /// so that code which knows only that field still tells announcers apart
+    /// -- its first four bytes are a prefix the whole network shares.
     uint16_t msgIdHash{0};
     uint32_t originatingSource{0};
+    std::optional<std::array<uint8_t, 16>> originatingSourceV6;
 
     SAPAnnouncement()  {}
 };
@@ -103,7 +113,10 @@ public:
     static SAPAnnouncement parseAnnouncement(const char* data, size_t length,
                                              const std::string& sourceAddress);
 
-    
+    /// Whether two packets are about the same session: the rule by which a
+    /// repeat refreshes an entry and a deletion removes one.
+    static bool sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b);
+
 private:
     class Impl;
     std::unique_ptr<Impl> pimpl_;
