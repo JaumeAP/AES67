@@ -42,7 +42,9 @@ fi
 # ---------------------------------------------------------------------------
 if [ "${AES67_ANALYSE:-0}" = "1" ]; then
   echo "==> Static analysis"
-  ../../scripts/check-tidy.sh build || { echo "FAIL: clang-tidy" >&2; exit 1; }
+  # This package's sources, and of the shared ones those it is built from: the
+  # database has all of the macOS driver's.
+  ../../scripts/check-tidy.sh build --built || { echo "FAIL: clang-tidy" >&2; exit 1; }
 
   cppcheck_bin="${CPPCHECK:-}"
   if [ -z "$cppcheck_bin" ]; then

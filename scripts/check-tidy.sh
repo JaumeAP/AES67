@@ -32,7 +32,14 @@ if [ -z "$TIDY" ]; then
   exit 0
 fi
 
+# Every file the build knows of, or with --built only those it has compiled. A
+# package that takes a few files out of another one's library has the whole
+# library in its compile database, with files for another system among them.
 build_dir="${1:-build}"
+which="${2:-}"
+if [ -n "$which" ] && [ "$which" != "--built" ]; then
+  echo "FAIL: not an option: $which" >&2; exit 1
+fi
 if [ ! -f "$build_dir/compile_commands.json" ]; then
   cmake -S . -B "$build_dir" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON > /dev/null || {
     echo "FAIL: cannot configure $build_dir" >&2; exit 1; }
@@ -43,10 +50,16 @@ extra=()
 [ -n "$sdk" ] && extra=(--extra-arg=-isysroot --extra-arg="$sdk")
 
 sources="$(python3 -c "
-import json, sys
+import json, os
 db = json.load(open('$build_dir/compile_commands.json'))
+if '$which' == '--built':
+    db = [e for e in db if os.path.exists(os.path.join(e['directory'], e['output']))]
 print('\n'.join(e['file'] for e in db
                 if '/Tests/' not in e['file'] and '/external/' not in e['file']))")"
+
+if [ -z "$sources" ]; then
+  echo "FAIL: nothing to analyse in $build_dir" >&2; exit 1
+fi
 
 echo "==> clang-tidy ($("$TIDY" --version | sed -n 's/.*LLVM version \(.*\)/\1/p'))"
 # shellcheck disable=SC2086
