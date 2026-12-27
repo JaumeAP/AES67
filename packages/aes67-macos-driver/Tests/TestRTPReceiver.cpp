@@ -10,8 +10,10 @@
 #include "NetworkEngine/RTP/SimpleRTP.h"
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
+#include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -469,4 +471,47 @@ TEST_CASE("A unicast destination opens without a group to join") {
         // and let the unicast half of the case stand on its own.
         MESSAGE("no multicast on this host; the unicast half of this case ran");
     }
+}
+
+TEST_CASE("Two receivers on one port each hear their own group") {
+    // AES67 streams share port 5004 and differ in their group (RFC 3550 sec 11
+    // leaves the port to the session). Linux hands a socket bound to the port
+    // every group any socket of the host has joined unless told otherwise
+    // (ip(7), IP_MULTICAST_ALL), so both receivers played both streams.
+    constexpr uint16_t kPort = 45115;
+    AES67::RTP::RTPSocket first;
+    AES67::RTP::RTPSocket second;
+    AES67::RTP::RTPSocket sender;
+    if (!first.openReceiver("239.255.77.78", kPort, "127.0.0.1") ||
+        !second.openReceiver("239.255.77.79", kPort, "127.0.0.1") ||
+        !sender.openTransmitter("239.255.77.78", kPort, "127.0.0.1")) {
+        MESSAGE("no multicast on this host; nothing was checked");
+        return;
+    }
+
+    uint8_t audio[6] = {1, 2, 3, 4, 5, 6};
+    AES67::RTP::RTPPacket packet{};
+    packet.header.version = 2;
+    packet.header.payloadType = 97;
+    packet.payload = audio;
+    packet.payloadSize = sizeof(audio);
+    if (sender.send(packet) < 0) {
+        MESSAGE("no multicast route on this host; nothing was checked");
+        return;
+    }
+
+    const auto hears = [](AES67::RTP::RTPSocket& socket) {
+        uint8_t buffer[64];
+        AES67::RTP::RTPPacket got{};
+        for (int i = 0; i < 50; ++i) {
+            if (socket.receive(got, buffer, sizeof(buffer)) > 0) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    if (!hears(first)) {
+        MESSAGE("the loopback carries no multicast here; nothing was checked");
+        return;
+    }
+    CHECK_FALSE(hears(second));
 }

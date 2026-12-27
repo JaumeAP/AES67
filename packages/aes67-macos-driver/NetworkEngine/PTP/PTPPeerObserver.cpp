@@ -1,5 +1,6 @@
 #include "PTPPeerObserver.h"
 #include "NetworkEngine/MulticastRejoiner.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <arpa/inet.h>
@@ -66,6 +67,7 @@ int openPTPSocket(uint16_t port, in_addr ifAddr) {
         return -1;
     }
 
+    hearOwnMulticastOnly(fd);
     ip_mreq mreq{};
     mreq.imr_multiaddr.s_addr = ::inet_addr(kPTPMulticast);
     mreq.imr_interface = ifAddr;

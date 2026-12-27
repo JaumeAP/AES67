@@ -21,6 +21,7 @@
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <sys/socket.h>
@@ -317,6 +318,7 @@ bool PTPSlave::createSockets() {
     }
 
     // Join PTP multicast group on our interface
+    hearOwnMulticastOnly(eventSocket_);
     struct ip_mreq mreq;
     std::memset(&mreq, 0, sizeof(mreq));
     mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
@@ -410,6 +412,7 @@ bool PTPSlave::createSockets() {
     }
 
     // Join multicast on general socket too
+    hearOwnMulticastOnly(generalSocket_);
     if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
         std::cerr << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
                   << " on general socket: " << strerror(errno) << '\n';

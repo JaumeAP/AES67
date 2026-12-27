@@ -13,6 +13,7 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/MulticastRejoiner.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 
 namespace AES67 {
 
@@ -101,6 +102,7 @@ public:
             }
         }
 
+        hearOwnMulticastOnly(sockFd_);
         const char* groups[] = {"224.2.127.254", "239.255.255.255"};
         int joined = 0;
         for (const char* group : groups) {

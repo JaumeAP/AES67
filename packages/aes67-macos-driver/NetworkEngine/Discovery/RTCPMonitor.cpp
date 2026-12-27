@@ -1,5 +1,6 @@
 #include <algorithm>
 #include "RTCPMonitor.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <arpa/inet.h>
@@ -52,6 +53,7 @@ int openRTCPSocket(const std::string& group, uint16_t port, in_addr ifAddr) {
         ::close(fd);
         return -1;
     }
+    hearOwnMulticastOnly(fd);
     ip_mreq mreq{};
     mreq.imr_multiaddr.s_addr = ::inet_addr(group.c_str());
     mreq.imr_interface = ifAddr;
