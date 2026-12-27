@@ -306,7 +306,8 @@ void AES67Device::Initialize() {
                 entry.sources = {DiscoverySource::SAP};
                 sessionDirectory_.offer(entry);
 
-                if (!streamManager_) return;
+                // A repeat keeps the entry and says nothing new to a stream.
+                if (a.isRepeat || !streamManager_) return;
                 auto parsed = SDPParser::parseString(a.sessionDescription);
                 if (!parsed) return;
                 if (!isFromItsOrigin(*parsed, a.sourceAddress)) {

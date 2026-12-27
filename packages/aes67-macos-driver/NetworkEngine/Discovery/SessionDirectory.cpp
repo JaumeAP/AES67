@@ -104,17 +104,30 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
     fresh.identity = identity;
     fresh.lastSeen = now;
     entries_.push_back(std::move(fresh));
+
+    // Here too and not only on reading: nobody may ever read.
+    dropExpired(now);
+    if (entries_.size() > kMost) {
+        entries_.erase(std::min_element(
+            entries_.begin(), entries_.end(),
+            [](const DiscoveredSessionEntry& a, const DiscoveredSessionEntry& b) {
+                return a.lastSeen < b.lastSeen;
+            }));
+    }
 }
 
-std::vector<DiscoveredSessionEntry> SessionDirectory::sessions(
-    std::chrono::steady_clock::time_point now) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-
+void SessionDirectory::dropExpired(std::chrono::steady_clock::time_point now) const {
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
                                   [now](const DiscoveredSessionEntry& entry) {
                                       return now - entry.lastSeen > kSessionTimeout;
                                   }),
                    entries_.end());
+}
+
+std::vector<DiscoveredSessionEntry> SessionDirectory::sessions(
+    std::chrono::steady_clock::time_point now) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    dropExpired(now);
 
     // This list is what a person picks from, and nameless rows cannot be told
     // apart; where the audio is can. Only in the copy handed out: an entry

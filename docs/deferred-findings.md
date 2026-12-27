@@ -254,14 +254,18 @@ the session stays listed until its timeout of 300 seconds.
 **Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
 and compare it as an announcement's.
 
-## A session heard only by SAP leaves the list while it is still announced
+## A session withdrawn over SAP stays in the directory
 
-**Where:** `SAPListener`, which calls its callbacks for new sessions only, and
-`SessionDirectory`, which drops an entry 300 seconds after it last heard of it.
-The directory has no limit of size either, and drops old entries only when the
-list is read.
+**Where:** `SAPListener`, which takes a session off its own list on a deletion
+and calls no callback, though those of `AES67Device` and `DiscoveryBridge` have
+a branch for it. The branch could not find the entry either: it asks for the
+identity of a description that a deletion does not carry.
 
-**Suggested fix:** pass repeats on as a refresh, and bound the directory.
+**What happens:** `SessionDirectory` lists the session for up to 300 seconds
+more.
+
+**Suggested fix:** call the callbacks with the announcement that was withdrawn,
+marked as a deletion.
 
 ## An HTTP import writes the path of its URL as it came
 

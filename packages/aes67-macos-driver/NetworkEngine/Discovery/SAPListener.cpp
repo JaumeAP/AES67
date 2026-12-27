@@ -200,16 +200,14 @@ private:
                 // Act on real announcements (valid SDP) and on deletions
                 // (which carry no SDP but do carry identity).
                 if (!announcement.sessionDescription.empty() || announcement.isDeletion) {
-                    bool isNew = false;
                     {
                         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
-                        isNew = discoveredStreams_.take(announcement);
+                        announcement.isRepeat = !discoveredStreams_.take(announcement);
                     }
 
-                    // Only tell callbacks about sessions they haven't been
-                    // told about — otherwise every repeat (every 30 s per
-                    // announcer) would look like a new discovery.
-                    if (isNew) {
+                    // Marked, so that a repeat (every 30 s per announcer) does
+                    // not look like a new discovery.
+                    if (!announcement.isDeletion) {
                         std::lock_guard<std::mutex> lock(callbacksMutex_);
                         for (const auto& callback : callbacks_) {
                             callback(announcement);

@@ -71,6 +71,10 @@ public:
     /// it ages out the same way when the browser stops seeing the service.
     static constexpr std::chrono::seconds kSessionTimeout{300};
 
+    /// Backstop against a flood of one-shot sessions, as SAPSessionList has.
+    /// The one that has gone longest without a refresh goes first.
+    static constexpr size_t kMost = 200;
+
     /// The identity of a session, which is what makes two sightings one
     /// entry.
     ///
@@ -111,6 +115,9 @@ public:
     size_t size() const;
 
 private:
+    /// With mutex_ held. const as sessions() is.
+    void dropExpired(std::chrono::steady_clock::time_point now) const;
+
     mutable std::mutex mutex_;
     mutable std::vector<DiscoveredSessionEntry> entries_;
 };

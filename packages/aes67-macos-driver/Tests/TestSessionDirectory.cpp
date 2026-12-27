@@ -16,6 +16,7 @@
 
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 
@@ -195,6 +196,30 @@ TEST_CASE("A session that stops being refreshed is swept") {
 
     CHECK(directory.sessions(start + std::chrono::seconds(299)).size() == 1);
     CHECK(directory.sessions(start + std::chrono::seconds(301)).empty());
+}
+
+TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out") {
+    SessionDirectory directory;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 1000; ++i) {
+        const auto now = start + std::chrono::milliseconds(i);
+        // The real one repeats itself as often as one in forty of them.
+        if (i % 40 == 0) directory.offer(entry(kSdp, DiscoverySource::SAP), now);
+        DiscoveredSessionEntry once = entry(kSdp, DiscoverySource::SAP, "Once");
+        once.identity = "once " + std::to_string(i);
+        directory.offer(once, now);
+        REQUIRE(directory.size() <= SessionDirectory::kMost);
+    }
+    const auto listed = directory.sessions(start);
+    CHECK(std::count_if(listed.begin(), listed.end(), [](const DiscoveredSessionEntry& one) {
+              return one.sessionName == "Studio Mic 1";
+          }) == 1);
+    // What has expired goes when the next is heard, though nobody reads.
+    directory.offer(entry(kSdp, DiscoverySource::SAP, "Later"), start);
+    DiscoveredSessionEntry late = entry(kSdp, DiscoverySource::SAP, "Late");
+    late.identity = "late";
+    directory.offer(late, start + std::chrono::seconds(302));
+    CHECK(directory.size() == 1);
 }
 
 TEST_CASE("A refresh from either route keeps a session alive") {

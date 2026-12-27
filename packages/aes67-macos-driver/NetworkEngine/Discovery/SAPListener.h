@@ -32,6 +32,10 @@ struct SAPAnnouncement {
     /// matching session instead of waiting out kSessionTimeout.
     bool isDeletion{false};
 
+    /// True in a callback for a session that is listed already: it is still
+    /// there, and whoever acts on what is new has nothing to do.
+    bool isRepeat{false};
+
     /// SAP session identity, straight from the packet header and present in
     /// BOTH announcements and deletions (RFC 2974 §6): the 16-bit Message
     /// ID Hash (bytes 2-3) and the originating source (from byte 4).
@@ -91,7 +95,8 @@ public:
     // Stop listening
     void stop();
     
-    // Register a callback to receive SAP announcements
+    // Register a callback to receive SAP announcements, repeats included. It
+    // runs on the listener's thread, between two packets.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);
     
     // Get the list of recently discovered streams

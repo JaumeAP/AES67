@@ -19,11 +19,18 @@
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "NetworkEngine/Discovery/SAPSessionList.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -423,6 +430,72 @@ TEST_CASE("Copies from a thousand hosts do not grow the list, nor push a live se
     }
     // And all of them go when nobody repeats them.
     CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(2)).empty());
+}
+
+TEST_CASE("Callbacks hear of a repeat, and that it is one") {
+    // Whoever keeps a list of its own has to know that a session is still
+    // there, and whoever follows changes has to know that there is none.
+    const auto toLoopback = [](in_addr_t group) {
+        ip_mreq membership{};
+        membership.imr_multiaddr.s_addr = group;
+        membership.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+        return membership;
+    };
+    sockaddr_in group{};
+    group.sin_family = AF_INET;
+    group.sin_port = htons(9875);
+    group.sin_addr.s_addr = inet_addr("239.255.255.255");
+
+    // A plain socket beside the listener tells a listener that hears nothing
+    // from a loopback that carries no multicast.
+    const int ear = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(ear >= 0);
+    const int on = 1;
+    const timeval patience{1, 0};
+    const auto membership = toLoopback(group.sin_addr.s_addr);
+    sockaddr_in anywhere = group;
+    anywhere.sin_addr.s_addr = htonl(INADDR_ANY);
+    ::setsockopt(ear, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    ::setsockopt(ear, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+    ::setsockopt(ear, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+    ::setsockopt(ear, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
+    ::setsockopt(ear, IPPROTO_IP, IP_MULTICAST_IF, &membership.imr_interface,
+                 sizeof(membership.imr_interface));
+    REQUIRE(::bind(ear, reinterpret_cast<const sockaddr*>(&anywhere), sizeof(anywhere)) == 0);
+
+    std::mutex mutex;
+    std::vector<bool> repeats;
+    SAPListener listener;
+    listener.registerAnnouncementCallback([&](const SAPAnnouncement& heard) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (heard.sessionDescription == kSDP) repeats.push_back(heard.isRepeat);
+    });
+    REQUIRE(listener.initialize("127.0.0.1"));
+    REQUIRE(listener.start());
+    const auto count = [&] {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return repeats.size();
+    };
+
+    const std::vector<char> packet = buildSAP(kSDP);
+    const std::vector<char> goodbye = buildSAP("", 0, /*deletion=*/true);
+    for (const auto* one : {&packet, &packet, &goodbye, &packet}) {
+        const size_t before = count();
+        (void)::sendto(ear, one->data(), one->size(), 0, reinterpret_cast<const sockaddr*>(&group),
+                       sizeof(group));
+        char heard[2048];
+        if (::recv(ear, heard, sizeof(heard), 0) <= 0) {
+            ::close(ear);
+            MESSAGE("no multicast over the loopback on this host; nothing was checked");
+            return;
+        }
+        for (int i = 0; one != &goodbye && count() == before && i < 300; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    ::close(ear);
+    listener.stop();
+    CHECK(repeats == std::vector<bool>{false, true, false});
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {
