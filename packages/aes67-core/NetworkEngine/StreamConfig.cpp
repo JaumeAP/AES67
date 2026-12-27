@@ -298,7 +298,34 @@ std::string StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
 // JSON Deserialization
 // ============================================================================
 
-std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(const std::string& json) {
+namespace {
+
+/// `json` with the brackets inside its strings escaped, as jsonEscape() writes
+/// them. Files from before it did have them as they are, and everything below
+/// counts brackets.
+std::string bracketsInStringsEscaped(const std::string& json) {
+    std::string out;
+    out.reserve(json.size());
+    bool inString = false;
+    for (size_t i = 0; i < json.size(); ++i) {
+        const char c = json[i];
+        if (inString && c == '\\' && i + 1 < json.size()) {
+            out += c;
+            out += json[++i];
+        } else if (inString && (c == '[' || c == ']' || c == '{' || c == '}')) {
+            out += jsonEscape(std::string(1, c));
+        } else {
+            if (c == '"') inString = !inString;
+            out += c;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(const std::string& text) {
+    const std::string json = bracketsInStringsEscaped(text);
     std::vector<PersistedStreamConfig> configs;
 
     // Find streams array manually (regex with . doesn't match newlines by default)

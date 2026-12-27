@@ -170,6 +170,41 @@ TEST_CASE("Whose stream a sink takes, and from which source, survive the setting
     CHECK(with->sdp.sourceChosen);
 }
 
+TEST_CASE("A name with brackets in it is a name, and not structure") {
+    for (const char* name : {"Mix [1", "Mix 1]", "Mix {St}", "Mix {St", "Mix St}", "\\\"[{ \\"}) {
+        CAPTURE(name);
+        auto config = StreamConfigManager::createConfig(
+            createTestSDP("Stream 1", 5004, 2, 48000), createTestMapping(2, 0), name);
+        config.sdp.sessionInfo = name;
+        config.sdp.senderName = name;
+        config.sdp.sourceChosen = true;
+        config.mapping.streamName = name;
+        const std::string written = StreamConfigManager::toJSON({config, config});
+
+        // And as versions before the brackets were escaped wrote it.
+        std::string older = written;
+        const std::pair<std::string, std::string> escapes[] = {
+            {"\\u005b", "["}, {"\\u005d", "]"}, {"\\u007b", "{"}, {"\\u007d", "}"}};
+        for (const auto& [escape, bracket] : escapes) {
+            for (size_t at; (at = older.find(escape)) != std::string::npos;) {
+                older.replace(at, escape.size(), bracket);
+            }
+        }
+
+        for (const std::string& json : {written, older}) {
+            CAPTURE(json);
+            const auto read = StreamConfigManager::fromJSON(json);
+            REQUIRE(read.has_value());
+            REQUIRE(read->size() == 2);
+            CHECK(read->back().description == name);
+            CHECK(read->back().sdp.senderName == config.sdp.senderName);
+            CHECK(read->back().sdp.sourceChosen);
+            CHECK(read->back().mapping.streamName == name);
+            CHECK(read->back().mapping.routes == config.mapping.routes);
+        }
+    }
+}
+
 TEST_CASE("What the interface was set to is written, not the address found for it") {
     // "auto" is another address on another network; the one found for it today
     // is for this run only.

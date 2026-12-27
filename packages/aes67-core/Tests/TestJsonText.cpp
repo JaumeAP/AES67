@@ -34,6 +34,9 @@ TEST_CASE("A control character does not escape the string it is in") {
 
     // And a space is not a control character.
     CHECK(jsonEscape(" ") == " ");
+
+    // Not needed by the format; needed by readers that count brackets.
+    CHECK(jsonEscape("[1] {St}") == "\\u005b1\\u005d \\u007bSt\\u007d");
 }
 
 TEST_CASE("A field is read back with the type it was asked for") {

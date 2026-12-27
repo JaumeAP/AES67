@@ -124,7 +124,7 @@ public:
     static std::string toJSON(const std::vector<PersistedStreamConfig>& configs);
 
     // Parse stream configs from JSON string
-    static std::optional<std::vector<PersistedStreamConfig>> fromJSON(const std::string& json);
+    static std::optional<std::vector<PersistedStreamConfig>> fromJSON(const std::string& text);
 
     // Convert single config to JSON object string
     static std::string configToJSON(const PersistedStreamConfig& config);

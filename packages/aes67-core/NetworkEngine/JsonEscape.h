@@ -29,6 +29,9 @@ namespace AES67 {
 /// RFC 8259 sec 7: the quote, the backslash, and everything below a space,
 /// which has the named escapes where there is one and \u00XX where there is
 /// not. The macOS driver had written half of this again for the same reason.
+///
+/// Brackets and braces too, which JSON lets stand in a string: the readers of
+/// this project's own files find the end of an object by counting them.
 inline std::string jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -41,6 +44,10 @@ inline std::string jsonEscape(const std::string& s) {
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
+            case '[': out += "\\u005b"; break;
+            case ']': out += "\\u005d"; break;
+            case '{': out += "\\u007b"; break;
+            case '}': out += "\\u007d"; break;
             default:
                 // Everything below a space has to be escaped, and the only
                 // general way to write one is \u00XX (RFC 8259 sec 7). A
@@ -70,7 +77,7 @@ inline std::string jsonEscape(const std::string& s) {
 /// streams.json unvalidated -- so a remote device with a quote in its name was
 /// enough to corrupt the configuration the next boot restores.
 ///
-/// `\u00XX` is decoded for the range jsonEscape writes it in (below a space).
+/// `\u00XX` is decoded up to 0x7F, which covers what jsonEscape writes.
 /// A `\uXXXX` above 0x7F is left as it was written rather than guessed at:
 /// nothing here emits one, and the alternative is inventing an encoding.
 inline std::string jsonUnescape(const std::string& s) {
