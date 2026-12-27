@@ -287,15 +287,23 @@ request. The RTSP client escapes its path; this one does not.
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
   `RTSPClient::parseURL` returns.
-- A sender of `aes67-audiod` has 8 channels at most, because the compatibility
-  profile it is made with says so (`maxChannelsPerFlow`). AES67 asks for 1 to 8
-  and allows more where the packet holds them.
+- A sender of `aes67-audiod` may have as many channels as its packets hold, up
+  to 64, and nothing says that more than 8 are not for everybody: an AES67
+  receiver only has to take streams of 1 to 8 (AES67-2018 sec 7). A warning
+  when the configuration is read does.
 - `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
   periods out in almost every case, and `TestDebugLog.cpp` and
   `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
 - The deadline of an HTTP or RTSP exchange does not bound the lookup of a host
   name: `getaddrinfo()` takes no time limit, so a DNS server that does not
   answer holds the caller for as long as the resolver is set to try.
+- `NetworkUtils::joinMulticastGroup` and `leaveMulticastGroup` are called by
+  tests only.
+- `HTTPClient::perform` reads the head of an answer twice.
+- The three optionals of `PlaybackStream` and of `CaptureStream` that are set
+  together could be one struct.
+- `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
+  platform code, as an exemption by name in its check.
 
 ## PTP
 
