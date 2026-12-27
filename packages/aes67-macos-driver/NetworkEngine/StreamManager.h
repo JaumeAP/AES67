@@ -7,6 +7,7 @@
 #include "Shared/RingBuffer.hpp"
 #include "Driver/SDPParser.h"
 #include "Profiles/CompatibilityProfile.h"
+#include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/ProfileAdapter.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/StreamConfig.h"
@@ -286,81 +287,45 @@ public:
     /// always been one map with a flag.
     std::vector<SDPSession> getReceiveSessions() const;
 
+    /// The same with the id of each, for whoever acts on one of them: two
+    /// streams can have one name.
+    std::vector<std::pair<StreamID, SDPSession>> getReceiveStreams() const;
+
     // Auto sink-follow (RAVENNA auto_sinks_update): given a freshly parsed SAP
     // announcement, re-point any RECEIVE stream bound to that source onto the
     // source's new transport (multicast address, port, sample rate, encoding,
-    // ptime, payload type) when it has changed, preserving the sink's device-
-    // channel mapping. Streams are matched by session name AND SDP origin
-    // address, both of which have to be known, plus the unicast source
-    // address when both sides carry one. A change in channel count is
-    // deliberately NOT followed (it would force a device-channel re-map that
-    // could collide with neighbouring streams) — skipped and logged instead.
-    // Returns how many receive streams were re-subscribed. An announcement
-    // is a no-op unless setAutoSinkFollow(true) (the default); a controller's
-    // patch is applied whatever that says.
-    /// Who asked for a re-point, which decides whether setAutoSinkFollow()
-    /// applies to it.
+    // ptime, payload type, source filter) when it has changed, preserving the
+    // sink's device-channel mapping, and its source filter too when a
+    // controller chose it. Streams are matched by the sender's session name
+    // AND SDP origin address, both of which have to be known, plus the unicast
+    // source address when both sides carry one and neither has a filter. A
+    // session with no name is matched by its whole o= identity instead. A
+    // change in channel count is deliberately NOT followed (it would force a
+    // device-channel re-map that could collide with neighbouring streams) —
+    // refused and logged instead. The decision is evaluateSinkFollow()
+    // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
+    // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
+    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
+
+    /// Points one receive stream at what `wanted` describes. It stays the same
+    /// stream: its id, its name, its whole channel mapping, the interface it
+    /// listens on and the depth of its buffer are kept, and only its receiver
+    /// is replaced. Where it already listens there, it takes on whose stream
+    /// that is and nothing is interrupted.
     ///
-    /// An announcement is the automatic case: a source re-announced itself
-    /// and the sinks bound to it follow, which an installation can switch
-    /// off. A controller's patch is not that case -- somebody pressed a
-    /// crosspoint -- and a switch meant for the automatic behaviour used to
-    /// silently refuse it, leaving a controller with a button that did
-    /// nothing and no way to know why.
-    enum class RepointTrigger { Announcement, Controller };
-
-    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                              RepointTrigger trigger = RepointTrigger::Announcement);
-
-    // Outcome of matching a SAP announcement against one stored receive
-    // stream — the pure decision behind auto sink-follow, exposed static so
-    // it can be unit-tested without a live StreamManager (no sockets):
-    //   NotBound            - announcement isn't this sink's source
-    //   Unchanged           - same source, identical transport: nothing to do
-    //   ChannelCountChanged - source moved but changed channel count; not
-    //                         auto-followed (would force a device re-map)
-    //   Follow              - source moved; re-subscribe to the new transport
-    enum class SinkFollowDecision { NotBound, Unchanged, ChannelCountChanged, Follow };
-    static SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
-                                                 const SDPSession& announced) {
-        // Defined inline so it can be unit-tested without linking the rest of
-        // StreamManager (receivers, sockets, PTP).
-        if (!announced.isNamed() ||
-            stored.sessionName != announced.sessionName) {
-            return SinkFollowDecision::NotBound;
-        }
-        // The origin address (SDP "o=") has to be known on BOTH sides and
-        // match. SAP announcements are unauthenticated multicast: matching on
-        // the session name alone lets any host on the network re-point a live
-        // receiver at its own multicast group simply by announcing a session
-        // with the same name, and the sourceAddress check below never fired
-        // because no SDP parse populates that field — only a config reload
-        // does (2026-09-04 audit). "o=" is mandatory in a well-formed SDP, so
-        // requiring it costs nothing against a real source; SAPListener
-        // separately refuses an announcement whose origin disagrees with the
-        // host that sent it.
-        if (stored.originAddress.empty() || announced.originAddress.empty() ||
-            stored.originAddress != announced.originAddress) {
-            return SinkFollowDecision::NotBound;
-        }
-        if (!stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
-            stored.sourceAddress != announced.sourceAddress) {
-            return SinkFollowDecision::NotBound;
-        }
-        const bool transportChanged =
-            stored.connectionAddress != announced.connectionAddress ||
-            stored.port != announced.port ||
-            stored.payloadType != announced.payloadType ||
-            stored.encoding != announced.encoding ||
-            stored.sampleRate != announced.sampleRate ||
-            stored.ptimeUs != announced.ptimeUs ||
-            stored.framecount != announced.framecount;
-        if (!transportChanged) return SinkFollowDecision::Unchanged;
-        if (stored.numChannels != announced.numChannels) {
-            return SinkFollowDecision::ChannelCountChanged;
-        }
-        return SinkFollowDecision::Follow;
-    }
+    /// `wanted` has the sender's session name, which is what the stream is
+    /// followed by from then on.
+    ///
+    /// This is what a controller's patch asks for, by naming the sink. It is
+    /// held to no name and to no address, and setAutoSinkFollow() does not
+    /// switch it off: somebody pressed a crosspoint.
+    ///
+    /// False, with the stream left as it was, when there is no such receive
+    /// stream, the channel count is another one, this device cannot carry what
+    /// is described, or the new receiver does not start. In that last case the
+    /// old one is started again, which can fail as well: the stream is then
+    /// silent until audio restarts, and the log says so.
+    bool repointReceiveStream(const StreamID& id, const SDPSession& wanted);
 
     // Effective DSCP for a transmit stream: the stream's own override when
     // set (>= 0), else the active profile's recommendedDscp. Inline + static
@@ -374,6 +339,12 @@ public:
     // changes its SDP is unaffected either way.
     void setAutoSinkFollow(bool enabled);
 
+    /// What finds the address of an interface when a sink is re-pointed, given
+    /// its name, or nothing for the one this host would choose. Set before
+    /// anything else is called; a test gives an address that has changed.
+    void setInterfaceResolver(std::function<std::string(const std::string&)> resolver) {
+        resolveInterface_ = std::move(resolver);
+    }
 
     // Get stream info
     std::optional<StreamInfo> getStreamInfo(const StreamID& id) const;
@@ -463,9 +434,33 @@ private:
         /// under the Dolby scheme the source port is what identifies a flow,
         /// so re-creating a flow without it puts two flows on one port.
         uint16_t sourcePort{0};
+        /// What the saved file asked for, kept for a receiver that replaces
+        /// this one and for the next save. networkInterface is the address the
+        /// setting stood for when the receiver was made.
+        size_t jitterBufferDepth{0};
+        std::string networkInterface;
+        std::string networkInterfaceSetting;
+        /// The origin of the last announcement refused for having this sink's
+        /// name and not its source. SAP repeats itself for as long as the
+        /// session lasts, so each is logged once.
+        std::string refusedOrigin;
+        /// Why it was last not moved, logged once for the same reason. For the
+        /// log only: the move is tried again at the next announcement.
+        std::string refusedMove;
     };
 
+    /// Points `managed` at what `sdp` describes, as repointReceiveStream()
+    /// says. False with the stream as it was. Called with streamsMutex_ held;
+    /// who calls it reports the change and saves once it is let go.
+    bool moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
+
     // Validation helpers
+    /// canAddStream(), or with `inPlaceOf` whether that stream could be
+    /// this one instead: with the same channels, so nothing that counts
+    /// channels is asked again, and next to the clocks of the others only.
+    /// With `inPlaceOf`, called with streamsMutex_ held.
+    bool canCarry(const SDPSession& sdp, bool isTransmit, std::string* errorOut,
+                  const StreamID* inPlaceOf) const;
     bool validateSampleRate(const SDPSession& sdp, std::string* errorOut) const;
     bool validateChannelAvailability(uint16_t numChannels, std::string* errorOut) const;
     /// The channel count and the packet time have to fit in one Ethernet
@@ -516,6 +511,10 @@ private:
     /// Clears it once no streams remain. Called with streamsMutex_ held.
     void recomputeActiveGrandmaster();
 
+    /// The first one a stream declares, `except` that one. Called with
+    /// streamsMutex_ held.
+    std::string grandmasterOfStreams(const StreamID* except = nullptr) const;
+
     // Configuration helpers
     void autoSaveIfEnabled();
     bool saveAllStreamsInternal();  // Internal version without locking
@@ -557,6 +556,8 @@ private:
     // by default. Atomic: read on the SAP listener's callback thread, set
     // from control paths.
     std::atomic<bool> autoSinkFollowEnabled_{true};
+    std::function<std::string(const std::string&)> resolveInterface_{
+        NetworkUtils::resolveInterfaceToIP};
 
     // Grandmaster of the streams currently open, and whether to police it.
     // Its own mutex rather than streamsMutex_, for the same reason

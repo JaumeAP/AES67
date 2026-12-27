@@ -48,6 +48,26 @@ std::optional<std::string> extractStringField(const std::string& json, const std
     return jsonUnescape(*text);
 }
 
+std::vector<std::string> extractStringArray(const std::string& json, const std::string& field) {
+    std::vector<std::string> values;
+    const auto rest = matchField(json, field, "\\[([\\s\\S]*)");
+    if (!rest) return values;
+
+    // Read by hand and not by pattern: a bracket inside a string does not end
+    // the array.
+    for (size_t at = 0; at < rest->size() && (*rest)[at] != ']'; ++at) {
+        if ((*rest)[at] != '"') continue;
+        std::string text;
+        for (++at; at < rest->size() && (*rest)[at] != '"'; ++at) {
+            text += (*rest)[at];
+            if ((*rest)[at] == '\\' && at + 1 < rest->size()) text += (*rest)[++at];
+        }
+        if (at >= rest->size()) break;  // no closing quote: not a string
+        values.push_back(jsonUnescape(text));
+    }
+    return values;
+}
+
 std::optional<uint64_t> extractUInt64Field(const std::string& json, const std::string& field) {
     const auto text = matchField(json, field, "(\\d+)");
     if (!text) return std::nullopt;

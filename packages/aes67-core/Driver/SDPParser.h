@@ -16,6 +16,40 @@
 namespace AES67 {
 
 //
+// Source filter (a=source-filter, RFC 4570)
+//
+// Which senders a destination address is to be taken from: only those listed
+// (incl), or all but those (excl).
+//
+struct SDPSourceFilter {
+    bool exclude{false};                // excl rather than incl
+    std::string addressTypes{"IP4"};    // IP4, IP6, or * for names
+    std::string destination;            // the c= address it is about, or *
+    std::vector<std::string> sources;
+
+    /// The value of the attribute, with or without the space most writers put
+    /// after its colon. Nothing when it is not a complete filter.
+    static std::optional<SDPSourceFilter> parse(const std::string& value);
+
+    /// The same value again, "incl IN IP4 239.69.83.171 192.168.1.100".
+    std::string toString() const;
+
+    /// Whether it says anything about a stream sent to this address.
+    bool appliesTo(const std::string& connectionAddress) const {
+        return destination == "*" || destination == connectionAddress;
+    }
+
+    bool operator==(const SDPSourceFilter&) const = default;
+};
+
+/// Whether an address says who sends. 0.0.0.0 stands for an interface nobody
+/// could name: no packet comes from it, so a filter for it would refuse the
+/// stream it describes.
+inline bool namesASource(const std::string& address) {
+    return !address.empty() && address != "0.0.0.0";
+}
+
+//
 // SDP Session
 //
 // Represents a complete SDP session description for an AES67 audio stream
@@ -79,7 +113,14 @@ struct SDPSession {
     uint32_t framecount{0};          // 0 = derive from ptime
 
     // Source filter (a=source-filter)
-    std::string sourceAddress;      // Unicast source IP
+    //
+    // sourceAddress names a source, and is filled from more than a filter: a
+    // session this host originates, a stream description, a saved file. A
+    // receiver must not drop packets on its account, so what it filters by is
+    // the list below. That is filled by a=source-filter lines, by a saved file
+    // that kept them, and by hearOnly(), for a source a controller chose.
+    std::string sourceAddress;      // Unicast source IP, the first an incl list names
+    std::vector<SDPSourceFilter> sourceFilters;
 
     // PTP timing (a=ts-refclk, a=mediaclk)
     int ptpDomain{0};               // -1 = no PTP
@@ -98,9 +139,32 @@ struct SDPSession {
     // it lets one stream be marked differently from the profile default.
     int dscp{-1};
 
+    // Two things about a stream this host receives that are not in the wire
+    // SDP either, and that a saved file keeps (NetworkEngine/SinkFollow.h).
+    //
+    // The s= of the sender it is taken from, when the stream goes by another
+    // name here, and whether a controller said which source to take it from.
+    std::optional<std::string> senderName;
+    bool sourceChosen{false};
+
     // Additional attributes
     std::string direction{"recvonly"};  // sendonly, recvonly, sendrecv, inactive
     std::map<std::string, std::string> customAttributes;
+
+    /// Moves the stream to another destination address, and the source filters
+    /// that were about the old one with it.
+    void setDestination(const std::string& address);
+
+    /// Takes the stream from this source alone, or from any when it is empty,
+    /// whatever its filters said before.
+    void hearOnly(const std::string& source);
+
+    /// Whether the other describes the same sender, taken from the same
+    /// sources. That is what a source a controller chose is known by when a
+    /// description comes back, since none can say that it was chosen.
+    bool sameSourceAs(const SDPSession& other) const {
+        return originAddress == other.originAddress && sourceFilters == other.sourceFilters;
+    }
 
     /// Whether the name says which session this is. sessionName keeps the one
     /// space of "s= " as received; see SDPFields::isMeaningfulSessionName().
@@ -161,6 +225,11 @@ public:
     //
     static std::string generate(const SDPSession& session);
 
+    /// The same for a stream this host receives: its filters are the ones it
+    /// was described with. Naming sourceAddress as well, as generate() does
+    /// for a stream of our own, would report a filter nobody applies.
+    static std::string generateReceived(SDPSession session);
+
     /// Names this host as the source of a description it originates.
     ///
     /// RFC 4570 sec 3 asks a description with a multicast destination to say
@@ -174,7 +243,7 @@ public:
     /// a single address, and a sender transmitting from something other than
     /// the address in its o= line would then be filtered out on the wire.
     /// Does nothing when the destination is not multicast, or when the
-    /// description already names a source.
+    /// description already names a source other than 0.0.0.0.
     static void nameOwnSource(SDPSession& session);
 
     //
@@ -251,7 +320,6 @@ private:
 
     // Utility functions
     static std::vector<std::string> splitLines(const std::string& text);
-    static std::vector<std::string> splitString(const std::string& str, char delimiter);
     static std::string trim(const std::string& str);
 };
 

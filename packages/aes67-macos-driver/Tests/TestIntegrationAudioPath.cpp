@@ -19,6 +19,7 @@
 #include "Driver/SDPParser.h"
 #include "Shared/RingBuffer.hpp"
 #include "Shared/Types.h"
+#include "Tests/support/RingBuffers.h"
 #include <iostream>
 #include <cassert>
 #include <vector>
@@ -39,24 +40,7 @@ using namespace AES67::RTP;
 // Test result counter
 
 
-// ============================================================================
-// Helper: Create initialized ring buffer array (128 channels)
-// Same pattern as BenchmarkIOHandler.cpp
-// ============================================================================
-
 namespace {
-    template<size_t... Is>
-    auto MakeRingBufferArray(size_t bufferSize, std::index_sequence<Is...>) {
-        return std::array<SPSCRingBuffer<float>, sizeof...(Is)>{
-            ((void)Is, SPSCRingBuffer<float>(bufferSize))...
-        };
-    }
-
-    template<size_t N>
-    auto MakeRingBufferArray(size_t bufferSize) {
-        return MakeRingBufferArray(bufferSize, std::make_index_sequence<N>{});
-    }
-
     constexpr size_t kNumChannels = 128;
     constexpr size_t kRingBufferSize = 4096;
 
@@ -209,7 +193,7 @@ TEST_CASE("RTP Receive To Ring Buffer") {
     std::cout << "Test: RTP Receive -> Ring Buffer... ";
 
     // Create ring buffers
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Configure a 2-channel L16 RX stream on 239.69.69.1:5004, mapped to device channels 0-1
     const uint16_t rxChannels = 2;
@@ -316,7 +300,7 @@ TEST_CASE("Ring Buffer To RTP Transmit") {
     std::cout << "Test: Ring Buffer -> RTP Transmit... ";
 
     // Create ring buffers
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Configure a 2-channel L16 TX stream on 239.69.69.2:15006
     const uint16_t txChannels = 2;
@@ -378,8 +362,8 @@ TEST_CASE("Full Loopback") {
     std::cout << "Test: Full Loopback (TX -> Network -> RX)... ";
 
     // Create separate buffer arrays for TX and RX
-    auto txBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
-    auto rxBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto txBuffers = makeRings(kRingBufferSize);
+    auto rxBuffers = makeRings(kRingBufferSize);
 
     // Shared multicast group for loopback
     const char* loopAddr = "239.69.69.3";
@@ -487,7 +471,7 @@ TEST_CASE("Underrun Behavior") {
     std::cout << "Test: Underrun Behavior (empty ring buffers -> silence)... ";
 
     // Create ring buffers - leave them EMPTY (no data written)
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Verify all buffers start empty
     for (size_t ch = 0; ch < kNumChannels; ++ch) {
@@ -564,7 +548,7 @@ TEST_CASE("Overrun Behavior") {
     const size_t smallCapacity = 64;
 
     // We need the full 128-channel array but with small buffers
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(smallCapacity);
+    auto deviceBuffers = makeRings(smallCapacity);
 
     // Fill the ring buffer to capacity
     std::vector<float> fillData(smallCapacity, 0.5f);
@@ -590,7 +574,7 @@ TEST_CASE("Overrun Behavior") {
     // Test overrun tracking: simulate Core Audio writing to output buffers
     // when the network consumer is too slow. Fill all channels, then try
     // to write more.
-    auto outputBuffers = MakeRingBufferArray<kNumChannels>(smallCapacity);
+    auto outputBuffers = makeRings(smallCapacity);
     std::atomic<uint64_t> overrunCounter{0};
 
     // Fill channel 0 and 1
@@ -621,7 +605,7 @@ TEST_CASE("Multi Stream Channel Isolation") {
     std::cout << "Test: Multi-Stream Channel Isolation... ";
 
     // Create ring buffers
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Stream A: 2 channels on 239.69.69.5:15012, mapped to device channels 0-1
     // Stream B: 2 channels on 239.69.69.6:15014, mapped to device channels 4-5
@@ -794,7 +778,7 @@ TEST_CASE("Encoding Round Trip") {
 TEST_CASE("Channel Mapping Through Receiver") {
     std::cout << "Test: Channel Mapping Correctness (offset mapping)... ";
 
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Configure a 4-channel stream mapped to device channels 16-19
     const uint16_t rxChannels = 4;
@@ -873,7 +857,7 @@ TEST_CASE("Channel Mapping Through Receiver") {
 TEST_CASE("Routes Reach The Audio") {
     std::cout << "Test: routed channels, and one input channel onto several... ";
 
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Two channels in, and a grid a controller could have set: the first onto
     // three device channels at once, the second onto one nowhere near the
@@ -949,7 +933,7 @@ TEST_CASE("Routes Reach The Audio") {
 TEST_CASE("Receiver Statistics") {
     std::cout << "Test: Receiver Statistics Accuracy... ";
 
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     SDPSession sdp = createTestSDP("Stats RX", "239.69.69.8", 15018, 2, "L16");
     StreamID id = StreamID::generate();
@@ -1013,7 +997,7 @@ TEST_CASE("Transmitter Continuous Flow") {
     // AES67 requires continuous packets even when ring buffers are empty.
     // The transmitter should send silence-filled packets in that case.
 
-    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    auto deviceBuffers = makeRings(kRingBufferSize);
 
     // Do NOT pre-fill the ring buffers -- they start empty
     SDPSession sdp = createTestSDP("Continuous TX", "239.69.69.9", 15020, 2, "L16");

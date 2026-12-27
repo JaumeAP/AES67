@@ -8,10 +8,16 @@
 #include "doctest.h"
 
 #include "NetworkEngine/StreamManager.h"
+#include "NetworkEngine/PTP/PTPClock.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
+#include "NetworkEngine/TxSession.h"
 #include "Driver/SDPParser.h"
+#include "support/ConfigFile.h"
+#include "support/ManagerFixture.h"
+#include "support/PortHolder.h"
 #include "support/SdpFixture.h"
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -401,96 +407,6 @@ TEST_CASE("Channel Mapper Availability") {
 }
 
 
-//
-// Auto Sink-Follow Decision Tests (RAVENNA auto_sinks_update)
-//
-using SFD = StreamManager::SinkFollowDecision;
-
-TEST_CASE("Sink Follow Match And Move") {
-    std::cout << "Test: sink follows a source that changed transport... ";
-
-    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000); // 239.1.1.1
-    // Same source re-announces on a new multicast/port.
-    SDPSession moved = stored;
-    moved.connectionAddress = "239.9.9.9";
-    moved.port = 5010;
-    CHECK(StreamManager::evaluateSinkFollow(stored, moved) == SFD::Follow);
-
-    // Encoding / rate / ptime / payload changes also count as a move.
-    SDPSession reEnc = stored; reEnc.encoding = "L16";
-    CHECK(StreamManager::evaluateSinkFollow(stored, reEnc) == SFD::Follow);
-    SDPSession reRate = stored; reRate.sampleRate = 96000;
-    CHECK(StreamManager::evaluateSinkFollow(stored, reRate) == SFD::Follow);
-    SDPSession rePtime = stored; rePtime.ptimeUs = 125;
-    CHECK(StreamManager::evaluateSinkFollow(stored, rePtime) == SFD::Follow);
-
-    std::cout << "PASS" << std::endl;
-}
-
-TEST_CASE("Sink Follow Unchanged Is No Op") {
-    std::cout << "Test: identical re-announcement does not re-subscribe... ";
-    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
-    SDPSession same = stored; // byte-identical transport
-    CHECK(StreamManager::evaluateSinkFollow(stored, same) == SFD::Unchanged);
-    std::cout << "PASS" << std::endl;
-}
-
-TEST_CASE("Sink Follow Not Bound") {
-    std::cout << "Test: an unrelated announcement is not this sink's source... ";
-
-    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
-
-    // Different name -> not our source even if transport differs.
-    SDPSession other = createTestSDP("Cam2", 6000, 8, 48000);
-    CHECK(StreamManager::evaluateSinkFollow(stored, other) == SFD::NotBound);
-
-    // Empty announced name -> never binds.
-    SDPSession nameless = stored; nameless.sessionName = ""; nameless.port = 7000;
-    CHECK(StreamManager::evaluateSinkFollow(stored, nameless) == SFD::NotBound);
-    // Nor does the one space RFC 4566 sec 5.3 writes for "no meaningful name":
-    // two sessions that both have none are not thereby the same one.
-    SDPSession storedBlank = stored; storedBlank.sessionName = " ";
-    SDPSession blank = nameless; blank.sessionName = " ";
-    CHECK(StreamManager::evaluateSinkFollow(storedBlank, blank) == SFD::NotBound);
-
-    // Same name but a different unicast source when both are known.
-    SDPSession otherSender = stored;
-    otherSender.port = 5010;
-    otherSender.sourceAddress = "10.0.0.2";
-    SDPSession storedWithSrc = stored; storedWithSrc.sourceAddress = "10.0.0.1";
-    CHECK(StreamManager::evaluateSinkFollow(storedWithSrc, otherSender) == SFD::NotBound);
-
-    // Same name, another host. SAP is unauthenticated multicast, so a name
-    // on its own is not identity: whoever answers to it could be anybody
-    // (2026-09-04 audit).
-    SDPSession impostor = stored;
-    impostor.port = 5010;
-    impostor.connectionAddress = "239.6.6.6";
-    impostor.originAddress = "192.168.1.66";
-    CHECK(StreamManager::evaluateSinkFollow(stored, impostor) == SFD::NotBound);
-
-    // An announcement that names no origin at all does not bind either, nor
-    // does a stored stream that has none to compare against.
-    SDPSession anonymous = impostor; anonymous.originAddress = "";
-    CHECK(StreamManager::evaluateSinkFollow(stored, anonymous) == SFD::NotBound);
-    SDPSession storedAnonymous = stored; storedAnonymous.originAddress = "";
-    SDPSession moved = stored; moved.port = 5010;
-    CHECK(StreamManager::evaluateSinkFollow(storedAnonymous, moved) == SFD::NotBound);
-
-    std::cout << "PASS" << std::endl;
-}
-
-TEST_CASE("Sink Follow Channel Count Change") {
-    std::cout << "Test: a channel-count change is not auto-followed... ";
-    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
-    SDPSession wider = stored;
-    wider.connectionAddress = "239.9.9.9";
-    wider.numChannels = 16; // moved AND re-widened
-    CHECK(StreamManager::evaluateSinkFollow(stored, wider) == SFD::ChannelCountChanged);
-    std::cout << "PASS" << std::endl;
-}
-
-
 TEST_CASE("Resolve Effective Dscp") {
     std::cout << "Test: per-source DSCP resolution (override vs profile)... ";
 
@@ -510,60 +426,58 @@ TEST_CASE("Resolve Effective Dscp") {
 // frame together, in both directions, before any socket opens.
 //
 
-namespace {
+using AES67::TestSupport::ConfigFile;
+using AES67::TestSupport::ManagerFixture;
+using AES67::TestSupport::PortHolder;
 
-// The ring buffers have no default constructor, so the array is built the
-// way AES67Device builds its own: one sized buffer per index.
-template<size_t... Is>
-auto makeRingBufferArray(size_t bufferSize, std::index_sequence<Is...>) {
-    return std::array<SPSCRingBuffer<float>, sizeof...(Is)>{
-        ((void)Is, SPSCRingBuffer<float>(bufferSize))...
-    };
+TEST_CASE("A Transmit Stream Is Listed With All Of Its Description") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const StreamID id =
+        fixture.manager.createTxStream("Listed", "239.69.8.7", 5010, 2, createTestMapping(2, 0));
+    REQUIRE_FALSE(id.isNull());
+    const SDPSession announced = fixture.manager.getTransmitSessions().front();
+    const StreamInfo info = *fixture.manager.getStreamInfo(id);
+    CHECK(info.name == "Listed");
+    CHECK(info.multicast.ip == "239.69.8.7");
+    CHECK(info.multicast.port == 5010);
+    CHECK(info.source.ip == announced.sourceAddress);
+    CHECK(info.source.port == 5010);
+    CHECK(info.ptime == announced.ptimeUs);
+    CHECK(info.framecount == announced.framecount);
+    CHECK(info.ptp.domain == announced.ptpDomain);
 }
 
-/// A manager with nothing started: canAddStream() reads state and opens
-/// nothing, and the ring buffers behind it are only ever sized here.
-struct ManagerFixture {
-    // Initialised from the prvalue, since the buffers hold atomics and the
-    // array can be neither moved nor copied once it exists.
-    StreamManager::DeviceChannelBuffers in = makeRingBufferArray(64, std::make_index_sequence<128>{});
-    StreamManager::DeviceChannelBuffers out = makeRingBufferArray(64, std::make_index_sequence<128>{});
-    StreamManager manager{in, out};
-};
+TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
+    std::cout << "Test: a transmitter with its port taken starts no clock... ";
+    PTPClockManager& clocks = PTPClockManager::getInstance();
+    const auto running = [&clocks](int domain) {
+        const std::vector<int> domains = clocks.getActiveDomains();
+        return std::find(domains.begin(), domains.end(), domain) != domains.end();
+    };
+    const int domain = announcedTxSession("Probe", "239.69.8.8", 5004, 2, 48000, -1).ptpDomain;
+    clocks.removeClock(domain);
 
-} // namespace
+    // A socket that does not share its port is what a transmitter cannot bind
+    // beside.
+    const PortHolder taken(0);
+    REQUIRE(taken.holds());
 
-TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched Off With") {
-    std::cout << "Test: setAutoSinkFollow(false) stops announcements and not a controller... ";
     ManagerFixture fixture;
-    fixture.manager.setAutoSave(false);   // a test writes no configuration
+    fixture.manager.setAutoSave(false);
+    fixture.manager.setPTPEnabled(true);
+    fixture.manager.setIOActive(true);
+    CHECK(fixture.manager.createTxStream("Port Taken", "239.69.8.8", 5004, 2,
+                                         createTestMapping(2, 0), taken.port()).isNull());
+    CHECK_FALSE(running(domain));
 
-    SDPSession original = createTestSDP("Controller Patch", 5004, 2, 48000);
-    original.originAddress = "192.168.1.50";
-    const StreamID id = fixture.manager.addStream(original);
-    if (id.isNull()) {
-        // No multicast on this machine (a sandbox, or Local Network refused):
-        // the decision this case is about cannot be reached without a stream,
-        // and asserting on a manager that holds none would assert nothing.
-        std::cout << "SKIP (no stream could be added here)" << std::endl;
-        return;
-    }
-
-    SDPSession moved = original;
-    moved.connectionAddress = "239.69.9.9";
-
-    fixture.manager.setAutoSinkFollow(false);
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Announcement) == 0);
-
-    // The same move, asked for by a controller: applied, because the switch
-    // is about following announcements and not about obeying IS-05.
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Controller) == 1);
-
-    const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
-    REQUIRE(sessions.size() == 1);
-    CHECK(sessions.front().connectionAddress == "239.69.9.9");
+    // The same stream with its port free starts, and then there is a clock.
+    fixture.manager.setIOActive(false);
+    CHECK_FALSE(fixture.manager.createTxStream("Port Free", "239.69.8.8", 5004, 2,
+                                               createTestMapping(2, 0)).isNull());
+    CHECK(running(domain));
+    fixture.manager.removeAllStreams();
+    clocks.removeClock(domain);
     std::cout << "PASS" << std::endl;
 }
 
@@ -642,7 +556,8 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     first.connectionAddress = "239.69.7.1";
     SDPSession second = first;
     second.connectionAddress = "239.69.7.2";
-    REQUIRE_FALSE(fixture.manager.addStream(first).isNull());
+    const StreamID mover = fixture.manager.addStream(first);
+    REQUIRE_FALSE(mover.isNull());
     REQUIRE_FALSE(fixture.manager.addStream(second).isNull());
 
     std::set<std::string> names;
@@ -655,10 +570,8 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     // The first moves and keeps its name, so the next session found where it
     // was cannot have that one: it says who the stream is to a controller.
     SDPSession moved = first;
-    moved.sessionName = "239.69.7.1:5004";
     moved.connectionAddress = "239.69.7.9";
-    REQUIRE(fixture.manager.updateReceiveStreamsFromAnnouncement(
-                moved, StreamManager::RepointTrigger::Controller) == 1);
+    REQUIRE(fixture.manager.repointReceiveStream(mover, moved));
     const StreamID newcomer = fixture.manager.addStream(first);
     REQUIRE_FALSE(newcomer.isNull());
     CHECK(fixture.manager.getStreamInfo(newcomer)->name == "239.69.7.1:5004 (2)");
@@ -771,12 +684,7 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
     // stream came back from streams.json as an RTPReceiver on its own transmit
     // group -- no audio out, and the channels counted against the receive
     // budget. The role is a field in the file now; this is that, end to end.
-    // AES67_CONFIG_PATH names the file, not the directory holding it.
-    const std::string directory = "/tmp/aes67-streammanager-roundtrip";
-    const std::string file = directory + "/streams.json";
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
-    setenv("AES67_CONFIG_PATH", file.c_str(), 1);
+    const ConfigFile file("roundtrip");
 
     StreamID created;
     {
@@ -784,8 +692,6 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
         ChannelMapping mapping = createTestMapping(2, 0);
         created = fixture.manager.createTxStream("Saved Sender", "239.69.3.3", 5004, 2, mapping);
         if (created.isNull()) {
-            unsetenv("AES67_CONFIG_PATH");
-            std::filesystem::remove_all(directory);
             std::cout << "SKIP (no transmit stream could be created here)" << std::endl;
             return;
         }
@@ -813,8 +719,6 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
         }
     }
 
-    unsetenv("AES67_CONFIG_PATH");
-    std::filesystem::remove_all(directory);
     std::cout << "PASS" << std::endl;
 }
 
@@ -904,11 +808,7 @@ TEST_CASE("The Transmit Channel Budget Refuses What Would Exceed It") {
 TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
     // Files were written with the session's own "-" (RFC 8866 sec 5.3) in
     // them. No announcement and no controller can be matched to that.
-    const std::string directory = "/tmp/aes67-streammanager-nameless";
-    const std::string file = directory + "/streams.json";
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
-    setenv("AES67_CONFIG_PATH", file.c_str(), 1);
+    const ConfigFile file("nameless");
 
     SDPSession saved = createTestSDP("-", 5004, 2, 48000);
     saved.originAddress = "192.168.1.50";
@@ -935,16 +835,11 @@ TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
     CHECK(names == std::set<std::string>{"239.69.8.1:5004", "239.69.8.1:5004 (2)"});
 
     SDPSession moved = saved;
-    moved.sessionName = "239.69.8.1:5004";
     moved.connectionAddress = "239.69.8.9";
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Controller) == 1);
+    CHECK(restored.manager.repointReceiveStream(configs.front().mapping.streamID, moved));
     std::set<std::string> addresses;
     for (const SDPSession& session : restored.manager.getReceiveSessions()) {
         addresses.insert(session.connectionAddress);
     }
     CHECK(addresses == std::set<std::string>{"239.69.8.1", "239.69.8.9"});
-
-    unsetenv("AES67_CONFIG_PATH");
-    std::filesystem::remove_all(directory);
 }

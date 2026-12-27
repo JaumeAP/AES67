@@ -124,7 +124,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})

@@ -17,7 +17,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
+#include "NetworkEngine/JsonEscape.h"
 #include "Ravenna/HTTPClient.h"
 
 #include <arpa/inet.h>
@@ -25,6 +27,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -366,6 +369,200 @@ TEST_CASE("Transport parameters are read from their own object") {
     const ConnectionPatch patch = ConnectionAPIServer::parsePatch(body);
     CHECK(patch.multicastAddress.value_or("") == "239.69.0.7");
     CHECK(patch.port.value_or(0) == 5004);
+}
+
+TEST_CASE("A source is named, any, or not said") {
+    const auto sourceOf = [](const std::string& leg) {
+        return ConnectionAPIServer::parsePatch("{ \"transport_params\": [" + leg + "] }")
+            .sourceAddress;
+    };
+    CHECK(sourceOf(R"({"source_ip":"10.0.0.35"})") == std::optional<std::string>("10.0.0.35"));
+    CHECK(sourceOf(R"({"source_ip": null})") == std::optional<std::string>(""));
+    CHECK(sourceOf(R"({"source_ip":"auto"})") == std::nullopt);
+    CHECK(sourceOf(R"({"multicast_ip":"239.69.0.7"})") == std::nullopt);
+}
+
+TEST_CASE("A receiver patched onto another group listens to who sends there") {
+    const auto filtersAfter = [](const ConnectionPatch& patch) {
+        SDPSession session = *SDPParser::parseString(
+            kSDP + "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n");
+        patchAddresses(session, patch);
+        std::string filters;
+        for (const SDPSourceFilter& filter : session.sourceFilters) filters += filter.toString() + ";";
+        return session.connectionAddress + " " + filters;
+    };
+
+    ConnectionPatch patch;
+    CHECK(filtersAfter(patch) == "239.69.0.1 incl IN IP4 239.69.0.1 192.168.0.16;");
+    patch.multicastAddress = "239.69.0.1";   // where it is already
+    CHECK(filtersAfter(patch) == "239.69.0.1 incl IN IP4 239.69.0.1 192.168.0.16;");
+    patch.multicastAddress = "239.69.0.7";
+    CHECK(filtersAfter(patch) == "239.69.0.7 ");
+    patch.sourceAddress = "10.0.0.35";
+    CHECK(filtersAfter(patch) == "239.69.0.7 incl IN IP4 239.69.0.7 10.0.0.35;");
+    patch.sourceAddress = "";
+    CHECK(filtersAfter(patch) == "239.69.0.7 ");
+}
+
+TEST_CASE("The source a controller names reaches the driver") {
+    const auto patchFor = [](const std::string& leg) {
+        ConnectionPatch taken;
+        ConnectionAPIServer api{0};
+        REQUIRE(api.start([] { return std::vector<ConnectionSender>{}; },
+                          [] {
+                              ConnectionReceiver receiver = testReceiver();
+                              receiver.sdp = kSDP +
+                                  "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n";
+                              return std::vector<ConnectionReceiver>{receiver};
+                          },
+                          [&taken](const std::string&, const ConnectionPatch& patch) {
+                              taken = patch;
+                              return true;
+                          }));
+        REQUIRE(api.route("PATCH", base() + "/single/receivers/" + kReceiverId + "/staged",
+                          R"({"transport_params":[)" + leg +
+                              R"(],"activation":{"mode":"activate_immediate"}})")
+                    .status == 200);
+        return taken;
+    };
+
+    const ConnectionPatch moved = patchFor(R"({"multicast_ip":"239.69.0.7"})");
+    CHECK(moved.multicastAddress.value_or("") == "239.69.0.7");
+    CHECK(moved.transportFile.value_or("a=source-filter").find("a=source-filter") ==
+          std::string::npos);
+
+    const ConnectionPatch named =
+        patchFor(R"({"multicast_ip":"239.69.0.7","source_ip":"10.0.0.35"})");
+    CHECK(named.sourceAddress == std::optional<std::string>("10.0.0.35"));
+    CHECK_FALSE(named.sourceAuto);
+    CHECK(patchFor(R"({"source_ip":null})").sourceAddress == std::optional<std::string>(""));
+
+    const ConnectionPatch released = patchFor(R"({"source_ip":"auto"})");
+    CHECK(released.sourceAuto);
+    CHECK_FALSE(released.sourceAddress.has_value());
+}
+
+TEST_CASE("The answer to \"auto\" does not name the source it let go of") {
+    // The driver as it is: what it lists is what the last patch left.
+    SDPSession taking = *SDPParser::parseString(
+        kSDP + "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n");
+    ConnectionAPIServer api{0};
+    REQUIRE(api.start([] { return std::vector<ConnectionSender>{}; },
+                      [&taking] {
+                          ConnectionReceiver receiver = testReceiver();
+                          receiver.multicastAddress = taking.connectionAddress;
+                          receiver.sdp = SDPParser::generateReceived(taking);
+                          receiver.sourceChosen = taking.sourceChosen;
+                          return std::vector<ConnectionReceiver>{receiver};
+                      },
+                      [&taking](const std::string&, const ConnectionPatch& patch) {
+                          taking = *patchedReceiver(taking, patch);
+                          return true;
+                      }));
+    const auto answerTo = [&api](const std::string& source, const std::string& file = "") {
+        const std::string given =
+            file.empty() ? "" : R"("transport_file":{"type":"application/sdp","data":")" +
+                                    jsonEscape(file) + "\"},";
+        const auto reply = api.route(
+            "PATCH", base() + "/single/receivers/" + kReceiverId + "/staged",
+            "{" + given + R"("transport_params":[{"source_ip":)" + source +
+                R"(}],"activation":{"mode":"activate_immediate"}})");
+        CHECK(reply.status == 200);
+        CHECK(reply.body.find("\"mode\":\"activate_immediate\"") != std::string::npos);
+        const auto active =
+            api.route("GET", base() + "/single/receivers/" + kReceiverId + "/active", "").body;
+        const auto sourceIn = [](const std::string& body) {
+            const size_t at = body.find("\"source_ip\":");
+            return body.substr(at + 12, body.find_first_of(",}", at) - at - 12);
+        };
+        CHECK(sourceIn(active) == sourceIn(reply.body));
+        return sourceIn(reply.body);
+    };
+
+    // Named by the sender, it is what the device chooses.
+    CHECK(answerTo("\"auto\"") == "\"192.168.0.16\"");
+    CHECK(answerTo("\"10.0.0.35\"") == "\"10.0.0.35\"");
+    CHECK(taking.sourceChosen);
+    CHECK(answerTo("\"auto\"") == "null");
+    CHECK_FALSE(taking.sourceChosen);
+    CHECK(taking.sourceFilters.empty());
+
+    // Any source is a choice too, and to let go of it changes no file.
+    CHECK(answerTo("null") == "null");
+    CHECK(taking.sourceChosen);
+    CHECK(answerTo("\"auto\"") == "null");
+    CHECK_FALSE(taking.sourceChosen);
+
+    // The listed file handed back with "auto", another version of it, or with
+    // other line ends: the source in it is still the choice.
+    for (const bool otherVersion : {true, false}) {
+        CAPTURE(otherVersion);
+        REQUIRE(answerTo("\"10.0.0.35\"") == "\"10.0.0.35\"");
+        SDPSession listed = taking;
+        if (otherVersion) ++listed.sessionVersion;
+        std::string file = SDPParser::generateReceived(listed);
+        if (!otherVersion) file.erase(std::remove(file.begin(), file.end(), '\r'), file.end());
+        CHECK(answerTo("\"auto\"", file) == "null");
+        CHECK_FALSE(taking.sourceChosen);
+        CHECK(taking.sourceFilters.empty());
+    }
+
+    // The sender's own file: the choice goes and the source it names stays.
+    REQUIRE(answerTo("\"10.0.0.35\"") == "\"10.0.0.35\"");
+    CHECK(answerTo("\"auto\"",
+                   kSDP + "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n") ==
+          "\"192.168.0.16\"");
+    CHECK_FALSE(taking.sourceChosen);
+    REQUIRE(taking.sourceFilters.size() == 1);
+    CHECK(taking.sourceFilters.front().toString() == "incl IN IP4 239.69.0.1 192.168.0.16");
+}
+
+TEST_CASE("A source a controller chose lasts until it is let go of") {
+    const std::string filter = "a=source-filter: incl IN IP4 239.69.0.1 ";
+    SDPSession chosen = *SDPParser::parseString(kSDP);
+    ConnectionPatch choice;
+    choice.sourceAddress = "10.0.0.35";
+    patchAddresses(chosen, choice);
+    REQUIRE(chosen.sourceChosen);
+
+    // The file the receiver listed, handed back with nothing said of a source.
+    ConnectionPatch patch;
+    patch.transportFile = SDPParser::generateReceived(chosen);
+    auto taken = patchedReceiver(chosen, patch);
+    REQUIRE(taken);
+    CHECK(taken->sourceChosen);
+    CHECK(taken->sourceAddress == "10.0.0.35");
+
+    // With "auto" the choice is gone, with that file and without one.
+    patch.sourceAuto = true;
+    for (int withFile = 1; withFile >= 0; --withFile) {
+        CAPTURE(withFile);
+        if (withFile == 0) patch.transportFile.reset();
+        taken = patchedReceiver(chosen, patch);
+        REQUIRE(taken);
+        CHECK_FALSE(taken->sourceChosen);
+        CHECK(taken->sourceAddress.empty());
+        CHECK(taken->sourceFilters.empty());
+    }
+    // Who the sender itself names is nobody's choice, and stays.
+    patch.transportFile = kSDP + filter + "192.168.0.16\r\n";
+    CHECK(patchedReceiver(chosen, patch)->sourceAddress == "192.168.0.16");
+    CHECK_FALSE(patchedReceiver(chosen, patch)->sourceChosen);
+
+    CHECK_FALSE(patchedReceiver(chosen, ConnectionPatch{.transportFile = "v=0\r\n"}).has_value());
+}
+
+TEST_CASE("Any source, chosen for one sender, is not chosen for another") {
+    SDPSession any = *SDPParser::parseString(kSDP);
+    any.sourceChosen = true;
+    ConnectionPatch patch;
+    patch.transportFile = kSDP;
+    CHECK(patchedReceiver(any, patch)->sourceChosen);
+
+    std::string other = kSDP;
+    other.replace(other.find("192.168.0.16"), 12, "192.168.0.17");
+    patch.transportFile = other;
+    CHECK_FALSE(patchedReceiver(any, patch)->sourceChosen);
 }
 
 TEST_CASE("A header name is matched whatever its case") {

@@ -214,7 +214,8 @@ std::string StreamConfigManager::configToJSON(const PersistedStreamConfig& confi
     json << "      \"createdTimestamp\": " << config.createdTimestamp << ",\n";
     json << "      \"modifiedTimestamp\": " << config.modifiedTimestamp << ",\n";
     json << "      \"jitterBufferDepth\": " << config.jitterBufferDepth << ",\n";
-    json << "      \"networkInterface\": \"" << jsonEscape(config.networkInterface) << "\",\n";
+    json << "      \"networkInterface\": \"" << jsonEscape(config.networkInterfaceSetting.value_or(config.networkInterface))
+         << "\",\n";
     json << "      \"sdp\": " << sdpToJSON(config.sdp) << ",\n";
     json << "      \"mapping\": " << mappingToJSON(config.mapping) << "\n";
     json << "    }";
@@ -241,6 +242,19 @@ std::string StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
     json << "        \"ptimeUs\": " << sdp.ptimeUs << ",\n";
     json << "        \"framecount\": " << sdp.framecount << ",\n";
     json << "        \"sourceAddress\": \"" << jsonEscape(sdp.sourceAddress) << "\",\n";
+    // Kept apart from sourceAddress, so that a stream saved before this field
+    // existed comes back without a filter rather than with one its
+    // description may never have asked for. Each entry is an attribute value.
+    json << "        \"sourceFilters\": [";
+    for (size_t i = 0; i < sdp.sourceFilters.size(); i++) {
+        if (i > 0) json << ", ";
+        json << '"' << jsonEscape(sdp.sourceFilters[i].toString()) << '"';
+    }
+    json << "],\n";
+    if (sdp.senderName) {
+        json << "        \"senderName\": \"" << jsonEscape(*sdp.senderName) << "\",\n";
+    }
+    if (sdp.sourceChosen) json << "        \"sourceChosen\": true,\n";
     json << "        \"ptpDomain\": " << sdp.ptpDomain << ",\n";
     json << "        \"ptpMasterMAC\": \"" << jsonEscape(sdp.ptpMasterMAC) << "\",\n";
     json << "        \"mediaClockType\": \"" << jsonEscape(sdp.mediaClockType) << "\",\n";
@@ -284,7 +298,44 @@ std::string StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
 // JSON Deserialization
 // ============================================================================
 
-std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(const std::string& json) {
+namespace {
+
+/// `json` with the brackets inside its strings escaped, as jsonEscape() writes
+/// them. Files from before it did have them as they are, and everything below
+/// counts brackets.
+///
+/// Line by line, since no string of JSON goes over a line's end. One that is
+/// still open there has a quote too many, in a file somebody edited; what in it
+/// is a string is not known, and it is left as it was.
+std::string bracketsInStringsEscaped(const std::string& json) {
+    std::string out;
+    out.reserve(json.size());
+    std::istringstream lines(json);
+    for (std::string line; std::getline(lines, line);) {
+        std::string escaped;
+        bool inString = false;
+        for (size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (inString && c == '\\' && i + 1 < line.size()) {
+                escaped += c;
+                escaped += line[++i];
+            } else if (inString && (c == '[' || c == ']' || c == '{' || c == '}')) {
+                escaped += jsonEscape(std::string(1, c));
+            } else {
+                if (c == '"') inString = !inString;
+                escaped += c;
+            }
+        }
+        out += inString ? line : escaped;
+        out += '\n';
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(const std::string& text) {
+    const std::string json = bracketsInStringsEscaped(text);
     std::vector<PersistedStreamConfig> configs;
 
     // Find streams array manually (regex with . doesn't match newlines by default)
@@ -381,6 +432,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const s
     if (auto iface = extractStringField(json, "networkInterface")) {
         // Resolve interface name or "auto" to IP address
         const std::string& ifaceSpec = *iface;
+        config.networkInterfaceSetting = ifaceSpec;
 
         if (ifaceSpec == "auto" || ifaceSpec.empty()) {
             // Auto-detect best interface
@@ -410,6 +462,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const s
         }
     } else {
         // No interface specified - auto-detect
+        config.networkInterfaceSetting = "";
         std::string resolved = NetworkUtils::resolveInterfaceToIP("");
         if (!resolved.empty()) {
             config.networkInterface = resolved;
@@ -492,6 +545,11 @@ std::optional<SDPSession> StreamConfigManager::sdpFromJSON(const std::string& js
     }
     if (auto val = extractUInt32Field(json, "framecount")) sdp.framecount = *val;
     if (auto val = extractStringField(json, "sourceAddress")) sdp.sourceAddress = *val;
+    for (const std::string& text : extractStringArray(json, "sourceFilters")) {
+        if (const auto filter = SDPSourceFilter::parse(text)) sdp.sourceFilters.push_back(*filter);
+    }
+    sdp.senderName = extractStringField(json, "senderName");
+    sdp.sourceChosen = extractBoolField(json, "sourceChosen").value_or(false);
     if (auto val = extractIntField(json, "ptpDomain")) sdp.ptpDomain = *val;
     if (auto val = extractStringField(json, "ptpMasterMAC")) sdp.ptpMasterMAC = *val;
     if (auto val = extractStringField(json, "mediaClockType")) sdp.mediaClockType = *val;

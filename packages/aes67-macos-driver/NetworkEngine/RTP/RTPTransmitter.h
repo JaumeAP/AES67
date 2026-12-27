@@ -8,10 +8,14 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "SimpleRTP.h"
+#include "NetworkEngine/RTP/SenderTimestamp.h"
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <memory>
+#include <optional>
 
 namespace AES67 {
 
@@ -22,6 +26,12 @@ namespace AES67 {
 class RTPTransmitter {
 public:
     using DeviceChannelBuffers = std::array<SPSCRingBuffer<float>, 128>;
+
+    /// The time of the clock the session description names, in nanoseconds
+    /// since its epoch, or nothing while it is not locked. Asked by start() on
+    /// the caller's thread and then ten times a second on the transmit thread,
+    /// so it must neither block nor allocate.
+    using ReferenceClock = std::function<std::optional<uint64_t>()>;
 
     /// @param sdp SDP session describing the TX stream configuration.
     /// @param mapping Channel mapping from device channels to stream channels.
@@ -34,13 +44,18 @@ public:
     /// @param dscp DSCP codepoint to mark outgoing packets with, or -1
     ///   (default) to leave them unmarked. Comes from the active profile's
     ///   CompatibilityProfile::recommendedDscp.
+    /// @param referenceClock What the RTP timestamp follows: the stream's PTP
+    ///   clock. While it is not locked, and when this is empty (default), the
+    ///   timestamp starts from the system clock. See SenderTimestamp for when
+    ///   it is taken again.
     RTPTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         DeviceChannelBuffers& deviceChannels,
         const std::string& networkInterface = "",
         uint16_t sourcePort = 0,
-        int dscp = -1
+        int dscp = -1,
+        ReferenceClock referenceClock = {}
     );
 
     ~RTPTransmitter();
@@ -76,6 +91,10 @@ private:
     // Transmit thread function
     void transmitLoop();
 
+    /// Holds the timestamp of the packet that was due at `due` to the
+    /// reference clock. On the transmit thread, at a packet boundary.
+    void followReferenceClock(std::chrono::steady_clock::time_point due);
+
     // Read audio from device channels and interleave
     bool readDeviceChannels(float* interleavedAudio, size_t frameCount);
 
@@ -93,6 +112,7 @@ private:
     std::string networkInterface_;
     uint16_t sourcePort_{0};
     int dscp_{-1};
+    ReferenceClock referenceClock_;
 
     // RTP socket
     RTP::RTPSocket rtpSocket_;
@@ -106,7 +126,8 @@ private:
 
     // RTP state
     uint16_t sequenceNumber_{0};
-    uint32_t timestamp_{0};
+    RTP::SenderTimestamp timestamp_{48000, 48, 0};  // the constructor's to replace
+    std::atomic<uint32_t> timestampChanges_{0};     // times taken again since start()
     uint32_t ssrc_{0};
 
     // Timing

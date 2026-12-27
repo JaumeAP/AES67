@@ -28,8 +28,7 @@ struct LockFreeBufferPacket {
     // construction to stop being one.
     uint8_t data[1500]{}; // Standard max Ethernet frame size
     std::atomic<size_t> length{0};
-    std::atomic<uint32_t> sequenceNumber{0};
-    std::atomic<uint64_t> presentationTime{0};
+    std::atomic<uint64_t> position{0};
     std::atomic<uint64_t> arrivalTime{0};
     std::atomic<SlotState> state{SlotState::EMPTY};  // Single atomic state for lock-free coordination
 
@@ -51,24 +50,30 @@ public:
     explicit LockFreeCircularJitterBuffer(size_t depth = DEFAULT_BUFFER_SIZE);
     ~LockFreeCircularJitterBuffer();
 
-    // Add a packet to the buffer (should be called from network thread)
+    /// Add a packet to the buffer (should be called from network thread).
+    ///
+    /// A packet is known by its position, a count that only goes up. It is not
+    /// the RTP sequence number, which wraps and starts over with the sender:
+    /// SequenceTracker turns one into the other.
+    ///
+    /// `playing` is the position the audio thread asks for next. A packet
+    /// before it can never be asked for again -- it came just too late -- and
+    /// the slot it holds is given to the new one.
     bool addPacket(const uint8_t* packetData, size_t packetLength,
-                   uint32_t sequenceNumber, uint64_t presentationTime);
+                   uint64_t position, uint64_t playing);
 
-    /// Takes the packet with this sequence number, if the slot it indexes
-    /// holds that packet and it fits. Called from the audio thread.
+    /// Takes the packet at this position, if the slot it indexes holds that
+    /// packet and it fits. Called from the audio thread.
     ///
     /// The caller says which packet it wants; this buffer keeps no idea of
-    /// where the stream is up to. It used to: there was a second reader,
-    /// getPacketBySequence, identical but for a line that advanced a member
-    /// nothing ever read -- RTPReceiver has always tracked the expected
-    /// sequence itself and passed it in.
+    /// where the stream is up to.
+    ///
+    /// An older packet found in the slot is discarded. A newer one is left
+    /// alone: the network thread is a buffer ahead, and that packet is still
+    /// to be played.
     bool getNextPacket(uint8_t* outputBuffer, size_t bufferSize,
-                       size_t& outputLength, uint64_t& presentationTime,
-                       uint32_t sequenceNumber);
+                       size_t& outputLength, uint64_t position);
 
-    // Get buffer statistics
-    size_t getBufferedPacketCount() const;
     size_t getMaxBufferSize() const { return bufferSize_; }
 
     // Reset the buffer
@@ -86,23 +91,22 @@ private:
     const size_t bufferSize_;
 
     // Bitmask for efficient modulo: bufferSize_ - 1  (set once at construction)
-    const uint32_t sequenceMask_;
+    const uint64_t positionMask_;
 
-    // Circular buffer to hold packets indexed by sequence number
+    // Circular buffer to hold packets indexed by position
     // Dynamically allocated at construction, size is bufferSize_
     std::vector<LockFreeBufferPacket> buffer_;
 
     // Statistics
     std::atomic<size_t> totalPackets_{0};
     std::atomic<size_t> droppedPackets_{0};
-    std::atomic<size_t> validPackets_{0};
 
     // Packet pool for memory management
     LockFreePacketPool packetPool_;
 
-    // Helper function to get buffer index from sequence number
-    size_t getIndex(uint32_t sequenceNumber) const {
-        return sequenceNumber & sequenceMask_;  // Equivalent to mod bufferSize_ since bufferSize_ is a power of 2
+    // Helper function to get buffer index from position
+    size_t getIndex(uint64_t position) const {
+        return static_cast<size_t>(position & positionMask_);  // Equivalent to mod bufferSize_ since bufferSize_ is a power of 2
     }
 };
 

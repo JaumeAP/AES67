@@ -617,6 +617,108 @@ TEST_CASE("A sender's transport file follows where it was told to send") {
     CHECK(active["transport_params"].asArray().front()["destination_port"].asNumber() == 5006);
 }
 
+TEST_CASE("Moving a sender keeps its source filters whole, for the new destination") {
+    ConnectionApi api;
+    ConnectionSender sender;
+    sender.id = "sender-1";
+    sender.label = "Mix A";
+    sender.sdp = kSdp +
+        "a=source-filter: incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51\r\n"
+        "a=source-filter: excl IN IP4 239.69.1.10 192.168.1.66\r\n";
+    api.addSender(sender);
+    REQUIRE(api.handle("PATCH", path("/single/senders/sender-1/staged/"),
+                       R"({"transport_params":[{"destination_ip":"239.69.1.20"}],
+                           "activation":{"mode":"activate_immediate"}})")
+                .status == 200);
+
+    const std::string file =
+        api.handle("GET", path("/single/senders/sender-1/transportfile/"), "").body;
+    CHECK(file.find("c=IN IP4 239.69.1.20") != std::string::npos);
+    CHECK(file.find("a=source-filter: incl IN IP4 239.69.1.20 192.168.1.50 192.168.1.51\r\n") !=
+          std::string::npos);
+    CHECK(file.find("a=source-filter: excl IN IP4 239.69.1.20 192.168.1.66\r\n") !=
+          std::string::npos);
+    CHECK(file.find("239.69.1.10") == std::string::npos);
+}
+
+namespace {
+
+const std::string kFilteredSdp =
+    kSdp + "a=source-filter: incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51\r\n";
+
+/// Hands receiver-1 a file filtered on two sources, then activates a leg.
+/// Returns the file the host is given.
+std::string fileAfterMoving(const std::string& leg, JsonValue* activeLeg = nullptr) {
+    ConnectionApi api = apiWithOne();
+    std::string handed;
+    api.onReceiverActivation(
+        [&handed](const std::string&, const std::string& sdp, bool, std::string&) {
+            handed = sdp;
+            return true;
+        });
+    JsonObject file;
+    file["data"] = JsonValue(kFilteredSdp);
+    file["type"] = JsonValue("application/sdp");
+    REQUIRE(api.handle("PATCH", path("/single/receivers/receiver-1/staged/"),
+                       JsonValue(JsonObject{{"transport_file", JsonValue(file)}}).serialise())
+                .status == 200);
+    const ApiResponse response =
+        api.handle("PATCH", path("/single/receivers/receiver-1/staged/"),
+                   R"({"master_enable":true,"transport_params":[)" + leg +
+                       R"(],"activation":{"mode":"activate_immediate"}})");
+    REQUIRE(response.status == 200);
+    if (activeLeg) *activeLeg = bodyOf(response)["transport_params"].asArray().front();
+    return handed;
+}
+
+}  // namespace
+
+TEST_CASE("A receiver moved to another group does not keep the old group's source") {
+    // The file named who sends to its own group. Who sends to the new one is
+    // whatever the PATCH says, and nobody in particular when it says nothing.
+    JsonValue leg;
+    const std::string moved = fileAfterMoving(R"({"multicast_ip":"239.69.1.20"})", &leg);
+    CHECK(moved.find("c=IN IP4 239.69.1.20") != std::string::npos);
+    CHECK(moved.find("a=source-filter") == std::string::npos);
+    CHECK(leg["source_ip"].isNull());
+
+    const std::string chosen =
+        fileAfterMoving(R"({"multicast_ip":"239.69.1.20","source_ip":"auto"})", &leg);
+    CHECK(chosen.find("a=source-filter") == std::string::npos);
+    CHECK(leg["source_ip"].isNull());
+
+    const std::string named =
+        fileAfterMoving(R"({"multicast_ip":"239.69.1.20","source_ip":"10.0.0.35"})", &leg);
+    CHECK(named.find("a=source-filter: incl IN IP4 239.69.1.20 10.0.0.35\r\n") != std::string::npos);
+    CHECK(named.find("192.168.1.51") == std::string::npos);
+    CHECK(leg["source_ip"].asString() == "10.0.0.35");
+}
+
+TEST_CASE("A receiver's source_ip replaces the filter, and null takes any source") {
+    JsonValue leg;
+    const std::string any = fileAfterMoving(R"({"source_ip":null})", &leg);
+    CHECK(any.find("c=IN IP4 239.69.1.10") != std::string::npos);
+    CHECK(any.find("a=source-filter") == std::string::npos);
+    CHECK(leg["source_ip"].isNull());
+
+    const std::string named = fileAfterMoving(R"({"source_ip":"10.0.0.35"})");
+    CHECK(named.find("a=source-filter: incl IN IP4 239.69.1.10 10.0.0.35\r\n") != std::string::npos);
+
+    // One of the file's own two, asked for by itself.
+    const std::string first = fileAfterMoving(R"({"source_ip":"192.168.1.50"})", &leg);
+    CHECK(first.find("a=source-filter: incl IN IP4 239.69.1.10 192.168.1.50\r\n") !=
+          std::string::npos);
+    CHECK(leg["source_ip"].asString() == "192.168.1.50");
+
+    // Neither the group nor the source is touched: the filter is the file's.
+    CHECK(fileAfterMoving(R"({"source_ip":"auto"})")
+              .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
+    CHECK(fileAfterMoving(R"({"interface_ip":"10.0.0.7"})")
+              .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
+    CHECK(fileAfterMoving(R"({"multicast_ip":"239.69.1.10"})")
+              .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
+}
+
 TEST_CASE("Bulk stages every resource it names and answers for each one") {
     ConnectionApi api = apiWithOne();
 

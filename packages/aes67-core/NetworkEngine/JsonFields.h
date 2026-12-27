@@ -28,10 +28,13 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace AES67 {
 
 std::optional<std::string> extractStringField(const std::string& json, const std::string& field);
+/// The strings of an array field, in order. Empty when there is no such array.
+std::vector<std::string> extractStringArray(const std::string& json, const std::string& field);
 std::optional<uint64_t> extractUInt64Field(const std::string& json, const std::string& field);
 std::optional<uint32_t> extractUInt32Field(const std::string& json, const std::string& field);
 std::optional<uint16_t> extractUInt16Field(const std::string& json, const std::string& field);

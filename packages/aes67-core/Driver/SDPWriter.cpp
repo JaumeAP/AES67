@@ -10,6 +10,7 @@
 
 #include "SDPFields.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -45,7 +46,7 @@ constexpr const char* kCRLF = "\r\n";
 } // namespace
 
 void SDPParser::nameOwnSource(SDPSession& session) {
-    if (!session.sourceAddress.empty()) return;
+    if (namesASource(session.sourceAddress)) return;
     if (session.originAddress.empty()) return;
     // 224.0.0.0/4, read off the first octet by hand: this file is part of the
     // platform-free core and inet_pton would drag a socket header in. A
@@ -97,6 +98,11 @@ std::string SDPParser::generate(const SDPSession& session) {
     }
 
     return sdp.str();
+}
+
+std::string SDPParser::generateReceived(SDPSession session) {
+    session.sourceAddress.clear();
+    return generate(session);
 }
 
 std::string SDPParser::generateOriginLine(const SDPSession& session) {
@@ -164,13 +170,22 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
     // direction
     attributes.push_back("a=" + session.direction);
 
-    // source-filter
-    if (!session.sourceAddress.empty()) {
-        std::ostringstream sourceFilter;
-        sourceFilter << "a=source-filter: incl IN IP4 "
-                    << session.connectionAddress << " "
-                    << session.sourceAddress;
-        attributes.push_back(sourceFilter.str());
+    // source-filter: the ones this session was described with, whole, and one
+    // for sourceAddress when none of them names it. A filter for some other
+    // destination says nothing about the one connection written here.
+    bool sourceNamed = false;
+    for (const SDPSourceFilter& filter : session.sourceFilters) {
+        if (!filter.appliesTo(session.connectionAddress)) continue;
+        attributes.push_back("a=source-filter: " + filter.toString());
+        sourceNamed = sourceNamed ||
+            (!filter.exclude && std::find(filter.sources.begin(), filter.sources.end(),
+                                          session.sourceAddress) != filter.sources.end());
+    }
+    if (namesASource(session.sourceAddress) && !sourceNamed) {
+        SDPSourceFilter own;
+        own.destination = session.connectionAddress;
+        own.sources = {session.sourceAddress};
+        attributes.push_back("a=source-filter: " + own.toString());
     }
 
     // PTP reference clock. The traceable form omits gmid and domain (RFC

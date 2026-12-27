@@ -7,6 +7,7 @@
 #include "StreamManager.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/TxSession.h"
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "Driver/DebugLog.h"
@@ -100,6 +101,43 @@ StreamManager::~StreamManager() {
 // Stream Management - RX
 //
 
+namespace {
+
+/// What a stream's description says about it, for whoever lists the streams.
+void describe(StreamInfo& info, const SDPSession& sdp) {
+    info.name = sdp.sessionName;
+    info.description = sdp.sessionInfo;
+
+    // Network addresses
+    info.source.ip = sdp.sourceAddress;
+    info.source.port = sdp.port;
+    info.multicast.ip = sdp.connectionAddress;
+    info.multicast.port = sdp.port;
+    info.multicast.ttl = sdp.ttl;
+
+    // Audio format
+    if (sdp.encoding == "L16") {
+        info.encoding = AudioEncoding::L16;
+    } else if (sdp.encoding == "L24") {
+        info.encoding = AudioEncoding::L24;
+    } else {
+        info.encoding = AudioEncoding::Unknown;
+    }
+
+    info.sampleRate = sdp.sampleRate;
+    info.numChannels = sdp.numChannels;
+    info.payloadType = sdp.payloadType;
+
+    // Timing
+    info.ptime = sdp.ptimeUs;  // StreamInfo::ptime is microseconds
+    info.framecount = sdp.framecount;
+
+    // PTP
+    info.ptp.domain = sdp.ptpDomain;
+}
+
+} // namespace
+
 StreamID StreamManager::addStream(const SDPSession& sdp) {
     // Auto-create channel mapping
     auto optMapping = mapper_.createDefaultMapping(sdp);
@@ -113,15 +151,14 @@ StreamID StreamManager::addStream(const SDPSession& sdp) {
 }
 
 std::string StreamManager::nameFor(const SDPSession& sdp) const {
-    const std::string label = sdp.label();
-    if (sdp.isNamed()) return label;
+    if (sdp.isNamed()) return sdp.label();
 
-    std::string name = label;
+    std::string name = madeUpName(sdp);
     const auto isTaken = [this, &name] {
         return std::any_of(streams_.begin(), streams_.end(),
                            [&name](const auto& entry) { return entry.second.info.name == name; });
     };
-    for (int number = 2; isTaken(); ++number) name = label + " (" + std::to_string(number) + ")";
+    for (int number = 2; isTaken(); ++number) name = madeUpName(sdp, number);
     return name;
 }
 
@@ -186,35 +223,7 @@ StreamID StreamManager::addStream(const SDPSession& session, const ChannelMappin
 
     // Build stream info
     managed.info.id = id;
-    managed.info.name = sdp.sessionName;
-    managed.info.description = sdp.sessionInfo;
-
-    // Network addresses
-    managed.info.source.ip = sdp.sourceAddress;
-    managed.info.source.port = sdp.port;
-    managed.info.multicast.ip = sdp.connectionAddress;
-    managed.info.multicast.port = sdp.port;
-    managed.info.multicast.ttl = sdp.ttl;
-
-    // Audio format
-    if (sdp.encoding == "L16") {
-        managed.info.encoding = AudioEncoding::L16;
-    } else if (sdp.encoding == "L24") {
-        managed.info.encoding = AudioEncoding::L24;
-    } else {
-        managed.info.encoding = AudioEncoding::Unknown;
-    }
-
-    managed.info.sampleRate = sdp.sampleRate;
-    managed.info.numChannels = sdp.numChannels;
-    managed.info.payloadType = sdp.payloadType;
-
-    // Timing
-    managed.info.ptime = sdp.ptimeUs;  // StreamInfo::ptime is microseconds
-    managed.info.framecount = sdp.framecount;
-
-    // PTP
-    managed.info.ptp.domain = sdp.ptpDomain;
+    describe(managed.info, sdp);
 
     // State
     managed.info.isActive = true;
@@ -421,13 +430,7 @@ StreamID StreamManager::createTxStream(
 
     // Build stream info
     managed.info.id = id;
-    managed.info.name = name;
-    managed.info.multicast.ip = multicastIP;
-    managed.info.multicast.port = port;
-    managed.info.encoding = AudioEncoding::L24;
-    managed.info.sampleRate = sdp.sampleRate;
-    managed.info.numChannels = numChannels;
-    managed.info.payloadType = sdp.payloadType;
+    describe(managed.info, sdp);
     managed.info.isActive = true;
     managed.info.startTime = std::chrono::steady_clock::now();
 
@@ -614,7 +617,9 @@ bool StreamManager::exportSDPFile(const StreamID& id, const std::string& filepat
     }
 
     // Generate SDP content
-    std::string sdpContent = SDPParser::generate(it->second.sdp);
+    const std::string sdpContent = it->second.isTransmit
+        ? SDPParser::generate(it->second.sdp)
+        : SDPParser::generateReceived(it->second.sdp);
     if (sdpContent.empty()) {
         return false;
     }
@@ -734,15 +739,19 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
 }
 
 std::vector<SDPSession> StreamManager::getReceiveSessions() const {
+    std::vector<SDPSession> sessions;
+    for (auto& stream : getReceiveStreams()) sessions.push_back(std::move(stream.second));
+    return sessions;
+}
+
+std::vector<std::pair<StreamID, SDPSession>> StreamManager::getReceiveStreams() const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
-    std::vector<SDPSession> sessions;
+    std::vector<std::pair<StreamID, SDPSession>> receiving;
     for (const auto& pair : streams_) {
-        if (!pair.second.isTransmit) {
-            sessions.push_back(pair.second.sdp);
-        }
+        if (!pair.second.isTransmit) receiving.emplace_back(pair.first, pair.second.sdp);
     }
-    return sessions;
+    return receiving;
 }
 
 void StreamManager::setAutoSinkFollow(bool enabled) {
@@ -750,77 +759,120 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
 }
 
 
-size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                                           RepointTrigger trigger) {
-    // The switch is about following announcements, not about obeying a
-    // controller: a deliberate patch is applied whatever it says.
-    if (trigger == RepointTrigger::Announcement &&
-        !autoSinkFollowEnabled_.load(std::memory_order_relaxed)) {
-        return 0;
-    }
-    if (!announced.isNamed()) return 0;
+size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced) {
+    if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
 
-    struct Pending {
-        StreamID id;
-        size_t deviceChannelStart;
-        SDPSession newSdp;
-    };
-    std::vector<Pending> pending;
-
-    // Phase 1: find matches under the lock, but don't mutate here —
-    // removeStream/addStream take the same lock. Collect what to do, release,
-    // then act through the public API (fully-tested paths).
+    // Matched and moved under one lock: a controller's patch in between would
+    // be undone by what was decided before it.
+    std::vector<StreamInfo> moved;
     {
         std::lock_guard<std::mutex> lock(streamsMutex_);
-        for (const auto& pair : streams_) {
-            const ManagedStream& s = pair.second;
+        for (auto& pair : streams_) {
+            ManagedStream& s = pair.second;
             if (s.isTransmit) continue; // only receive sinks follow
 
             const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
-            if (d == SinkFollowDecision::ChannelCountChanged) {
-                AES67_LOGF("StreamManager: source '%s' changed channel count "
-                           "(%u -> %u); not auto-following (needs manual re-map)",
-                           s.sdp.sessionName.c_str(), s.sdp.numChannels,
-                           announced.numChannels);
-                continue;
+            if (d == SinkFollowDecision::OtherOrigin &&
+                s.refusedOrigin != announced.originAddress) {
+                s.refusedOrigin = announced.originAddress;
+                AES67_LOGF("StreamManager: '%s' is announced by %s and sink '%s' "
+                           "follows the one of %s; not re-pointed",
+                           announced.sessionName.c_str(), announced.originAddress.c_str(),
+                           s.sdp.sessionName.c_str(), s.sdp.originAddress.c_str());
             }
-            if (d != SinkFollowDecision::Follow) continue;
-
-            Pending p;
-            p.id = pair.first;
-            p.deviceChannelStart = s.mapping.deviceChannelStart;
-            p.newSdp = announced;
-            p.newSdp.sessionName = s.sdp.sessionName; // keep sink identity
-            pending.push_back(std::move(p));
+            if (d == SinkFollowDecision::Follow &&
+                moveReceiver(pair.first, s, asFollowedBy(s.sdp, announced))) {
+                moved.push_back(s.info);
+            }
         }
     }
 
-    // Phase 2: re-subscribe each match. removeStream frees its device
-    // channels, so re-adding at the same deviceChannelStart reclaims them.
-    size_t followed = 0;
-    for (const auto& p : pending) {
-        ChannelMapping newMapping;
-        newMapping.streamName = p.newSdp.sessionName;
-        newMapping.streamChannelCount = p.newSdp.numChannels;
-        newMapping.deviceChannelStart = p.deviceChannelStart;
-        newMapping.deviceChannelCount = p.newSdp.numChannels;
+    for (const StreamInfo& info : moved) notifyStreamStatusChanged(info);   // see addStream
+    if (!moved.empty()) autoSaveIfEnabled();
+    return moved.size();
+}
 
-        if (!removeStream(p.id)) continue;
-        StreamID newId = addStream(p.newSdp, newMapping);
-        if (!newId.isNull()) {
-            ++followed;
-            AES67_LOGF("StreamManager: sink '%s' followed source to %s:%u "
-                       "(%s %u ch @ %u Hz)",
-                       p.newSdp.sessionName.c_str(),
-                       p.newSdp.connectionAddress.c_str(), p.newSdp.port,
-                       p.newSdp.encoding.c_str(), p.newSdp.numChannels,
-                       p.newSdp.sampleRate);
-        } else {
-            AES67_LOGF("StreamManager: sink '%s' follow FAILED to re-add after "
-                       "source change — sink is now down", p.newSdp.sessionName.c_str());
+bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& wanted) {
+    std::unique_lock<std::mutex> lock(streamsMutex_);
+
+    const auto it = streams_.find(id);
+    if (it == streams_.end() || it->second.isTransmit) return false;
+    if (!moveReceiver(id, it->second, wanted)) return false;
+
+    const StreamInfo changed = it->second.info;
+    lock.unlock();   // see addStream
+
+    notifyStreamStatusChanged(changed);
+    autoSaveIfEnabled();
+    return true;
+}
+
+bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp) {
+    const auto refuse = [&managed](const std::string& why) {
+        if (managed.refusedMove != why) {
+            AES67_LOGF("StreamManager: '%s' not re-pointed: %s",
+                       managed.sdp.sessionName.c_str(), why.c_str());
         }
+        managed.refusedMove = why;
+        return false;
+    };
+
+    // The sink keeps its name, whoever sends, and remembers the sender's to
+    // follow it by.
+    if (!sdp.senderName && sdp.sessionName != managed.sdp.sessionName) {
+        sdp.senderName = sdp.sessionName;
     }
-    return followed;
+    sdp.sessionName = managed.sdp.sessionName;
+
+    if (sdp.numChannels != managed.sdp.numChannels) {
+        return refuse("it has " + std::to_string(managed.sdp.numChannels) +
+                      " channels and what it was pointed at has " +
+                      std::to_string(sdp.numChannels) + " (needs manual re-map)");
+    }
+
+    if (!sameTransport(managed.sdp, sdp)) {
+        std::string error;
+        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) return refuse(error);
+
+        // The address of the interface, again: it may have another one by now.
+        // Only what a file asked for; a stream added here listens on them all.
+        std::string interfaceIP = managed.networkInterface;
+        if (!interfaceIP.empty()) {
+            const std::string& setting = managed.networkInterfaceSetting;
+            const std::string now = resolveInterface_(setting == "auto" ? "" : setting);
+            if (!now.empty()) interfaceIP = now;
+        }
+
+        auto receiver = createReceiver(sdp, managed.mapping, managed.jitterBufferDepth, interfaceIP);
+        if (ioActive_.load()) {
+            // The old one first: both write to the same rings, and a ring has
+            // one writer.
+            managed.receiver->stop();
+            if (!receiver->start()) {
+                const bool back = managed.receiver->start();
+                return refuse("could not listen at " + sdp.connectionAddress + ":" +
+                              std::to_string(sdp.port) +
+                              (back ? "; it stays where it was"
+                                    : ", nor again where it was, so it is silent until "
+                                      "audio restarts"));
+            }
+        }
+        managed.receiver = std::move(receiver);
+        managed.networkInterface = interfaceIP;
+        AES67_LOGF("StreamManager: sink '%s' re-pointed to %s:%u (%s %u ch @ %u Hz)",
+                   sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
+                   sdp.encoding.c_str(), sdp.numChannels, sdp.sampleRate);
+    }
+
+    // Also when it already listened there: whose stream it is may have changed,
+    // and that is who it follows from here on.
+    managed.sdp = sdp;
+    managed.refusedOrigin.clear();
+    managed.refusedMove.clear();
+    describe(managed.info, sdp);
+    recomputeActiveGrandmaster();
+    ensurePTPClockForDomain(sdp.ptpDomain);
+    return true;
 }
 
 std::optional<uint16_t> StreamManager::getSourcePort(const StreamID& id) const {
@@ -890,15 +942,17 @@ void StreamManager::recomputeActiveGrandmaster() {
     // stale grandmaster lingers and wrongly rejects the next stream that
     // names a different one. First remaining declarer wins, same rule as
     // adoption; empty if nothing left declares one.
-    std::string next;
-    for (const auto& [id, managed] : streams_) {
-        if (!managed.sdp.ptpMasterMAC.empty()) {
-            next = managed.sdp.ptpMasterMAC;
-            break;
-        }
-    }
+    const std::string next = grandmasterOfStreams();
     std::lock_guard<std::mutex> lock(refClockMutex_);
     activeGrandmaster_ = next;
+}
+
+std::string StreamManager::grandmasterOfStreams(const StreamID* except) const {
+    const auto declarer = std::find_if(streams_.begin(), streams_.end(), [&](const auto& entry) {
+        return !entry.second.sdp.ptpMasterMAC.empty() &&
+               (except == nullptr || entry.first != *except);
+    });
+    return declarer == streams_.end() ? std::string() : declarer->second.sdp.ptpMasterMAC;
 }
 
 std::string StreamManager::getActiveGrandmaster() const {
@@ -907,11 +961,16 @@ std::string StreamManager::getActiveGrandmaster() const {
 }
 
 bool StreamManager::canAddStream(const SDPSession& sdp, bool isTransmit, std::string* errorOut) const {
+    return canCarry(sdp, isTransmit, errorOut, /*inPlaceOf=*/nullptr);
+}
+
+bool StreamManager::canCarry(const SDPSession& sdp, bool isTransmit, std::string* errorOut,
+                             const StreamID* inPlaceOf) const {
     if (!validateSampleRate(sdp, errorOut)) {
         return false;
     }
 
-    if (!validateChannelAvailability(sdp.numChannels, errorOut)) {
+    if (inPlaceOf == nullptr && !validateChannelAvailability(sdp.numChannels, errorOut)) {
         return false;
     }
 
@@ -935,7 +994,7 @@ bool StreamManager::canAddStream(const SDPSession& sdp, bool isTransmit, std::st
     // maxTotalChannels is cumulative across every stream in this direction
     // while the profile is active — CompatibilityProfile::validate() can't
     // check it, it only ever sees one SDPSession at a time.
-    if (profile.maxTotalChannels > 0) {
+    if (inPlaceOf == nullptr && profile.maxTotalChannels > 0) {
         const uint32_t inUse = (isTransmit ? txChannelsInUse_ : rxChannelsInUse_)
                                     .load(std::memory_order_relaxed);
         if (inUse + sdp.numChannels > profile.maxTotalChannels) {
@@ -956,7 +1015,7 @@ bool StreamManager::canAddStream(const SDPSession& sdp, bool isTransmit, std::st
     // the profile limit: whichever is stricter wins.
     const uint32_t usableCount = (isTransmit ? usableTxChannelCount_ : usableRxChannelCount_)
                                       .load(std::memory_order_relaxed);
-    if (usableCount > 0) {
+    if (inPlaceOf == nullptr && usableCount > 0) {
         const uint32_t inUse = (isTransmit ? txChannelsInUse_ : rxChannelsInUse_)
                                     .load(std::memory_order_relaxed);
         if (inUse + sdp.numChannels > usableCount) {
@@ -998,7 +1057,9 @@ bool StreamManager::canAddStream(const SDPSession& sdp, bool isTransmit, std::st
     // "something is subtly wrong" for hours before anyone finds it.
     if (!ignoreRefClockMismatch_.load(std::memory_order_relaxed) && !sdp.ptpMasterMAC.empty()) {
         std::string active;
-        {
+        if (inPlaceOf != nullptr) {
+            active = grandmasterOfStreams(inPlaceOf);
+        } else {
             std::lock_guard<std::mutex> lock(refClockMutex_);
             active = activeGrandmaster_;
         }
@@ -1226,8 +1287,14 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     const int effectiveDscp = resolveEffectiveDscp(sdp.dscp, profile.recommendedDscp);
 
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
-    return std::make_unique<RTPTransmitter>(sdp, mapping, outputChannels_, networkInterface,
-                                            sourcePort, effectiveDscp);
+    //
+    // The RTP timestamp follows the PTP clock of the stream's own domain, from
+    // the moment there is one and it is locked.
+    return std::make_unique<RTPTransmitter>(
+        sdp, mapping, outputChannels_, networkInterface, sourcePort, effectiveDscp,
+        [domain = sdp.ptpDomain, &clocks = PTPClockManager::getInstance()] {
+            return clocks.getLockedTimeForDomain(domain);
+        });
 }
 
 //
@@ -1331,6 +1398,9 @@ bool StreamManager::loadSavedStreams() {
         // looks like from the outside: a sender announces a=recvonly, so the
         // direction read every transmit stream back as a receiver.
         managed.isTransmit = config.isTransmit;
+        managed.jitterBufferDepth = config.jitterBufferDepth;
+        managed.networkInterface = config.networkInterface;
+        managed.networkInterfaceSetting = config.networkInterfaceSetting.value_or("");
 
         // Create RTP receiver or transmitter (only start if IO is active)
         if (managed.isTransmit) {
@@ -1351,28 +1421,7 @@ bool StreamManager::loadSavedStreams() {
 
         // Build stream info (same as in addStream)
         managed.info.id = id;
-        managed.info.name = config.sdp.sessionName;
-        managed.info.description = config.sdp.sessionInfo;
-        managed.info.source.ip = config.sdp.sourceAddress;
-        managed.info.source.port = config.sdp.port;
-        managed.info.multicast.ip = config.sdp.connectionAddress;
-        managed.info.multicast.port = config.sdp.port;
-        managed.info.multicast.ttl = config.sdp.ttl;
-
-        if (config.sdp.encoding == "L16") {
-            managed.info.encoding = AudioEncoding::L16;
-        } else if (config.sdp.encoding == "L24") {
-            managed.info.encoding = AudioEncoding::L24;
-        } else {
-            managed.info.encoding = AudioEncoding::Unknown;
-        }
-
-        managed.info.sampleRate = config.sdp.sampleRate;
-        managed.info.numChannels = config.sdp.numChannels;
-        managed.info.payloadType = config.sdp.payloadType;
-        managed.info.ptime = config.sdp.ptimeUs;
-        managed.info.framecount = config.sdp.framecount;
-        managed.info.ptp.domain = config.sdp.ptpDomain;
+        describe(managed.info, config.sdp);
         managed.info.isActive = true;
         managed.info.isConnected = false;
         managed.info.startTime = std::chrono::steady_clock::now();
@@ -1434,6 +1483,8 @@ bool StreamManager::saveAllStreamsInternal() {
         // The role, written down rather than left to be guessed from the
         // announced direction on the way back in.
         config.isTransmit = managed.isTransmit;
+        config.jitterBufferDepth = managed.jitterBufferDepth;
+        config.networkInterfaceSetting = managed.networkInterfaceSetting;
 
         configs.push_back(config);
     }
@@ -1452,16 +1503,16 @@ bool StreamManager::saveAllStreamsInternal() {
 
 void StreamManager::autoSaveIfEnabled() {
     // Every real caller (addStream/removeStream/createTxStream/
-    // updateMapping) explicitly unlock()s streamsMutex_ before reaching this
-    // -- "see addStream" at each call site -- specifically so a callback and
+    // updateMapping/repointReceiveStream/
+    // updateReceiveStreamsFromAnnouncement) lets streamsMutex_ go before
+    // reaching this -- "see addStream" at each call site -- specifically so a callback and
     // the disk write happen outside the lock. This used to assume the
     // opposite ("we're already holding streamsMutex_") and called
     // saveAllStreamsInternal(), which iterates streams_ with no lock of its
     // own: a second thread (e.g. the SAP listener's
-    // updateReceiveStreamsFromAnnouncement(), itself calling addStream/
-    // removeStream) could be adding to or erasing from the same std::map at
-    // the same time. Locking here, once, is what saveAllStreams() already
-    // does for the same internal helper.
+    // updateReceiveStreamsFromAnnouncement()) could be changing the same
+    // std::map at the same time. Locking here, once, is what
+    // saveAllStreams() already does for the same internal helper.
     if (autoSaveEnabled_) {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         saveAllStreamsInternal();

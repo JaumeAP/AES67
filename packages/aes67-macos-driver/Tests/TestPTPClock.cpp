@@ -8,6 +8,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/PTP/PTPClock.h"
+#include "NetworkEngine/PTP/PTPDInterface.h"
 #include "Driver/SDPParser.h"
 #include <iostream>
 #include <cassert>
@@ -145,6 +146,39 @@ TEST_CASE("PTP Clock Offset") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
+    // IEEE 1588-2008 sec 11.2: offsetFromMaster is the time on the slave minus
+    // the time on the master, so a local clock that is ahead has a positive
+    // one and the master's time is earlier.
+    std::cout << "Test: PTP time for a local clock ahead and behind... ";
+
+    auto owned = std::make_unique<PTPDInterface>(/* useStub= */ true);
+    PTPState& state = owned->getState();
+    const PTPClock clock(0, std::move(owned));
+    const LocalClock local;
+
+    for (const int64_t offset : {int64_t{5000000}, int64_t{-5000000}}) {
+        CAPTURE(offset);
+        state.masterOffsetNs = offset;
+        state.isLocked = true;
+
+        const auto aheadOfMaster = [&local](uint64_t ptpTime) {
+            return static_cast<int64_t>(local.getTime() - ptpTime);
+        };
+        const std::optional<uint64_t> locked = clock.getLockedTime();
+        REQUIRE(locked.has_value());
+        CHECK(std::abs(aheadOfMaster(*locked) - offset) < 1000000);
+        CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
+
+        // Not locked, the offset means nothing and the local clock answers.
+        state.isLocked = false;
+        CHECK_FALSE(clock.getLockedTime().has_value());
+        CHECK(std::abs(aheadOfMaster(clock.getTime())) < 1000000);
+    }
+
+    std::cout << "PASS" << std::endl;
+}
+
 TEST_CASE("PTP Clock Quality") {
     std::cout << "Test: PTPClock quality parameters... ";
 
@@ -258,8 +292,19 @@ TEST_CASE("PTP Clock Manager Remove Clock") {
     PTPClockManager& mgr = PTPClockManager::getInstance();
 
     // Create clock for domain 99
+    // Asking for the time of a domain does not make it a clock.
+    CHECK_FALSE(mgr.getLockedTimeForDomain(99).has_value());
+    const std::vector<int> before = mgr.getActiveDomains();
+    CHECK(std::find(before.begin(), before.end(), 99) == before.end());
+
     auto clock = mgr.getClockForDomain(99);
     CHECK(clock != nullptr);
+
+    // No master answers on this domain, so there is no PTP time to give --
+    // where getTimeForDomain() gives the local clock instead.
+    CHECK_FALSE(clock->getLockedTime().has_value());
+    CHECK_FALSE(mgr.getLockedTimeForDomain(99).has_value());
+    CHECK(mgr.getTimeForDomain(99) > 0);
 
     // Remove it
     mgr.removeClock(99);

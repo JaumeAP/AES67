@@ -12,6 +12,7 @@
 
 #include "NetworkEngine/RTP/RTPHeader.h"
 
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -35,6 +36,15 @@ void replaceSessionClock(const std::string& attribute, bool& mediaNamedClock,
     session.ptpMasterMAC = unset.ptpMasterMAC;
     session.ptpTraceable = unset.ptpTraceable;
     mediaNamedClock = true;
+}
+
+/// The same for the source filters: any at the media level overrides those of
+/// the session (RFC 4570 sec 3.1). The media's own add up.
+void replaceSessionFilters(const std::string& attribute, bool& mediaFiltered,
+                           SDPSession& session) {
+    if (mediaFiltered || attribute.rfind("source-filter:", 0) != 0) return;
+    session.sourceFilters.clear();
+    mediaFiltered = true;
 }
 
 /// The encodings a stream here can have, in the spelling everything compares.
@@ -209,6 +219,16 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
     malformed = readLines(sections.audio[chooseMedia(session, sections)], session);
     if (!malformed.empty()) return refuse(malformed);
 
+    // Only incl names a source; excl lists who is not to be heard. Asked here,
+    // because a filter can come before the address it has to be about.
+    for (const SDPSourceFilter& filter : session.sourceFilters) {
+        if (filter.exclude || !filter.appliesTo(session.connectionAddress)) continue;
+        const auto named = std::find_if(filter.sources.begin(), filter.sources.end(), namesASource);
+        if (named == filter.sources.end()) continue;
+        session.sourceAddress = *named;
+        break;
+    }
+
     const auto errors = session.getValidationErrors();
     if (!errors.empty()) return refuse(printable(errors.front()));
 
@@ -219,6 +239,7 @@ std::string SDPParser::readLines(const std::vector<std::string>& lines, SDPSessi
     std::string malformed;
     bool inMedia = false;
     bool mediaNamedClock = false;
+    bool mediaFiltered = false;
 
     for (const auto& line : lines) {
         if (line.empty() || line[0] == '#') {
@@ -282,7 +303,10 @@ std::string SDPParser::readLines(const std::vector<std::string>& lines, SDPSessi
                 break;
 
             case 'a':  // Attribute
-                if (inMedia) replaceSessionClock(value, mediaNamedClock, session);
+                if (inMedia) {
+                    replaceSessionClock(value, mediaNamedClock, session);
+                    replaceSessionFilters(value, mediaFiltered, session);
+                }
                 if (!parseAttributeLine(value, session)) {
                     expected = "a value this attribute can have";
                 }
@@ -547,18 +571,68 @@ bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& s
     }
 }
 
-bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
-    // Format: incl IN IP4 <dst-address> <src-list>
+std::optional<SDPSourceFilter> SDPSourceFilter::parse(const std::string& value) {
+    // Format: <incl|excl> IN <address-types> <dst-address> <src-list>
     // Example: incl IN IP4 239.69.83.171 192.168.1.100
-    // Note: SDP source-filter values often have a leading space after the colon
-    // (e.g., "a=source-filter: incl ..."), so trim before splitting to avoid
-    // an empty first token that shifts all indices.
-    auto parts = splitString(trim(value), ' ');
-    if (parts.size() >= 5) {
-        session.sourceAddress = parts[4];
-        return true;
+    // Read token by token, so that the space writers often leave after the
+    // colon ("a=source-filter: incl ...") shifts nothing.
+    std::istringstream tokens(value);
+    std::string mode, netType;
+    SDPSourceFilter filter;
+    if (!(tokens >> mode >> netType >> filter.addressTypes >> filter.destination)) {
+        return std::nullopt;
     }
-    return false;
+
+    // The literals of the grammar are case-insensitive (RFC 5234 sec 2.3)
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (mode == "excl") {
+        filter.exclude = true;
+    } else if (mode != "incl") {
+        return std::nullopt;
+    }
+
+    std::string source;
+    while (tokens >> source) filter.sources.push_back(source);
+    if (filter.sources.empty()) return std::nullopt;
+    return filter;
+}
+
+std::string SDPSourceFilter::toString() const {
+    std::string out = exclude ? "excl IN " : "incl IN ";
+    out += addressTypes;
+    out += ' ';
+    out += destination;
+    for (const std::string& source : sources) {
+        out += ' ';
+        out += source;
+    }
+    return out;
+}
+
+void SDPSession::setDestination(const std::string& address) {
+    for (SDPSourceFilter& filter : sourceFilters) {
+        if (filter.destination == connectionAddress) filter.destination = address;
+    }
+    connectionAddress = address;
+}
+
+void SDPSession::hearOnly(const std::string& source) {
+    sourceAddress = source;
+    sourceFilters.clear();
+    if (source.empty()) return;
+    SDPSourceFilter filter;
+    filter.destination = connectionAddress;
+    filter.sources = {source};
+    sourceFilters.push_back(filter);
+}
+
+bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
+    const auto filter = SDPSourceFilter::parse(value);
+    if (!filter) return false;
+
+    session.sourceFilters.push_back(*filter);
+    return true;
 }
 
 bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& session) {
@@ -795,18 +869,6 @@ std::vector<std::string> SDPParser::splitLines(const std::string& text) {
     }
 
     return lines;
-}
-
-std::vector<std::string> SDPParser::splitString(const std::string& str, char delimiter) {
-    std::vector<std::string> parts;
-    std::istringstream stream(str);
-    std::string part;
-
-    while (std::getline(stream, part, delimiter)) {
-        parts.push_back(trim(part));
-    }
-
-    return parts;
 }
 
 std::string SDPParser::trim(const std::string& str) {

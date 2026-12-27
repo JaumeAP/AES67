@@ -6,6 +6,7 @@
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/Discovery/PathPieces.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
@@ -226,6 +227,16 @@ ConnectionPatch ConnectionAPIServer::parsePatch(const std::string& json) {
     if (!patch.multicastAddress.has_value() || patch.multicastAddress->empty()) {
         patch.multicastAddress = stringField(params, "destination_ip");
     }
+    // Null and absent are different answers here: any source, or not said.
+    std::string source = member(params, "source_ip");
+    source.erase(0, source.find_first_not_of(" \t\r\n"));
+    if (source.compare(0, 4, "null") == 0) {
+        patch.sourceAddress = "";
+    } else {
+        patch.sourceAddress = stringField(params, "source_ip");
+        patch.sourceAuto = patch.sourceAddress == "auto";
+        if (patch.sourceAuto) patch.sourceAddress.reset();
+    }
     patch.interfaceAddress = stringField(params, "interface_ip");
     if (auto port = numberField(params, "destination_port")) {
         if (*port > 0 && *port <= 65535) patch.port = static_cast<uint16_t>(*port);
@@ -242,6 +253,38 @@ ConnectionPatch ConnectionAPIServer::parsePatch(const std::string& json) {
         patch.activateImmediate = (*mode == "activate_immediate");
     }
     return patch;
+}
+
+void patchAddresses(SDPSession& wanted, const ConnectionPatch& patch) {
+    const bool moved = patch.multicastAddress.has_value() && !patch.multicastAddress->empty() &&
+                       *patch.multicastAddress != wanted.connectionAddress;
+    if (moved) wanted.setDestination(*patch.multicastAddress);
+    if (patch.port.has_value()) wanted.port = *patch.port;
+    if (patch.sourceAddress.has_value()) {
+        wanted.hearOnly(*patch.sourceAddress);
+        wanted.sourceChosen = true;
+    } else if (moved || (patch.sourceAuto && wanted.sourceChosen)) {
+        wanted.hearOnly("");
+        wanted.sourceChosen = false;
+    }
+}
+
+std::optional<SDPSession> patchedReceiver(const SDPSession& current, const ConnectionPatch& patch) {
+    SDPSession wanted = current;
+    if (patch.transportFile.has_value()) {
+        const auto parsed = SDPParser::parseString(*patch.transportFile);
+        if (!parsed) return std::nullopt;
+        // The name and the origin are the new sender's, because sink-follow
+        // matches on them: with the old ones kept, the previous sender's next
+        // announcement would take the sink back.
+        wanted = *parsed;
+        if (wanted.originAddress.empty()) wanted.originAddress = current.originAddress;
+        // The file may be the one this receiver listed, with the source a
+        // controller chose before; a file cannot say that it was chosen.
+        wanted.sourceChosen = current.sourceChosen && wanted.sameSourceAs(current);
+    }
+    patchAddresses(wanted, patch);
+    return wanted;
 }
 
 class ConnectionAPIServer::Impl {
@@ -442,19 +485,26 @@ namespace {
 /// may fix a group, a port or an interface that the file never named, and
 /// those are exactly the values the driver would otherwise never see.
 /// "auto" is not one of them -- it is a request for the device to choose,
-/// not an address.
+/// not an address. For the source it is passed on as that request, since an
+/// earlier choice has to be let go of.
 void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatch& patch) {
     const auto text = [&leg](const char* name) -> std::optional<std::string> {
         const auto found = leg.find(name);
         if (found == leg.end() || !found->second.isString()) return std::nullopt;
-        if (found->second.asString() == "auto" || found->second.asString().empty()) {
+        if (Ravenna::isAuto(leg, name) || found->second.asString().empty()) {
             return std::nullopt;
         }
         return found->second.asString();
     };
 
     patch.multicastAddress = text(forSender ? "destination_ip" : "multicast_ip");
-    if (!forSender) patch.interfaceAddress = text("interface_ip");
+    if (!forSender) {
+        patch.interfaceAddress = text("interface_ip");
+        patch.sourceAddress = text("source_ip");
+        const auto source = leg.find("source_ip");
+        if (source != leg.end() && source->second.isNull()) patch.sourceAddress = "";
+        patch.sourceAuto = Ravenna::isAuto(leg, "source_ip");
+    }
 
     const auto port = leg.find("destination_port");
     if (port != leg.end() && port->second.isNumber()) {
@@ -540,7 +590,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
         std::ostringstream shape;
         shape << receiver.label << '\x1f' << receiver.multicastAddress << '\x1f' << receiver.port
               << '\x1f' << receiver.senderId << '\x1f' << receiver.enabled << '\x1f'
-              << receiver.sdp;
+              << receiver.sdp << '\x1f' << receiver.sourceChosen;
         present[receiver.id] = shape.str();
         const auto known = seeded_.find(receiver.id);
         if (known != seeded_.end() && known->second == shape.str()) continue;
@@ -555,6 +605,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
         fresh.active.masterEnable = receiver.enabled;
         fresh.active.senderId = receiver.senderId;
         fresh.active.transportFile = receiver.sdp;
+        fresh.sourceChosen = receiver.sourceChosen;
         if (!receiver.multicastAddress.empty()) {
             fresh.active.transportParams["multicast_ip"] =
                 Ravenna::JsonValue(receiver.multicastAddress);

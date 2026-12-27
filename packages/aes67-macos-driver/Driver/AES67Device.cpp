@@ -13,6 +13,7 @@
 #include "NetworkEngine/AmplifierUnitSettings.h"
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Ravenna/NetworkInterfaces.h"
@@ -93,8 +94,10 @@ AES67Device::AES67Device(const std::shared_ptr<aspl::Context>& context)
     // Initialize ring buffers sized for maximum supported sample rate (384kHz)
     // This ensures buffers are always large enough regardless of sample rate changes
     // Power-of-2 sizing: 384kHz @ 3ms = 1152 samples → 2048 (next power of 2)
-    , inputBuffers_(MakeRingBufferArray(
-          CalculateRingBufferSize(384000.0)))  // Max sample rate
+    // The input ring has to hold two reads of whatever a client reads at a time
+    // as well. RingGuard uses that much of it and no more, so a larger ring is
+    // not more latency.
+    , inputBuffers_(MakeRingBufferArray(kInputRingFrames))
     , outputBuffers_(MakeRingBufferArray(
           CalculateRingBufferSize(384000.0)))  // Max sample rate
     // Last, because it is declared last: aspl::Storage wants a mutable
@@ -599,9 +602,10 @@ void AES67Device::Initialize() {
                 nodeRouter_.reset();
             }
 
-            // A stream added or removed changes what the node describes: the
-            // Node API's versions move, and the registry, when there is one,
-            // is told from its own thread.
+            // A stream added, removed or changed in place (pointed at another
+            // sender, mapped to other channels) changes what the node
+            // describes: the Node API's versions move, and the registry, when
+            // there is one, is told from its own thread.
             //
             // Lock order. These callbacks call NodeAPIRouter::touch(), which
             // takes the router's mutex, and route() holds that same mutex
@@ -611,14 +615,13 @@ void AES67Device::Initialize() {
             // own mutex before it invokes these callbacks (StreamManager.cpp),
             // so the router mutex is never taken with StreamManager's held.
             // Anything that starts notifying under that lock breaks this.
-            streamManager_->setStreamAddedCallback([this](const StreamInfo&) {
+            const auto streamsChanged = [this](const StreamInfo&) {
                 if (nodeRouter_) nodeRouter_->touch();
                 requestNMOSSync();
-            });
-            streamManager_->setStreamRemovedCallback([this](const StreamInfo&) {
-                if (nodeRouter_) nodeRouter_->touch();
-                requestNMOSSync();
-            });
+            };
+            streamManager_->setStreamAddedCallback(streamsChanged);
+            streamManager_->setStreamRemovedCallback(streamsChanged);
+            streamManager_->setStreamStatusCallback(streamsChanged);
 
             if (nmosSettings.enabled) {
                 nmosClient_ = std::make_unique<NMOSRegistrationClient>(node);
@@ -957,14 +960,9 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     // Subscribing needs the description: transport parameters alone would
     // move an address this receiver does not have.
     if (!patch.transportFile.has_value()) return false;
-    const auto parsed = SDPParser::parseString(*patch.transportFile);
-    if (!parsed) return false;
-
-    SDPSession wanted = *parsed;
-    if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.connectionAddress = *patch.multicastAddress;
-    }
-    if (patch.port.has_value()) wanted.port = *patch.port;
+    const auto described = patchedReceiver(SDPSession{}, patch);
+    if (!described) return false;
+    SDPSession wanted = *described;
 
     // Channels assigned automatically: the controller says which stream, the
     // device says where it lands, and StreamManager persists both -- so the
@@ -1003,7 +1001,12 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
         receiver.label = sdp.sessionName;
         receiver.multicastAddress = sdp.connectionAddress;
         receiver.port = sdp.port;
-        receiver.sdp = SDPParser::generate(sdp);
+        // The sender's description, with the sender's name: a controller that
+        // changes one parameter hands the file back.
+        SDPSession sent = sdp;
+        sent.sessionName = nameOfSender(sdp);
+        receiver.sdp = SDPParser::generateReceived(sent);
+        receiver.sourceChosen = sdp.sourceChosen;
         {
             // Whose stream this is: kept from the patch that pointed the
             // receiver here, because the stream itself carries an address
@@ -1041,12 +1044,11 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
 
     // Which of our receive streams this id names. The ids are derived from
     // the session name, so this is the same walk the listing does.
-    const std::vector<SDPSession> sessions = streamManager_->getReceiveSessions();
-    const auto match = std::find_if(sessions.begin(), sessions.end(),
-                                    [&](const SDPSession& sdp) {
-                                        return nmosIdFor("receiver", sdp.sessionName) == receiverId;
-                                    });
-    if (match == sessions.end()) {
+    const auto streams = streamManager_->getReceiveStreams();
+    const auto match = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) {
+        return nmosIdFor("receiver", stream.second.sessionName) == receiverId;
+    });
+    if (match == streams.end()) {
         // Not one of the streams that exist: it may be one of the free
         // receivers, which is how a controller subscribes a machine that is
         // taking nothing yet.
@@ -1056,7 +1058,8 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         }
         return false;
     }
-    const SDPSession& target = *match;
+    const StreamID& targetId = match->first;
+    const SDPSession& target = match->second;
 
     // A patch with no activation is staged and not applied. This driver
     // keeps no staged state, so saying yes to it would be a promise it
@@ -1069,43 +1072,21 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
             std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
             receiverSenderIds_.erase(receiverId);
         }
-        const std::vector<StreamInfo> active = streamManager_->getActiveStreams();
-        const auto running = std::find_if(active.begin(), active.end(),
-                                          [&](const StreamInfo& info) {
-                                              return info.name == target.sessionName;
-                                          });
-        if (running != active.end()) return streamManager_->removeStream(running->id);
-        return true;   // already not running: the controller got what it asked for
+        // One that is gone by now is what the controller asked for too.
+        streamManager_->removeStream(targetId);
+        return true;
     }
 
-    // What the receiver should be taking now. A transport file carries the
-    // whole description, which is the only way to be patched onto a stream
-    // this driver has never heard announced; without one, the transport
-    // params move the address and the format stays as it was.
-    SDPSession wanted = target;
-    if (patch.transportFile.has_value()) {
-        const auto parsed = SDPParser::parseString(*patch.transportFile);
-        if (!parsed) return false;
-        wanted = *parsed;
-        // The sink keeps its own identity: what changed is where it
-        // listens, not which receiver it is. The origin address is part of
-        // that identity — sink-follow matches on it, and a controller's
-        // transport file legitimately carries the sender's own "o=".
-        wanted.sessionName = target.sessionName;
-        wanted.originAddress = target.originAddress;
-    }
-    if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.connectionAddress = *patch.multicastAddress;
-    }
-    if (patch.port.has_value()) {
-        wanted.port = *patch.port;
-    }
+    const auto wanted = patchedReceiver(target, patch);
+    if (!wanted) return false;
 
     // Re-pointing goes through the same path SAP's sink-follow uses, which
     // preserves the device-channel mapping and refuses a channel-count
-    // change for the reason recorded there.
-    const bool repointed = streamManager_->updateReceiveStreamsFromAnnouncement(
-        wanted, StreamManager::RepointTrigger::Controller) > 0;
+    // change for the reason recorded there. The sink keeps its own name: what
+    // changes is where it listens, not which receiver it is. One that is
+    // already where the patch puts it has been given what was asked for, and
+    // is the new sender's from here on.
+    const bool repointed = streamManager_->repointReceiveStream(targetId, *wanted);
 
     // Remember whose sender this is, so `active` can name it. Only once
     // the re-point took: recording an id for a patch that failed would
@@ -1376,7 +1357,7 @@ OSStatus AES67Device::SetSampleRate(Float64 sampleRate) {
     AES67_LOGF("SetSampleRate: Changing from %.0f Hz to %.0f Hz",
                currentSampleRate_.load(), sampleRate);
 
-    const size_t ringBufferSize = inputBuffers_[0].capacity();
+    const size_t ringBufferSize = outputBuffers_[0].capacity();
     AES67_LOGF("SetSampleRate: Ring buffer size = %zu samples (%.2f ms @ %.0f Hz)",
                ringBufferSize,
                (ringBufferSize * 1000.0) / sampleRate,
@@ -1757,7 +1738,7 @@ void AES67Device::ResizeRingBuffers(Float64 sampleRate) {
     // This function logs a warning if sample rate change requires buffer resize.
 
     const size_t newSize = CalculateRingBufferSize(sampleRate);
-    const size_t currentSize = inputBuffers_[0].capacity();  // All buffers same size
+    const size_t currentSize = outputBuffers_[0].capacity();  // The input's is fixed
 
     if (newSize != currentSize) {
         AES67_LOGF("ResizeRingBuffers: WARNING - Sample rate change from %.0f Hz to %.0f Hz",

@@ -52,6 +52,7 @@
 #include <poll.h>
 
 // Use the project's RTP header for consistency
+#include "NetworkEngine/RTP/SequenceTracker.h"
 #include "NetworkEngine/RTP/SimpleRTP.h"
 
 // -- Globals --
@@ -63,10 +64,10 @@ static void signalHandler(int) {
 
 namespace {
 
-// RFC 3550 SS A.1 constants.
+// RFC 3550 SS A.1 constants, the two limits being the driver's own.
 constexpr uint32_t kRtpSeqMod    = 1u << 16;
-constexpr uint16_t kMaxDropout   = 3000;   // forward jump treated as a restart
-constexpr uint16_t kMaxMisorder  = 100;    // backward jump treated as reordering
+constexpr uint16_t kMaxDropout   = AES67::RTP::SequenceTracker::kMaxDropout;
+constexpr uint16_t kMaxMisorder  = AES67::RTP::SequenceTracker::kMaxMisorder;
 constexpr size_t   kSeenWindow   = 8192;   // extended sequence numbers kept
 
 // What one synchronisation source has sent, and what arrived of it.

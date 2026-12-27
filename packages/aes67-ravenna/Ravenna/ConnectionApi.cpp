@@ -12,6 +12,12 @@
 #include <ctime>
 
 namespace AES67::Ravenna {
+
+bool isAuto(const JsonObject& leg, const std::string& name) {
+    const auto found = leg.find(name);
+    return found != leg.end() && found->second.isString() && found->second.asString() == "auto";
+}
+
 namespace {
 
 
@@ -85,29 +91,51 @@ void resolveAutoLeg(JsonObject& leg, bool forSender, const std::string& sdp,
     const std::string ownAddress =
         interfaceAddress.empty() ? std::string("0.0.0.0") : interfaceAddress;
 
-    const auto isAuto = [&leg](const std::string& name) {
-        const auto found = leg.find(name);
-        return found != leg.end() && found->second.isString() &&
-               found->second.asString() == "auto";
-    };
     const auto chose = [&leg](const std::string& name, const std::string& value) {
         leg[name] = value.empty() ? JsonValue() : JsonValue(value);
     };
 
-    if (isAuto("destination_port")) leg["destination_port"] = JsonValue(mediaPort);
+    if (isAuto(leg, "destination_port")) leg["destination_port"] = JsonValue(mediaPort);
     if (forSender) {
         // This device sends from the same port it sends to, which is what the
         // SDP describes and what the wire carries.
-        if (isAuto("source_port")) leg["source_port"] = JsonValue(mediaPort);
-        if (isAuto("source_ip")) chose("source_ip", session ? session->originAddress : ownAddress);
-        if (isAuto("destination_ip") && session) chose("destination_ip", session->connectionAddress);
+        if (isAuto(leg, "source_port")) leg["source_port"] = JsonValue(mediaPort);
+        if (isAuto(leg, "source_ip")) chose("source_ip", session ? session->originAddress : ownAddress);
+        if (isAuto(leg, "destination_ip") && session) chose("destination_ip", session->connectionAddress);
     } else {
-        if (isAuto("interface_ip")) leg["interface_ip"] = JsonValue(ownAddress);
-        if (isAuto("multicast_ip")) chose("multicast_ip", session ? session->connectionAddress : "");
+        if (isAuto(leg, "interface_ip")) leg["interface_ip"] = JsonValue(ownAddress);
+        if (isAuto(leg, "multicast_ip")) chose("multicast_ip", session ? session->connectionAddress : "");
         // A receiver asked to pick its own source filter takes any source on
-        // the group, which is what null means here.
-        if (isAuto("source_ip")) chose("source_ip", session ? session->sourceAddress : "");
+        // the group, which is what null means here. The file's source is the
+        // answer only for the file's own group.
+        if (isAuto(leg, "source_ip")) {
+            const auto group = leg.find("multicast_ip");
+            const bool stayed = session && group != leg.end() && group->second.isString() &&
+                                group->second.asString() == session->connectionAddress;
+            chose("source_ip", stayed ? session->sourceAddress : "");
+        }
     }
+}
+
+/// The transport parameters of a state: what its transport file says, with
+/// what a controller fixed by PATCH on top, which is the order IS-05 sets --
+/// the file fills the parameters in and the controller corrects them.
+///
+/// A receiver's source is about its group. One moved to another group, with
+/// nothing said about who sends there, takes any source: filtering on the old
+/// group's sender would refuse the new one.
+JsonObject legOf(const ConnectionState& state, bool forSender) {
+    JsonObject leg = transportParamsFromSdp(state.transportFile, forSender);
+    const JsonValue filed = forSender ? JsonValue() : leg["multicast_ip"];
+    for (const auto& [name, value] : state.transportParams) leg[name] = value;
+    if (forSender || state.transportParams.count("source_ip") != 0) return leg;
+
+    const JsonValue& group = leg["multicast_ip"];
+    if (filed.isString() && group.isString() && group.asString() != "auto" &&
+        group.asString() != filed.asString()) {
+        leg["source_ip"] = JsonValue();
+    }
+    return leg;
 }
 
 /// Rewrites a transport file so it describes where the stream actually goes.
@@ -119,19 +147,35 @@ void resolveAutoLeg(JsonObject& leg, bool forSender, const std::string& sdp,
 /// follows it for the same reason from the other end: the host is told which
 /// stream to take by being handed a transport file, so an override the file
 /// does not carry is an override the host never hears about.
-void followSdpToLeg(std::string& sdp, const JsonObject& leg) {
+///
+/// `sourceSaid` is whether a controller fixed the receiver's `source_ip`. The
+/// leg has room for one address, so for a file that lists several it cannot
+/// tell the first of them alone from the file left as it was.
+void followSdpToLeg(std::string& sdp, const JsonObject& leg, bool sourceSaid = false) {
     if (sdp.empty()) return;
     std::optional<SDPSession> session = SDPParser::parseString(sdp);
     if (!session) return;
 
     bool changed = false;
     auto destination = leg.find("destination_ip");
-    if (destination == leg.end()) destination = leg.find("multicast_ip");
+    const bool forReceiver = destination == leg.end();
+    if (forReceiver) destination = leg.find("multicast_ip");
     if (destination != leg.end() && destination->second.isString() &&
         destination->second.asString() != "auto" &&
         destination->second.asString() != session->connectionAddress) {
-        session->connectionAddress = destination->second.asString();
+        session->setDestination(destination->second.asString());
         changed = true;
+    }
+    // Who a receiver listens to goes into the file for the same reason. A
+    // sender's filters are its own and move with it whole.
+    const auto source = leg.find("source_ip");
+    if (forReceiver && source != leg.end()) {
+        const std::string wanted = source->second.isString() ? source->second.asString() : "";
+        if (sourceSaid || wanted != session->sourceAddress || (changed && wanted.empty())) {
+            const auto filed = session->sourceFilters;
+            session->hearOnly(wanted);
+            changed = changed || session->sourceFilters != filed;
+        }
     }
     const auto port = leg.find("destination_port");
     if (port != leg.end() && port->second.isNumber() &&
@@ -234,9 +278,8 @@ bool applyTransportParams(const JsonValue& params, bool forSender, JsonObject& o
             error = "no transport parameter called " + name;
             return false;
         }
-        // Null is a controller dropping what it had fixed, whichever name it
-        // is: the value goes back to the transport file's, so there is no
-        // type to check against.
+        // Null is allowed whichever name it is, so there is no type to check
+        // against.
         if (value.isNull()) continue;
 
         if (name == "rtp_enabled") {
@@ -266,8 +309,9 @@ bool applyTransportParams(const JsonValue& params, bool forSender, JsonObject& o
     // name leaves nothing half-applied.
     for (const auto& [name, value] : leg.asObject()) {
         // Null is how a controller drops what it fixed: the parameter goes
-        // back to whatever the transport file says.
-        if (value.isNull()) {
+        // back to whatever the transport file says. Except for a receiver's
+        // source, where null is a value of its own: any source on the group.
+        if (value.isNull() && (forSender || name != "source_ip")) {
             overrides.erase(name);
         } else {
             overrides[name] = value;
@@ -302,12 +346,7 @@ JsonValue stateAsJson(const ConnectionState& state, bool forSender) {
     // One leg, because one stream: IS-05 carries an array here so a device
     // with a redundant pair can describe both, and saying two when there is
     // one is how a controller ends up waiting for a stream nobody sends.
-    JsonObject leg = transportParamsFromSdp(state.transportFile, forSender);
-    // What a controller fixed by PATCH wins over what the transport file
-    // says, which is the order IS-05 sets: the file fills the parameters in
-    // and the controller corrects them afterwards.
-    for (const auto& [name, value] : state.transportParams) leg[name] = value;
-    object["transport_params"] = JsonValue(JsonArray{JsonValue(leg)});
+    object["transport_params"] = JsonValue(JsonArray{JsonValue(legOf(state, forSender))});
 
     if (forSender) {
         // Which receiver asked for this sender, when a controller said. Null
@@ -408,8 +447,7 @@ std::vector<std::string> ConnectionApi::receiverIds() const {
 
 JsonValue ConnectionApi::activeAsJson(const ConnectionState& state, bool forSender) const {
     ConnectionState resolved = state;
-    JsonObject leg = transportParamsFromSdp(state.transportFile, forSender);
-    for (const auto& [name, value] : state.transportParams) leg[name] = value;
+    JsonObject leg = legOf(state, forSender);
     resolveAutoLeg(leg, forSender, state.transportFile, interfaceAddress_);
     resolved.transportParams = leg;
     return stateAsJson(resolved, forSender);
@@ -446,9 +484,14 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
 
 bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionState state,
                                      std::string& error) {
-    JsonObject leg =
-        transportParamsFromSdp(state.transportFile, /*forSender=*/false);
-    for (const auto& [name, value] : state.transportParams) leg[name] = value;
+    JsonObject leg = legOf(state, /*forSender=*/false);
+    const bool sourceAuto = isAuto(state.transportParams, "source_ip");
+    const bool sourceSaid = state.transportParams.count("source_ip") != 0 && !sourceAuto;
+    if (sourceAuto && receiver.sourceChosen) {
+        const auto given = SDPParser::parseString(state.transportFile);
+        const auto listed = SDPParser::parseString(receiver.active.transportFile);
+        if (given && listed && given->sameSourceAs(*listed)) leg["source_ip"] = JsonValue();
+    }
     resolveAutoLeg(leg, /*forSender=*/false, state.transportFile, interfaceAddress_);
     state.transportParams = leg;
 
@@ -457,7 +500,7 @@ bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionSta
     // the host reads it. Without this a receiver staged onto a different group
     // than its SDP names reported the new one on /active and joined the old
     // one on the wire.
-    followSdpToLeg(state.transportFile, leg);
+    followSdpToLeg(state.transportFile, leg, sourceSaid);
 
     if (onActivation_ && !onActivation_(receiver.id, state.transportFile, state.masterEnable,
                                         error)) {

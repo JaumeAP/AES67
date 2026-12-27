@@ -70,6 +70,8 @@ struct ConnectionReceiver {
     /// merely where it is: a receiver that answers with an address and no
     /// file is one a controller cannot copy onto another device.
     std::string sdp;
+    /// Whether the source that file names was a controller's choice.
+    bool sourceChosen{false};
     bool enabled{true};
 };
 
@@ -80,6 +82,11 @@ struct ConnectionPatch {
     std::optional<std::string> senderId;
     std::optional<std::string> multicastAddress;
     std::optional<uint16_t> port;
+    /// The one source a receiver is to take the stream from. Empty is IS-05's
+    /// null, any source; nothing at all is a patch that did not say.
+    std::optional<std::string> sourceAddress;
+    /// The patch said "auto": the source is the device's to choose again.
+    bool sourceAuto{false};
     std::optional<std::string> interfaceAddress;
     /// The sender's SDP, when the controller sent one. This is the whole
     /// point of `transport_file`: it carries the format, not just the
@@ -91,6 +98,22 @@ struct ConnectionPatch {
     /// "staged" means.
     bool activateImmediate{false};
 };
+
+struct SDPSession;
+
+/// Applies the addresses a receiver's patch names to the description of the
+/// stream it takes. A receiver moved to another group with no source named
+/// takes any source there: its old filter was about the old group's sender.
+/// "auto" lets go of a source a controller chose, and leaves one the
+/// description names.
+void patchAddresses(SDPSession& wanted, const ConnectionPatch& patch);
+
+/// What a receiver that takes `current` is to take after `patch`. A transport
+/// file carries the whole description, which is the only way to be patched onto
+/// a stream this driver has never heard announced; without one the transport
+/// parameters move the address and the format stays as it was. Nothing when the
+/// file cannot be read.
+std::optional<SDPSession> patchedReceiver(const SDPSession& current, const ConnectionPatch& patch);
 
 /// What IS-05's own connection state says about one resource, read back
 /// from the real Ravenna::ConnectionApi this server drives -- not guessed

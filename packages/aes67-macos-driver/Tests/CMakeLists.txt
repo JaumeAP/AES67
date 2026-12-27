@@ -690,64 +690,30 @@ target_link_libraries(TestPTPService PRIVATE
 target_link_libraries(TestPTPService PRIVATE doctest_headers)
 target_compile_features(TestPTPService PRIVATE cxx_std_17)
 
-# Instantiates a StreamManager (for canAddStream), so it links what the
-# engine pulls in -- the same list as TestMultiStream.
-add_executable(TestStreamManager
-    TestStreamManager.cpp
-    ../NetworkEngine/PTP/PTPClock.cpp
-    ../NetworkEngine/PTP/PTPDInterface.cpp
-    ../NetworkEngine/PTP/PTPSlave.cpp
-    ../NetworkEngine/PTP/PTPMaster.cpp
-    ../NetworkEngine/PTP/PTPArbitrator.cpp
-    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
-    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
-    ../NetworkEngine/NetworkInterfaceDetection.cpp
-    ../NetworkEngine/RTP/PCMCodec.cpp
-    ../Driver/AudioThreadPriority.cpp
-)
-
-target_include_directories(TestStreamManager PRIVATE
-    ${PROJECT_SOURCE_DIR}
-)
-
-target_link_libraries(TestStreamManager PRIVATE
-    "-framework CoreAudio"
-    "-framework CoreFoundation"
-    # PCMCodec converts samples with vDSP.
-    "-framework Accelerate"
-)
-
-target_link_libraries(TestStreamManager PRIVATE aes67_net)
-
-target_link_libraries(TestStreamManager PRIVATE doctest_headers)
-target_compile_features(TestStreamManager PRIVATE cxx_std_17)
-
-add_executable(TestMultiStream
-    TestMultiStream.cpp
-    ../NetworkEngine/PTP/PTPClock.cpp
-    ../NetworkEngine/PTP/PTPDInterface.cpp
-    ../NetworkEngine/PTP/PTPSlave.cpp
-    ../NetworkEngine/PTP/PTPMaster.cpp
-    ../NetworkEngine/PTP/PTPArbitrator.cpp
-    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
-    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
-    ../NetworkEngine/NetworkInterfaceDetection.cpp
-    ../Driver/AudioThreadPriority.cpp
-)
-
-target_include_directories(TestMultiStream PRIVATE
-    ${PROJECT_SOURCE_DIR}
-)
-
-target_link_libraries(TestMultiStream PRIVATE
-    "-framework CoreAudio"
-    "-framework CoreFoundation"
-)
-
-target_link_libraries(TestMultiStream PRIVATE aes67_net)
-
-target_link_libraries(TestMultiStream PRIVATE doctest_headers)
-target_compile_features(TestMultiStream PRIVATE cxx_std_17)
+# The suites that make a StreamManager, with what the engine pulls in.
+foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
+    add_executable(Test${suite}
+        Test${suite}.cpp
+        ../NetworkEngine/PTP/PTPClock.cpp
+        ../NetworkEngine/PTP/PTPDInterface.cpp
+        ../NetworkEngine/PTP/PTPSlave.cpp
+        ../NetworkEngine/PTP/PTPMaster.cpp
+        ../NetworkEngine/PTP/PTPArbitrator.cpp
+        ../NetworkEngine/PTP/CoreAudioClockSource.cpp
+        ../NetworkEngine/PTP/AudioClockDeviceList.cpp
+        ../NetworkEngine/NetworkInterfaceDetection.cpp
+        ../NetworkEngine/RTP/PCMCodec.cpp
+        ../Driver/AudioThreadPriority.cpp
+    )
+    target_include_directories(Test${suite} PRIVATE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(Test${suite} PRIVATE aes67_net doctest_headers
+        "-framework CoreAudio"
+        "-framework CoreFoundation"
+        # PCMCodec converts samples with vDSP.
+        "-framework Accelerate"
+    )
+    target_compile_features(Test${suite} PRIVATE cxx_std_17)
+endforeach()
 
 # Test: the two real-time callbacks, driven directly. Needs libASPL for the
 # handler's base class, like the benchmark below, and compiles the handler
@@ -871,6 +837,29 @@ target_compile_features(TestIntegrationAudioPath PRIVATE cxx_std_17)
 
 target_link_libraries(TestIntegrationAudioPath PRIVATE "-framework Accelerate")
 
+# Integration Test: sender restarts, second senders, source filters, losses,
+# packet times and the media clock, over loopback sockets.
+add_executable(TestStreamConformance
+    TestStreamConformance.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/PCMCodec.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+)
+target_include_directories(TestStreamConformance PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestStreamConformance PRIVATE aes67_net doctest_headers
+    "-framework Accelerate")
+target_compile_features(TestStreamConformance PRIVATE cxx_std_17)
+
+# Test: source filters against packet addresses. The header takes in_addr_t, so
+# it is this package's and not the platform-free core's.
+add_executable(TestSourceFilterSet TestSourceFilterSet.cpp)
+target_include_directories(TestSourceFilterSet PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestSourceFilterSet PRIVATE aes67_net doctest_headers)
+target_compile_features(TestSourceFilterSet PRIVATE cxx_std_17)
+
 # Test: PCM Codec (float<->L16/L24, interleave) — pins the DSP behaviour
 add_executable(TestPCMCodec
     TestPCMCodec.cpp
@@ -929,9 +918,13 @@ add_test(NAME NetworkInterfaceDetection COMMAND TestNetworkInterfaceDetection)
 add_test(NAME ResourceCleanup COMMAND TestResourceCleanup)
 add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
 add_test(NAME StreamManager COMMAND TestStreamManager)
+add_test(NAME SinkRepoint COMMAND TestSinkRepoint)
+add_test(NAME SinkRepointNetwork COMMAND TestSinkRepointNetwork)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
+add_test(NAME StreamConformance COMMAND TestStreamConformance)
+add_test(NAME SourceFilterSet COMMAND TestSourceFilterSet)
 add_test(NAME DeviceActivation COMMAND TestDeviceActivation)
 if(TARGET TestDeviceActivationPlugIn)
     add_test(NAME DeviceActivationPlugIn COMMAND TestDeviceActivationPlugIn)
@@ -965,6 +958,8 @@ set_tests_properties(NodeAdvertiser PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AES67DeviceOffline PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(DeviceActivation PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamManager PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SinkRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SinkRepointNetwork PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(PCMCodec PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SDPFetcher PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)
@@ -987,6 +982,9 @@ set_tests_properties(ResourceCleanup PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
+# Its sockets are all on 127.0.0.1, so the sanitizer runs take it.
+set_tests_properties(StreamConformance PROPERTIES LABELS "integration;timing" TIMEOUT 60)
+set_tests_properties(SourceFilterSet PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
 set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.

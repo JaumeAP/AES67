@@ -297,13 +297,15 @@ they change. **Now done.** `StreamManager::updateReceiveStreamsFromAnnouncement`
 fed from the `SAPListener` announcement callback in AES67Device (parsing the
 SDP off the audio path), re-points any receive stream onto a source that
 re-announced with changed transport — multicast address, port, sample rate,
-encoding, ptime, payload type — preserving the sink's device-channel mapping.
-Streams are matched by session name plus, when both sides know it, the unicast
-source address; a channel-count change is deliberately NOT followed (it would
-force a device re-map that could collide with neighbouring streams) and is
-logged instead. The pure decision is `StreamManager::evaluateSinkFollow`
-(inline, unit-tested in TestStreamManager: move, no-op, not-bound,
-channel-count-change). On by default; `setAutoSinkFollow(false)` disables it.
+encoding, ptime, payload type, source filter — preserving the sink's
+device-channel mapping. Streams are matched by session name and `o=` address
+plus, when both sides know it and neither has a filter, the unicast source
+address; a channel-count change is deliberately NOT followed (it would force a
+device re-map that could collide with neighbouring streams) and is logged
+instead. The pure decision is `evaluateSinkFollow` in the core's
+`NetworkEngine/SinkFollow.h` (unit-tested in TestSinkFollow: move, no-op,
+not-bound, channel-count-change). On by default; `setAutoSinkFollow(false)`
+disables it.
 
 ## Their documented operational gotchas
 
