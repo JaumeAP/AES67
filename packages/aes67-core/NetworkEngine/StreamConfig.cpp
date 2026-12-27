@@ -243,14 +243,13 @@ std::string StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
     json << "        \"sourceAddress\": \"" << jsonEscape(sdp.sourceAddress) << "\",\n";
     // Kept apart from sourceAddress, so that a stream saved before this field
     // existed comes back without a filter rather than with one its
-    // description may never have asked for. The attribute values, one after
-    // the other with a semicolon between, which no address contains.
-    std::string filters;
-    for (const SDPSourceFilter& filter : sdp.sourceFilters) {
-        if (!filters.empty()) filters += ';';
-        filters += filter.toString();
+    // description may never have asked for. Each entry is an attribute value.
+    json << "        \"sourceFilters\": [";
+    for (size_t i = 0; i < sdp.sourceFilters.size(); i++) {
+        if (i > 0) json << ", ";
+        json << '"' << jsonEscape(sdp.sourceFilters[i].toString()) << '"';
     }
-    json << "        \"sourceFilters\": \"" << jsonEscape(filters) << "\",\n";
+    json << "],\n";
     json << "        \"ptpDomain\": " << sdp.ptpDomain << ",\n";
     json << "        \"ptpMasterMAC\": \"" << jsonEscape(sdp.ptpMasterMAC) << "\",\n";
     json << "        \"mediaClockType\": \"" << jsonEscape(sdp.mediaClockType) << "\",\n";
@@ -502,12 +501,8 @@ std::optional<SDPSession> StreamConfigManager::sdpFromJSON(const std::string& js
     }
     if (auto val = extractUInt32Field(json, "framecount")) sdp.framecount = *val;
     if (auto val = extractStringField(json, "sourceAddress")) sdp.sourceAddress = *val;
-    if (auto val = extractStringField(json, "sourceFilters")) {
-        std::istringstream filters(*val);
-        std::string text;
-        while (std::getline(filters, text, ';')) {
-            if (const auto filter = SDPSourceFilter::parse(text)) sdp.sourceFilters.push_back(*filter);
-        }
+    for (const std::string& text : extractStringArray(json, "sourceFilters")) {
+        if (const auto filter = SDPSourceFilter::parse(text)) sdp.sourceFilters.push_back(*filter);
     }
     if (auto val = extractIntField(json, "ptpDomain")) sdp.ptpDomain = *val;
     if (auto val = extractStringField(json, "ptpMasterMAC")) sdp.ptpMasterMAC = *val;

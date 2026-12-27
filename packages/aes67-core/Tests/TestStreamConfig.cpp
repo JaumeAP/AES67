@@ -390,6 +390,8 @@ TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
     }
 
     const std::string json = StreamConfigManager::configToJSON(config);
+    CHECK(json.find("\"sourceFilters\": [\"incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2\", "
+                    "\"excl IN IP4 * 10.0.0.66\"]") != std::string::npos);
     const auto read = StreamConfigManager::configFromJSON(json);
     REQUIRE(read.has_value());
     REQUIRE(read->sdp.sourceFilters.size() == 2);
