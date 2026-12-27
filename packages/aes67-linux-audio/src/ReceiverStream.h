@@ -1,0 +1,63 @@
+//
+// ReceiverStream.h
+// AES67 Linux audio
+//
+// One entry of "receivers": finds out what to receive, receives it into the
+// rings and has it played, and does so again when the description changes.
+// Whatever is the matter with it stays with it. The control thread's.
+//
+#pragma once
+
+#include "DescriptionSource.h"
+#include "Engines.h"
+#include "NetworkEngine/RTP/RTPReceiver.h"
+#include "Rings.h"
+#include "Settings.h"
+#include "StreamStatus.h"
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace AES67::LinuxAudio {
+
+class ReceiverStream {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// `card` is what was asked for: a card that is not there yet does not
+    /// keep a stream from being received.
+    ReceiverStream(ReceiverSettings settings, const CardSettings& card, PlaybackEngine& engine,
+                   Rings& rings, std::string interfaceIP, DescriptionSource::Announced announced);
+    ~ReceiverStream();
+    ReceiverStream(const ReceiverStream&) = delete;
+    ReceiverStream& operator=(const ReceiverStream&) = delete;
+
+    void tick(Clock::time_point now);
+
+    const ReceiverSettings& settings() const { return settings_; }
+    StreamStatus status() const;
+
+private:
+    void start(Clock::time_point now);
+    void stop();
+
+    /// What keeps this session from being played here, or nothing.
+    std::optional<std::string> whyNot(const SDPSession& session) const;
+
+    ReceiverSettings settings_;
+    CardFormat card_;
+    PlaybackEngine& engine_;
+    Rings& rings_;
+    std::string interfaceIP_;
+    DescriptionSource source_;
+
+    std::optional<SDPSession> session_;
+    std::string error_;
+    Clock::time_point nextStart_{};
+    std::unique_ptr<PlaybackStream> playback_;
+    std::unique_ptr<RTPReceiver> receiver_;
+};
+
+}  // namespace AES67::LinuxAudio

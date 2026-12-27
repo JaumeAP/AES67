@@ -1,0 +1,50 @@
+{
+  "interface": "eth0",
+  "clock": "ptp",
+  "domain": 0,
+  "status_port": 9067,
+
+  "playback": {
+    "device": "hw:0,0",
+    "rate": 48000,
+    "channels": 8,
+    "format": "auto",
+    "period": 256,
+    "buffer": 768
+  },
+  "capture": {
+    "device": "hw:0,0",
+    "rate": 48000,
+    "channels": 2
+  },
+
+  "receivers": [
+    {
+      "session": "Example desk, main mix",
+      "channels": {"1": 1, "2": 2},
+      "delay_ms": 6
+    },
+    {
+      "name": "Announcements in both side rooms",
+      "sdp": "/etc/aes67/announcements.sdp",
+      "channels": {"3": 1, "4": 1}
+    },
+    {
+      "name": "Archive player",
+      "url": "http://192.0.2.20/by-name/player.sdp",
+      "channels": {"5": 1, "6": 2}
+    }
+  ],
+
+  "senders": [
+    {
+      "name": "Example stage box",
+      "address": "239.192.0.10",
+      "port": 5004,
+      "encoding": "L24",
+      "rate": 48000,
+      "ptime_ms": 1,
+      "channels": [1, 2]
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+//
+// SenderStream.h
+// AES67 Linux audio
+//
+// One entry of "senders": waits for the clock, sends what the card captures
+// and announces it over SAP. The control thread's.
+//
+#pragma once
+
+#include "Engines.h"
+#include "NetworkEngine/Discovery/SAPAnnouncer.h"
+#include "NetworkEngine/RTP/RTPTransmitter.h"
+#include "Rings.h"
+#include "Settings.h"
+#include "StreamClock.h"
+#include "StreamStatus.h"
+
+#include <chrono>
+#include <memory>
+#include <string>
+
+namespace AES67::LinuxAudio {
+
+/// The description a sender is announced with. `grandmaster` empty for a
+/// clock nobody has named, and then the description names none either.
+/// `version` is to grow with every change (RFC 4566 sec 5.2).
+SDPSession describeSender(const SenderSettings& settings, const std::string& interfaceIP,
+                          int domain, const std::string& grandmaster, uint64_t version);
+
+class SenderStream {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// Rings `firstRing` and on, one for each channel, are this stream's.
+    SenderStream(SenderSettings settings, size_t firstRing, CaptureEngine& engine, Rings& rings,
+                 std::string interfaceIP, int domain, StreamClock& clock);
+    ~SenderStream();
+    SenderStream(const SenderStream&) = delete;
+    SenderStream& operator=(const SenderStream&) = delete;
+
+    void tick(Clock::time_point now);
+
+    const SenderSettings& settings() const { return settings_; }
+    size_t firstRing() const { return firstRing_; }
+    StreamStatus status() const;
+
+    /// What is announced, empty while nothing is.
+    const std::string& announcement() const { return announcement_; }
+
+private:
+    void start(const ClockStatus& clock);
+    void stop();
+    void announce(const std::string& grandmaster);
+
+    SenderSettings settings_;
+    size_t firstRing_;
+    CaptureEngine& engine_;
+    Rings& rings_;
+    std::string interfaceIP_;
+    int domain_;
+    StreamClock& clock_;
+
+    SDPSession session_;
+    std::string announcement_;
+    std::string error_;
+    Clock::time_point nextStart_{};
+    std::unique_ptr<CaptureStream> capture_;
+    std::unique_ptr<RTPTransmitter> transmitter_;
+    std::unique_ptr<SAPAnnouncer> announcer_;
+};
+
+}  // namespace AES67::LinuxAudio

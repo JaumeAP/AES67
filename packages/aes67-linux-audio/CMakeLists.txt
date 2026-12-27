@@ -59,13 +59,25 @@ find_package(Threads REQUIRED)
 add_library(aes67_linux_audio STATIC
     src/CaptureStream.cpp
     src/CardRunner.cpp
+    src/DescriptionSource.cpp
     src/Engines.cpp
     src/FilterTable.cpp
+    src/JsonKeys.cpp
+    src/Options.cpp
     src/PlaybackStream.cpp
+    src/PtpStreamClock.cpp
     src/RateLoop.cpp
+    src/ReceiverStream.cpp
     src/Resampler.cpp
     src/Rings.cpp
     src/SampleFormat.cpp
+    src/SenderStream.cpp
+    src/Service.cpp
+    src/SessionBook.cpp
+    src/Settings.cpp
+    src/StatusPage.cpp
+    src/StatusReport.cpp
+    src/SystemStreamClock.cpp
 )
 target_include_directories(aes67_linux_audio PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -89,13 +101,26 @@ if(BUILD_TESTS)
         endif()
         enable_testing()
 
-        foreach(suite SampleFormat Resampler RateLoop Streams)
+        # The names carry the program's, because a root build has other suites
+        # called Resampler, Settings and so on.
+        function(add_audiod_test suite label library)
             add_executable(TestAudiod${suite} Tests/Test${suite}.cpp)
             target_include_directories(TestAudiod${suite} PRIVATE Tests)
-            target_link_libraries(TestAudiod${suite} PRIVATE aes67_linux_audio doctest_headers)
+            target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
             add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
-            set_tests_properties(Audiod.${suite} PROPERTIES LABELS "unit" TIMEOUT 120)
+            set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 300)
+        endfunction()
+
+        foreach(suite SampleFormat Resampler RateLoop Streams Settings DescriptionSource Status)
+            add_audiod_test(${suite} unit aes67_linux_audio)
+        endforeach()
+        target_compile_definitions(TestAudiodSettings PRIVATE
+            AES67_EXAMPLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/examples/aes67-audiod.json")
+        # Real sockets, over the loopback. On Linux it carries multicast after
+        # `ip link set lo multicast on`.
+        foreach(suite Clocks Service)
+            add_audiod_test(${suite} network aes67_linux_audio)
         endforeach()
     else()
         message(WARNING
