@@ -1035,6 +1035,38 @@ TEST_CASE("Transmitter Continuous Flow") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("The Transmitter Starts From The Reference Clock It Is Given") {
+    std::cout << "Test: RTP timestamp taken from the injected clock... ";
+
+    RTPSocket ear;
+    REQUIRE(ear.openReceiver("127.0.0.1", 15022, nullptr));
+
+    auto deviceBuffers = MakeRingBufferArray<kNumChannels>(kRingBufferSize);
+    SDPSession sdp = createTestSDP("Clocked TX", "127.0.0.1", 15022, 2, "L16");
+    sdp.mediaClockType = "direct=1000";
+    const StreamID id = StreamID::generate();
+    const ChannelMapping mapping = createTestMapping(id, "Clocked TX", 2, 0);
+
+    // Two seconds after the epoch, for ever: 96000 samples, and the offset.
+    RTPTransmitter transmitter(sdp, mapping, deviceBuffers, "", 0, -1,
+                               [] { return uint64_t{2'000'000'000}; });
+    REQUIRE(transmitter.start());
+
+    uint32_t expected = 97000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (expected < 97000 + 5 * 48 && std::chrono::steady_clock::now() < deadline) {
+        RTPPacket packet;
+        uint8_t buffer[2048];
+        if (ear.receive(packet, buffer, sizeof(buffer)) <= 0) continue;
+        CHECK(packet.header.timestamp == expected);
+        expected += 48;
+    }
+    transmitter.stop();
+    CHECK(expected == 97000 + 5 * 48);
+
+    std::cout << "PASS" << std::endl;
+}
+
 // ============================================================================
 // Main Test Runner
 // ============================================================================

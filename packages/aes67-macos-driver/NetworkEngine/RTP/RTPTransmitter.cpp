@@ -7,14 +7,27 @@
 #include "RTPTransmitter.h"
 #include "SimpleRTP.h"
 #include "PCMCodec.h"
+#include "NetworkEngine/RTP/MediaClock.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "Driver/DebugLog.h"
 #include <cstring>
 #include <random>
 #include <chrono>
 #include <cerrno>
+#include <ctime>
+#include <utility>
 
 namespace AES67 {
+
+namespace {
+
+uint64_t realtimeNs() {
+    struct timespec now{};
+    clock_gettime(CLOCK_REALTIME, &now);
+    return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + static_cast<uint64_t>(now.tv_nsec);
+}
+
+} // namespace
 
 RTPTransmitter::RTPTransmitter(
     const SDPSession& sdp,
@@ -22,7 +35,8 @@ RTPTransmitter::RTPTransmitter(
     DeviceChannelBuffers& deviceChannels,
     const std::string& networkInterface,
     uint16_t sourcePort,
-    int dscp
+    int dscp,
+    ReferenceClock referenceClock
 )
     : sdp_(sdp)
     , mapping_(mapping)
@@ -30,6 +44,7 @@ RTPTransmitter::RTPTransmitter(
     , networkInterface_(networkInterface)
     , sourcePort_(sourcePort)
     , dscp_(dscp)
+    , referenceClock_(referenceClock ? std::move(referenceClock) : ReferenceClock(realtimeNs))
 {
     // See RTPReceiver: Statistics holds atomics, so memset over it is undefined
     // behaviour. reset() stores zero into each counter.
@@ -63,9 +78,8 @@ RTPTransmitter::RTPTransmitter(
     // framecount is authoritative when present (it's an exact integer
     // sample count); ptime derives it otherwise. Either way both numbers
     // come from the same place.
-    samplesPerPacket_ = sdp_.framecount > 0
-        ? sdp_.framecount
-        : static_cast<uint32_t>((static_cast<uint64_t>(sdp_.sampleRate) * sdp_.ptimeUs) / 1000000ULL);
+    samplesPerPacket_ =
+        PacketBudget::framesPerPacket(sdp_.sampleRate, sdp_.ptimeUs, sdp_.framecount);
     if (samplesPerPacket_ == 0) samplesPerPacket_ = 1; // never a zero-length packet
     // Clamp to the buffers sized above: framecount/ptime arrive from the
     // SDP or streams.json unvalidated, and transmitLoop() encodes
@@ -120,12 +134,18 @@ bool RTPTransmitter::start() {
         return false;
     }
 
-    // Initialize timestamp and sequence number
-    timestamp_ = 0;
     sequenceNumber_ = 0;
 
-    // Record start time for precise packet timing
+    // Record start time for precise packet timing, and next to it what the
+    // media clock shows. a=mediaclk:direct ties the RTP timestamp to the
+    // reference clock (RFC 7273 sec 5.2), so the first packet carries the
+    // clock's own sample count and not zero; from there each packet adds its
+    // samples. Asked first: it may wait for a lock, and the first packet
+    // leaves at startTime_.
+    const uint64_t referenceNs = referenceClock_();
     startTime_ = std::chrono::steady_clock::now();
+    timestamp_ = MediaClock::rtpTimestampAt(referenceNs, sdp_.sampleRate,
+                                            MediaClock::directOffset(sdp_.mediaClockType));
 
     // Start transmit thread (elevated priority to prevent audio dropouts)
     running_ = true;

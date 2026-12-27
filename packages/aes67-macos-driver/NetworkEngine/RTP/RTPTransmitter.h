@@ -11,6 +11,7 @@
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace AES67 {
@@ -23,6 +24,10 @@ class RTPTransmitter {
 public:
     using DeviceChannelBuffers = std::array<SPSCRingBuffer<float>, 128>;
 
+    /// The time of the clock the session description names, in nanoseconds
+    /// since its epoch. Asked once per start(), on the caller's thread.
+    using ReferenceClock = std::function<uint64_t()>;
+
     /// @param sdp SDP session describing the TX stream configuration.
     /// @param mapping Channel mapping from device channels to stream channels.
     /// @param deviceChannels Reference to device output ring buffers.
@@ -34,13 +39,16 @@ public:
     /// @param dscp DSCP codepoint to mark outgoing packets with, or -1
     ///   (default) to leave them unmarked. Comes from the active profile's
     ///   CompatibilityProfile::recommendedDscp.
+    /// @param referenceClock Where the first RTP timestamp comes from: the
+    ///   stream's PTP clock. Empty (default) reads CLOCK_REALTIME.
     RTPTransmitter(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         DeviceChannelBuffers& deviceChannels,
         const std::string& networkInterface = "",
         uint16_t sourcePort = 0,
-        int dscp = -1
+        int dscp = -1,
+        ReferenceClock referenceClock = {}
     );
 
     ~RTPTransmitter();
@@ -93,6 +101,7 @@ private:
     std::string networkInterface_;
     uint16_t sourcePort_{0};
     int dscp_{-1};
+    ReferenceClock referenceClock_;
 
     // RTP socket
     RTP::RTPSocket rtpSocket_;

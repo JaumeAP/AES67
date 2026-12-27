@@ -1207,8 +1207,14 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     const int effectiveDscp = resolveEffectiveDscp(sdp.dscp, profile.recommendedDscp);
 
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
-    return std::make_unique<RTPTransmitter>(sdp, mapping, outputChannels_, networkInterface,
-                                            sourcePort, effectiveDscp);
+    //
+    // The RTP timestamp starts from the PTP clock of the stream's own domain.
+    // With PTP off or not locked the manager answers with the system clock.
+    return std::make_unique<RTPTransmitter>(
+        sdp, mapping, outputChannels_, networkInterface, sourcePort, effectiveDscp,
+        [domain = sdp.ptpDomain] {
+            return PTPClockManager::getInstance().getTimeForDomain(domain);
+        });
 }
 
 //
