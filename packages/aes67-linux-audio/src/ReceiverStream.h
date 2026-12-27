@@ -38,8 +38,8 @@ public:
 
     /// The next tick() receives the same session on a new socket. For an
     /// interface that was put back: the old socket would join its group there
-    /// by itself within five seconds, but each time with one more of the
-    /// memberships that a socket may have (see SessionBook::reopen).
+    /// by itself within five seconds, but not any number of times (see
+    /// MulticastRejoiner.h).
     void restart();
 
     const ReceiverSettings& settings() const { return settings_; }
