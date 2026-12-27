@@ -107,7 +107,8 @@ public:
     // they had no test of their own until 2026-09-04.
 
     // Parse an RTSP response: status line, headers, and a body bounded by
-    // Content-Length. Nothing for a response without a status line.
+    // Content-Length. Nothing for a response without a status line, nor for one
+    // whose length is no number, two different ones or over a megabyte.
     static std::optional<RTSPResponse> parseResponse(const std::string& response);
 
     // Split an rtsp:// URL, its scheme in any case, into host, port and path.

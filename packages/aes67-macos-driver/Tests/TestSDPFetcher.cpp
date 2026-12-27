@@ -248,6 +248,22 @@ TEST_CASE("HTTP Without Content-Length Still Reads To The Close") {
     CHECK(result.text == kSDP);
 }
 
+TEST_CASE("HTTP In Chunks Brings Back The Whole Description") {
+    // RFC 9112 sec 7.1, cut in the middle of a line.
+    OneShotHTTP server("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n" +
+                       kSDP.substr(0, 10) + "\r\n" + [] {
+                           char size[16];
+                           std::snprintf(size, sizeof(size), "%zx", kSDP.size() - 10);
+                           return std::string(size);
+                       }() + "\r\n" + kSDP.substr(10) + "\r\n0\r\n\r\n");
+    REQUIRE(server.start());
+
+    const auto result = SDPFetcher::fetch(
+        "http://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK(result.error == "");
+    CHECK(result.text == kSDP);
+}
+
 TEST_CASE("HTTP Failures Come Back Named") {
     SUBCASE("a 404 is not a description") {
         OneShotHTTP server(httpAnswer("nothing here", "404 Not Found"));
@@ -348,14 +364,17 @@ TEST_CASE("RTSP Lines May End In A Bare Line Feed") {
 
 TEST_CASE("An RTSP Answer That Breaks Off Is Not A Description") {
     // What did come reads as a whole one.
-    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: " +
-                       std::to_string(kSDP.size() + 10) + "\r\n\r\n" + kSDP);
+    std::string length = std::to_string(kSDP.size() + 10);
+    SUBCASE("it is shorter than it says") {}
+    SUBCASE("it says two lengths") { length += "\r\nContent-Length: 60"; }
+    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: " + length + "\r\n\r\n" +
+                       kSDP);
     REQUIRE(server.start());
     const auto result = SDPFetcher::fetch(
         "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
     CHECK_FALSE(result.ok());
     CHECK(result.text.empty());
-    CHECK(result.error.find("no complete answer") != std::string::npos);
+    CHECK(result.error.find("no usable answer") != std::string::npos);
 }
 
 TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
