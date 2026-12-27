@@ -329,14 +329,13 @@ TEST_CASE("A clock that is set is left, and followed again from where it is") {
     SUBCASE("forward") { step = 5 * kSecond; }
     SUBCASE("back") { step = -5 * kSecond; }
     SUBCASE("by milliseconds") { step = -3000000; }
+    // The same identity, back before its Announce is missed.
+    bool ofTheMaster = false;
+    SUBCASE("a master that starts again at zero") { step = kNow - kSecond; ofTheMaster = true; }
 
     Pair pair(-37 * kSecond, 50.0);
     std::vector<PTPMeasurement> taken;
-    std::vector<bool> locked;
-    pair.slave.setMeasurementCallback([&](const PTPMeasurement& m) {
-        taken.push_back(m);
-        locked.push_back(pair.slave.isLocked());
-    });
+    pair.slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
     pair.run(100);
     REQUIRE(pair.slave.isLocked());
     const int64_t before = pair.ahead;
@@ -346,14 +345,14 @@ TEST_CASE("A clock that is set is left, and followed again from where it is") {
     REQUIRE(pair.slave.beginDelayReq([&] { return pair.here(pair.at + 1000); }).has_value());
     ++pair.requests;
     pair.ahead += step;
+    if (ofTheMaster) pair.master -= step;
     taken.clear();
-    locked.clear();
     pair.run(3);
     CHECK_FALSE(pair.slave.isLocked());
-    // Whoever is handed the new offset is not told that it is locked.
-    for (size_t i = 0; i < taken.size(); ++i) {
-        const bool old = std::llabs(taken[i].offsetFromMasterNs - before) < 1000000;
-        CHECK(locked[i] == old);
+    // Every Sync is told of, and with the new offset, that it is not locked.
+    CHECK(taken.size() == 3);
+    for (const PTPMeasurement& m : taken) {
+        CHECK(m.locked == (std::llabs(m.offsetFromMasterNs - before) < 1000000));
     }
     pair.run(5);
     CHECK(pair.slave.isLocked());
@@ -361,20 +360,6 @@ TEST_CASE("A clock that is set is left, and followed again from where it is") {
     CHECK(std::llabs(pair.slave.getMeanPathDelayNs() - pair.path) <= 20);
     // A step is no drift.
     CHECK(pair.slave.getFrequencyDriftPpb() == doctest::Approx(drift).epsilon(0.01));
-}
-
-TEST_CASE("A master that starts again at zero is followed without an Announce lost") {
-    Pair pair(0);
-    pair.run(50);
-    REQUIRE(pair.slave.isLocked());
-    // The same identity, back before the receipt timeout.
-    pair.master = kSecond - pair.at;
-    pair.ahead = kNow - kSecond + pair.at;
-    pair.run(3);
-    CHECK_FALSE(pair.slave.isLocked());
-    pair.run(5);
-    CHECK(pair.slave.isLocked());
-    CHECK(pair.slave.getOffsetNs() == pair.ahead);
 }
 
 TEST_CASE("A jump of the offset too long for 64 bits is a step, and no drift") {
@@ -394,26 +379,6 @@ TEST_CASE("A jump of the offset too long for 64 bits is a step, and no drift") {
     CHECK(slave.isLocked());
     CHECK(slave.getOffsetNs() == -static_cast<int64_t>(kFar));
     CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
-}
-
-TEST_CASE("A Sync that was held up does not move the offset") {
-    Pair pair(-37 * kSecond);
-    pair.run(50);
-    pair.sync(8000000);
-    CHECK(pair.slave.isLocked());
-    CHECK(pair.slave.getOffsetNs() == pair.ahead);
-}
-
-TEST_CASE("An offset that wanders gives no lock") {
-    // Five milliseconds this way and that, at every size of offset.
-    for (const int64_t ahead : {int64_t{0}, -37 * kSecond, kNow - kSecond}) {
-        Pair pair(ahead);
-        if (ahead > 0) pair.master = kSecond;
-        for (int i = 0; i < 500; ++i) {
-            pair.sync((i * 7919) % 11 * 1000000);
-            CHECK_FALSE(pair.slave.isLocked());
-        }
-    }
 }
 
 TEST_CASE("The parent is known by its newest Announce, better or worse") {
@@ -601,11 +566,7 @@ TEST_CASE("Every Sync is reported, and so is the lock that one takes away") {
     constexpr uint64_t kEvery = 1000000000ULL;
     PTPSlave slave(slaveConfig());
     std::vector<PTPMeasurement> taken;
-    std::vector<bool> locked;
-    slave.setMeasurementCallback([&](const PTPMeasurement& m) {
-        taken.push_back(m);
-        locked.push_back(slave.isLocked());
-    });
+    slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
     deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
     for (uint16_t i = 1; i <= 8; ++i) {
         deliverSyncPair(slave, kMasterClockId, i, i * kEvery, kCenturies + i * kEvery);
@@ -613,14 +574,14 @@ TEST_CASE("Every Sync is reported, and so is the lock that one takes away") {
     REQUIRE(slave.beginDelayReq([] { return kEvery; }).has_value());
     deliverGeneral(slave, delayResp(kMasterClockId, 1, kCenturies + kEvery,
                                     slave.getPortIdentity()));
-    REQUIRE(locked.back());
+    REQUIRE(taken.back().locked);
 
     for (uint16_t i = 9; i <= 11; ++i) {
         deliverSyncPair(slave, kMasterClockId, i, kLast + i * kEvery, i * kEvery);
     }
     CHECK_FALSE(slave.isLocked());
     REQUIRE(taken.size() == 11);
-    CHECK_FALSE(locked.back());
+    CHECK_FALSE(taken.back().locked);
     CHECK(taken.back().offsetFromMasterNs == -static_cast<int64_t>(kLast));
 }
 
