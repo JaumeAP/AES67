@@ -515,29 +515,6 @@ TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
     std::cout << "PASS" << std::endl;
 }
 
-TEST_CASE("A Controller Points A Sink Wherever It Says") {
-    std::cout << "Test: a controller's patch is not held to the sink's old source... ";
-    constexpr auto kController = StreamManager::RepointTrigger::Controller;
-    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
-    stored.hearOnly("10.0.0.20");
-
-    SDPSession elsewhere = stored;
-    elsewhere.originAddress = "10.0.0.35";
-    elsewhere.hearOnly("10.0.0.35");
-    CHECK(StreamManager::evaluateSinkFollow(stored, elsewhere, kController) == SFD::Follow);
-    elsewhere.originAddress = "";
-    CHECK(StreamManager::evaluateSinkFollow(stored, elsewhere, kController) == SFD::Follow);
-
-    // It still names one sink, and still cannot re-map its channels.
-    SDPSession otherSink = elsewhere;
-    otherSink.sessionName = "Cam2";
-    CHECK(StreamManager::evaluateSinkFollow(stored, otherSink, kController) == SFD::NotBound);
-    SDPSession wider = elsewhere;
-    wider.numChannels = 16;
-    CHECK(StreamManager::evaluateSinkFollow(stored, wider, kController) == SFD::ChannelCountChanged);
-    std::cout << "PASS" << std::endl;
-}
-
 TEST_CASE("Sink Follow Channel Count Change") {
     std::cout << "Test: a channel-count change is not auto-followed... ";
     SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
@@ -570,51 +547,6 @@ TEST_CASE("Resolve Effective Dscp") {
 
 using AES67::TestSupport::ConfigFile;
 using AES67::TestSupport::ManagerFixture;
-
-TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched Off With") {
-    std::cout << "Test: setAutoSinkFollow(false) stops announcements and not a controller... ";
-    ManagerFixture fixture;
-    fixture.manager.setAutoSave(false);   // a test writes no configuration
-
-    SDPSession original = createTestSDP("Controller Patch", 5004, 2, 48000);
-    original.originAddress = "192.168.1.50";
-    const StreamID id = fixture.manager.addStream(original);
-    if (id.isNull()) {
-        // No multicast on this machine (a sandbox, or Local Network refused):
-        // the decision this case is about cannot be reached without a stream,
-        // and asserting on a manager that holds none would assert nothing.
-        std::cout << "SKIP (no stream could be added here)" << std::endl;
-        return;
-    }
-
-    SDPSession moved = original;
-    moved.connectionAddress = "239.69.9.9";
-
-    fixture.manager.setAutoSinkFollow(false);
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Announcement) == 0);
-
-    // The same move, asked for by a controller: applied, because the switch
-    // is about following announcements and not about obeying IS-05.
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Controller) == 1);
-
-    const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
-    REQUIRE(sessions.size() == 1);
-    CHECK(sessions.front().connectionAddress == "239.69.9.9");
-
-    // Pointed at another sender's stream, the sink is that sender's: the one
-    // it left cannot take it back by announcing itself again.
-    SDPSession other = moved;
-    other.connectionAddress = "239.69.9.10";
-    other.originAddress = "192.168.1.60";
-    other.hearOnly("192.168.1.60");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              other, StreamManager::RepointTrigger::Controller) == 1);
-    fixture.manager.setAutoSinkFollow(true);
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
-    std::cout << "PASS" << std::endl;
-}
 
 TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
     std::cout << "Test: a transmitter with its port taken starts no clock... ";
@@ -732,7 +664,8 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     first.connectionAddress = "239.69.7.1";
     SDPSession second = first;
     second.connectionAddress = "239.69.7.2";
-    REQUIRE_FALSE(fixture.manager.addStream(first).isNull());
+    const StreamID mover = fixture.manager.addStream(first);
+    REQUIRE_FALSE(mover.isNull());
     REQUIRE_FALSE(fixture.manager.addStream(second).isNull());
 
     std::set<std::string> names;
@@ -745,10 +678,8 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     // The first moves and keeps its name, so the next session found where it
     // was cannot have that one: it says who the stream is to a controller.
     SDPSession moved = first;
-    moved.sessionName = "239.69.7.1:5004";
     moved.connectionAddress = "239.69.7.9";
-    REQUIRE(fixture.manager.updateReceiveStreamsFromAnnouncement(
-                moved, StreamManager::RepointTrigger::Controller) == 1);
+    REQUIRE(fixture.manager.repointReceiveStream(mover, moved));
     const StreamID newcomer = fixture.manager.addStream(first);
     REQUIRE_FALSE(newcomer.isNull());
     CHECK(fixture.manager.getStreamInfo(newcomer)->name == "239.69.7.1:5004 (2)");
@@ -760,68 +691,6 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     // One that has a name keeps it.
     CHECK(fixture.manager.getStreamInfo(
               fixture.manager.addStream(createTestSDP("Cam1", 5004, 2, 48000)))->name == "Cam1");
-}
-
-TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
-    // The stream goes by a name made up here, and its sender goes on
-    // announcing none. What is left to know it by is the o= line, whose user
-    // name, session id and address identify a session (RFC 4566 sec 5.2).
-    ManagerFixture fixture;
-    fixture.manager.setAutoSave(false);
-    const std::string name = "239.69.7.1:5004";
-    const auto listensAt = [&fixture, &name] {
-        const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
-        REQUIRE(sessions.size() == 1);
-        CHECK(sessions.front().sessionName == name);
-        return sessions.front().connectionAddress;
-    };
-
-    SDPSession session = createTestSDP("-", 5004, 2, 48000);
-    session.sessionID = 7;
-    session.connectionAddress = "239.69.7.1";
-    session.hearOnly("192.168.1.100");
-    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
-
-    // Again as it was, then moved, then moved again: known each time, under
-    // the name it was first given.
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
-    SDPSession moved = session;
-    moved.setDestination("239.69.7.2");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
-    CHECK(listensAt() == "239.69.7.2");
-    moved.sessionName = " ";   // the other way to write no name
-    moved.setDestination("239.69.7.3");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
-    CHECK(listensAt() == "239.69.7.3");
-
-    // Another nameless session, by any part of what identifies one.
-    for (const int part : {0, 1, 2}) {
-        SDPSession other = moved;
-        other.setDestination("239.69.7.4");
-        if (part == 0) other.sessionID = 8;
-        if (part == 1) other.originUsername = "studio";
-        if (part == 2) other.originAddress = "192.168.1.101";
-        CAPTURE(part);
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(other) == 0);
-    }
-
-    // A controller names the sink. Its transport file is another sender's,
-    // nameless too, and from then on that is the sender to follow.
-    SDPSession patched = moved;
-    patched.sessionName = name;
-    patched.sessionID = 9;
-    patched.originAddress = "192.168.1.60";
-    patched.setDestination("239.69.7.5");
-    patched.hearOnly("192.168.1.60");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
-              patched, StreamManager::RepointTrigger::Controller) == 1);
-    CHECK(listensAt() == "239.69.7.5");
-    moved.setDestination("239.69.7.6");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
-    patched.sessionName = "-";
-    patched.setDestination("239.69.7.7");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(patched) == 1);
-    CHECK(listensAt() == "239.69.7.7");
 }
 
 TEST_CASE("Only A Made-Up Name Lets A Nameless Session In") {
@@ -1115,10 +984,8 @@ TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
     CHECK(names == std::set<std::string>{"239.69.8.1:5004", "239.69.8.1:5004 (2)"});
 
     SDPSession moved = saved;
-    moved.sessionName = "239.69.8.1:5004";
     moved.connectionAddress = "239.69.8.9";
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(
-              moved, StreamManager::RepointTrigger::Controller) == 1);
+    CHECK(restored.manager.repointReceiveStream(configs.front().mapping.streamID, moved));
     std::set<std::string> addresses;
     for (const SDPSession& session : restored.manager.getReceiveSessions()) {
         addresses.insert(session.connectionAddress);

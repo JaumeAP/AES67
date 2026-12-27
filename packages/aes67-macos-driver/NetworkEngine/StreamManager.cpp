@@ -745,15 +745,19 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
 }
 
 std::vector<SDPSession> StreamManager::getReceiveSessions() const {
+    std::vector<SDPSession> sessions;
+    for (auto& stream : getReceiveStreams()) sessions.push_back(std::move(stream.second));
+    return sessions;
+}
+
+std::vector<std::pair<StreamID, SDPSession>> StreamManager::getReceiveStreams() const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
-    std::vector<SDPSession> sessions;
+    std::vector<std::pair<StreamID, SDPSession>> receiving;
     for (const auto& pair : streams_) {
-        if (!pair.second.isTransmit) {
-            sessions.push_back(pair.second.sdp);
-        }
+        if (!pair.second.isTransmit) receiving.emplace_back(pair.first, pair.second.sdp);
     }
-    return sessions;
+    return receiving;
 }
 
 void StreamManager::setAutoSinkFollow(bool enabled) {
@@ -761,14 +765,8 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
 }
 
 
-size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                                           RepointTrigger trigger) {
-    // The switch is about following announcements, not about obeying a
-    // controller: a deliberate patch is applied whatever it says.
-    if (trigger == RepointTrigger::Announcement &&
-        !autoSinkFollowEnabled_.load(std::memory_order_relaxed)) {
-        return 0;
-    }
+size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced) {
+    if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
 
     std::vector<StreamID> matches;
 
@@ -780,7 +778,7 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
             ManagedStream& s = pair.second;
             if (s.isTransmit) continue; // only receive sinks follow
 
-            const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced, trigger);
+            const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
             if (d == SinkFollowDecision::NotBound &&
                 s.sdp.sessionName == announced.sessionName &&
                 s.refusedOrigin != announced.originAddress) {

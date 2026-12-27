@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,148 @@ TEST_CASE("A Sink Moves When The Device Has No Channel Left And Alone On Its Clo
     other.sessionName = "Other";
     REQUIRE_FALSE(fixture.manager.addStream(other).isNull());
     CHECK_FALSE(fixture.manager.repointReceiveStream(id, session));
+}
+
+TEST_CASE("A Controller Moves The Sink It Names And Not Another Of That Name") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession first = createTestSDP("Mix", 5004, 2, 48000);
+    first.originAddress = "192.168.1.50";
+    first.connectionAddress = "239.69.6.1";
+    SDPSession second = first;
+    second.originAddress = "192.168.1.60";
+    second.connectionAddress = "239.69.6.2";
+    const StreamID kept = fixture.manager.addStream(first);
+    const StreamID named = fixture.manager.addStream(second);
+    REQUIRE_FALSE(kept.isNull());
+    REQUIRE_FALSE(named.isNull());
+
+    SDPSession wanted = first;
+    wanted.sessionName = "What its sender calls it";
+    wanted.connectionAddress = "239.69.6.9";
+    CHECK(fixture.manager.repointReceiveStream(named, wanted));
+    CHECK(fixture.manager.getStreamInfo(kept)->multicast.ip == "239.69.6.1");
+    CHECK(fixture.manager.getStreamInfo(named)->multicast.ip == "239.69.6.9");
+    CHECK(fixture.manager.getStreamInfo(named)->name == "Mix");
+
+    // Both are there with the ids to name them by.
+    std::map<StreamID, std::string> listening;
+    for (const auto& [id, session] : fixture.manager.getReceiveStreams()) {
+        listening[id] = session.connectionAddress;
+    }
+    CHECK(listening == std::map<StreamID, std::string>{{kept, "239.69.6.1"},
+                                                       {named, "239.69.6.9"}});
+}
+
+TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched Off With") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession original = createTestSDP("Controller Patch", 5004, 2, 48000);
+    original.originAddress = "192.168.1.50";
+    const StreamID id = fixture.manager.addStream(original);
+    REQUIRE_FALSE(id.isNull());
+
+    SDPSession moved = original;
+    moved.connectionAddress = "239.69.9.9";
+    fixture.manager.setAutoSinkFollow(false);
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+
+    // The same move, asked for by a controller: applied, because the switch
+    // is about following announcements and not about obeying IS-05.
+    CHECK(fixture.manager.repointReceiveStream(id, moved));
+    CHECK(fixture.manager.getStreamInfo(id)->multicast.ip == "239.69.9.9");
+
+    // Pointed at another sender's stream, the sink is that sender's: the one
+    // it left cannot take it back by announcing itself again.
+    SDPSession other = moved;
+    other.connectionAddress = "239.69.9.10";
+    other.originAddress = "192.168.1.60";
+    other.hearOnly("192.168.1.60");
+    CHECK(fixture.manager.repointReceiveStream(id, other));
+    fixture.manager.setAutoSinkFollow(true);
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+}
+
+TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
+    // The stream goes by a name made up here, and its sender goes on
+    // announcing none. What is left to know it by is the o= line, whose user
+    // name, session id and address identify a session (RFC 4566 sec 5.2).
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const std::string name = "239.69.7.1:5004";
+    const auto listensAt = [&fixture, &name] {
+        const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
+        REQUIRE(sessions.size() == 1);
+        CHECK(sessions.front().sessionName == name);
+        return sessions.front().connectionAddress;
+    };
+
+    SDPSession session = createTestSDP("-", 5004, 2, 48000);
+    session.sessionID = 7;
+    session.connectionAddress = "239.69.7.1";
+    session.hearOnly("192.168.1.100");
+    const StreamID id = fixture.manager.addStream(session);
+    REQUIRE_FALSE(id.isNull());
+
+    // Again as it was, then moved, then moved again: known each time, under
+    // the name it was first given.
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
+    SDPSession moved = session;
+    moved.setDestination("239.69.7.2");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(listensAt() == "239.69.7.2");
+    moved.sessionName = " ";   // the other way to write no name
+    moved.setDestination("239.69.7.3");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(listensAt() == "239.69.7.3");
+
+    // Another nameless session, by any part of what identifies one.
+    for (const int part : {0, 1, 2}) {
+        SDPSession other = moved;
+        other.setDestination("239.69.7.4");
+        if (part == 0) other.sessionID = 8;
+        if (part == 1) other.originUsername = "studio";
+        if (part == 2) other.originAddress = "192.168.1.101";
+        CAPTURE(part);
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(other) == 0);
+    }
+
+    // A controller names the sink. Its transport file is another sender's,
+    // nameless too, and from then on that is the sender to follow.
+    SDPSession patched = moved;
+    patched.sessionID = 9;
+    patched.originAddress = "192.168.1.60";
+    patched.setDestination("239.69.7.5");
+    patched.hearOnly("192.168.1.60");
+    CHECK(fixture.manager.repointReceiveStream(id, patched));
+    CHECK(listensAt() == "239.69.7.5");
+    moved.setDestination("239.69.7.6");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    patched.sessionName = "-";
+    patched.setDestination("239.69.7.7");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(patched) == 1);
+    CHECK(listensAt() == "239.69.7.7");
+}
+
+TEST_CASE("A Sink Patched Where It Already Listens Is The New Sender's") {
+    // Two senders take turns on one group, a main and its spare. Nothing about
+    // the packets changes, and whose announcements to follow does.
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession main = createTestSDP("Mix", 5004, 2, 48000);
+    main.originAddress = "192.168.1.50";
+    main.connectionAddress = "239.69.6.1";
+    const StreamID id = fixture.manager.addStream(main);
+    REQUIRE_FALSE(id.isNull());
+
+    SDPSession spare = main;
+    spare.originAddress = "192.168.1.60";
+    CHECK(fixture.manager.repointReceiveStream(id, spare));
+
+    main.connectionAddress = "239.69.6.2";
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(main) == 0);
+    spare.connectionAddress = "239.69.6.3";
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(spare) == 1);
 }
 
 TEST_CASE("A Transmit Stream Is Not A Sink") {

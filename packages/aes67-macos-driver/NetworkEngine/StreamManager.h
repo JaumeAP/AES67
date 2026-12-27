@@ -286,6 +286,10 @@ public:
     /// always been one map with a flag.
     std::vector<SDPSession> getReceiveSessions() const;
 
+    /// The same with the id of each, for whoever acts on one of them: two
+    /// streams can have one name.
+    std::vector<std::pair<StreamID, SDPSession>> getReceiveStreams() const;
+
     // Auto sink-follow (RAVENNA auto_sinks_update): given a freshly parsed SAP
     // announcement, re-point any RECEIVE stream bound to that source onto the
     // source's new transport (multicast address, port, sample rate, encoding,
@@ -294,31 +298,21 @@ public:
     // SDP origin address, both of which have to be known, plus the unicast
     // source address when both sides carry one and neither has a filter. A
     // session with no name is matched by its whole o= identity instead. A
-    // controller's patch is matched by session name. A change in channel count is
-    // deliberately NOT followed (it would force a device-channel re-map that
-    // could collide with neighbouring streams) — skipped and logged instead.
-    // Returns how many receive streams were re-subscribed. An announcement
-    // is a no-op unless setAutoSinkFollow(true) (the default); a controller's
-    // patch is applied whatever that says.
-    /// Who asked for a re-point, which decides whether setAutoSinkFollow()
-    /// applies to it.
-    ///
-    /// An announcement is the automatic case: a source re-announced itself
-    /// and the sinks bound to it follow, which an installation can switch
-    /// off. A controller's patch is not that case -- somebody pressed a
-    /// crosspoint -- and a switch meant for the automatic behaviour used to
-    /// silently refuse it, leaving a controller with a button that did
-    /// nothing and no way to know why.
-    enum class RepointTrigger { Announcement, Controller };
-
-    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                              RepointTrigger trigger = RepointTrigger::Announcement);
+    // change in channel count is deliberately NOT followed (it would force a
+    // device-channel re-map that could collide with neighbouring streams) —
+    // skipped and logged instead. Returns how many receive streams were
+    // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
+    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
 
     /// Points one receive stream at what `wanted` describes. It stays the same
     /// stream: its id, its name, its whole channel mapping, the interface it
     /// listens on and the depth of its buffer are kept, and only its receiver
     /// is replaced. Where it already listens there, it takes on whose stream
     /// that is and nothing is interrupted.
+    ///
+    /// This is what a controller's patch asks for, by naming the sink. It is
+    /// held to no name and to no address, and setAutoSinkFollow() does not
+    /// switch it off: somebody pressed a crosspoint.
     ///
     /// False, with the stream left as it was, when there is no such receive
     /// stream, the channel count is another one, this device cannot carry what
@@ -335,8 +329,7 @@ public:
     //   Follow              - source moved; re-subscribe to the new transport
     enum class SinkFollowDecision { NotBound, Unchanged, ChannelCountChanged, Follow };
     static SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
-                                                 const SDPSession& announced,
-                                                 RepointTrigger trigger = RepointTrigger::Announcement) {
+                                                 const SDPSession& announced) {
         // Defined inline so it can be unit-tested without linking the rest of
         // StreamManager (receivers, sockets, PTP).
         const bool sameSession = announced.isNamed()
@@ -353,22 +346,17 @@ public:
         // requiring it costs nothing against a real source; SAPListener
         // separately refuses an announcement whose origin disagrees with the
         // host that sent it.
-        //
-        // A controller names the sink itself, and pointing it at another
-        // sender is what it is for, so it is held to neither address.
-        if (trigger == RepointTrigger::Announcement) {
-            if (stored.originAddress.empty() || announced.originAddress.empty() ||
-                stored.originAddress != announced.originAddress) {
-                return SinkFollowDecision::NotBound;
-            }
-            // Only where sourceAddress is a claim about identity. Next to a
-            // filter it is the filter's first address, part of what a source
-            // may change and the sink has to follow.
-            if (stored.sourceFilters.empty() && announced.sourceFilters.empty() &&
-                !stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
-                stored.sourceAddress != announced.sourceAddress) {
-                return SinkFollowDecision::NotBound;
-            }
+        if (stored.originAddress.empty() || announced.originAddress.empty() ||
+            stored.originAddress != announced.originAddress) {
+            return SinkFollowDecision::NotBound;
+        }
+        // Only where sourceAddress is a claim about identity. Next to a
+        // filter it is the filter's first address, part of what a source
+        // may change and the sink has to follow.
+        if (stored.sourceFilters.empty() && announced.sourceFilters.empty() &&
+            !stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
+            stored.sourceAddress != announced.sourceAddress) {
+            return SinkFollowDecision::NotBound;
         }
         if (sameTransport(stored, announced)) return SinkFollowDecision::Unchanged;
         if (stored.numChannels != announced.numChannels) {

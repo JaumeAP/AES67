@@ -1037,12 +1037,11 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
 
     // Which of our receive streams this id names. The ids are derived from
     // the session name, so this is the same walk the listing does.
-    const std::vector<SDPSession> sessions = streamManager_->getReceiveSessions();
-    const auto match = std::find_if(sessions.begin(), sessions.end(),
-                                    [&](const SDPSession& sdp) {
-                                        return nmosIdFor("receiver", sdp.sessionName) == receiverId;
-                                    });
-    if (match == sessions.end()) {
+    const auto streams = streamManager_->getReceiveStreams();
+    const auto match = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) {
+        return nmosIdFor("receiver", stream.second.sessionName) == receiverId;
+    });
+    if (match == streams.end()) {
         // Not one of the streams that exist: it may be one of the free
         // receivers, which is how a controller subscribes a machine that is
         // taking nothing yet.
@@ -1052,7 +1051,8 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         }
         return false;
     }
-    const SDPSession& target = *match;
+    const StreamID& targetId = match->first;
+    const SDPSession& target = match->second;
 
     // A patch with no activation is staged and not applied. This driver
     // keeps no staged state, so saying yes to it would be a promise it
@@ -1065,13 +1065,9 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
             std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
             receiverSenderIds_.erase(receiverId);
         }
-        const std::vector<StreamInfo> active = streamManager_->getActiveStreams();
-        const auto running = std::find_if(active.begin(), active.end(),
-                                          [&](const StreamInfo& info) {
-                                              return info.name == target.sessionName;
-                                          });
-        if (running != active.end()) return streamManager_->removeStream(running->id);
-        return true;   // already not running: the controller got what it asked for
+        // One that is gone by now is what the controller asked for too.
+        streamManager_->removeStream(targetId);
+        return true;
     }
 
     // What the receiver should be taking now. A transport file carries the
@@ -1095,15 +1091,9 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
     // Re-pointing goes through the same path SAP's sink-follow uses, which
     // preserves the device-channel mapping and refuses a channel-count
     // change for the reason recorded there. A receiver that is already where
-    // the patch puts it has been given what was asked for.
-    constexpr auto kController = StreamManager::RepointTrigger::Controller;
-    const bool alreadyThere =
-        wanted.numChannels == target.numChannels &&
-        StreamManager::evaluateSinkFollow(target, wanted, kController) ==
-            StreamManager::SinkFollowDecision::Unchanged;
-    const bool repointed =
-        alreadyThere ||
-        streamManager_->updateReceiveStreamsFromAnnouncement(wanted, kController) > 0;
+    // the patch puts it has been given what was asked for, and is the new
+    // sender's from here on.
+    const bool repointed = streamManager_->repointReceiveStream(targetId, wanted);
 
     // Remember whose sender this is, so `active` can name it. Only once
     // the re-point took: recording an id for a patch that failed would
