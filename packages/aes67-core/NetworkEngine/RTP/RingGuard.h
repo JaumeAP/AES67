@@ -23,6 +23,11 @@
 // two writes look like one, so it takes two in a row to make the room larger:
 // a reader that was held up once is not one that reads much.
 //
+// A read that empties a full ring may have wanted more than there was, so the
+// sizes seen until then are forgotten. From there until two reads in a row have
+// left something behind, the room is the whole ring, as it is after the very
+// first read; before that one it is 2048 frames.
+//
 // Freestanding: no clock, no allocation, no lock. One thread calls it.
 //
 #pragma once
@@ -106,7 +111,7 @@ private:
     size_t expected_{0};  ///< the level if nobody has read since the last write
     bool beingRead_{false};
     size_t block_{0};     ///< the last whole read
-    size_t largest_{0};   ///< the largest there have been two of in a row
+    size_t largest_{0};   ///< the largest two in a row, since it last forgot
     int wholeReads_{0};
     bool dropping_{false};
     size_t dropped_{0};
