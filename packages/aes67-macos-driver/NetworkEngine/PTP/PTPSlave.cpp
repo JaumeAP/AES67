@@ -225,6 +225,7 @@ void PTPSlave::stop() {
               << " delayReq=" << delayReqSentCount_.load()
               << " delayResp=" << delayRespCount_.load()
               << " announce=" << announceCount_.load()
+              << " malformed=" << malformedCount_.load()
               << '\n';
 }
 
@@ -265,6 +266,7 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
     diag.delayRespMessagesReceived = delayRespCount_.load(std::memory_order_relaxed);
     diag.announceMessagesReceived = announceCount_.load(std::memory_order_relaxed);
     diag.domainMismatchErrors = domainMismatchCount_.load(std::memory_order_relaxed);
+    diag.malformedMessageErrors = malformedCount_.load(std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(masterMutex_);
     diag.isConnected = currentMaster_.has_value();

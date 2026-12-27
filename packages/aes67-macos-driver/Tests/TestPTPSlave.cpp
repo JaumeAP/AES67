@@ -455,6 +455,7 @@ TEST_CASE("A message that is wrong about its length or its time is dropped") {
     deliverEvent(slave, inDomain(version1Sync(), 0), 1000005000ULL);
     deliverGeneral(slave, inDomain(withLength(goodAnnounce, 63), 9));
     CHECK(slave.getMalformedCount() == 15);
+    CHECK(diagnosticsOf(slave).malformedMessageErrors == 15);
 }
 
 TEST_CASE("The offset of a master counting from zero fits in its average") {

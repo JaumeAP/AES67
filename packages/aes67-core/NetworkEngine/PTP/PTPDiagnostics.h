@@ -38,6 +38,7 @@ struct PTPDiagnostics {
     int stateTransitions{0};
     int ignoredAnnounce{0};
     int domainMismatchErrors{0};
+    int malformedMessageErrors{0};  // Our domain, a length or timestamp out of range
     
     // PTP domain info
     int currentDomain{0};
