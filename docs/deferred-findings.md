@@ -313,7 +313,31 @@ request. The RTSP client escapes its path; this one does not.
   answer holds the caller for as long as the resolver is set to try.
 - `NetworkUtils::joinMulticastGroup` and `leaveMulticastGroup` are called by
   tests only.
-- `HTTPClient::perform` reads the head of an answer twice.
+- `HTTPClient::perform` works the whole answer out again for every piece it
+  receives: the head, the framing and all the chunks from the first one. The
+  deadline bounds it, but a server that sends 1 MiB of tiny chunks and then
+  single bytes costs a full core until then. Read to the end of the head, take
+  the framing once, and let `decodeChunked` go on from where it was, as
+  `RTSPClient::readResponse` does without the chunks. A body whose chunk lines
+  alone take it over the limit is refused as "larger than 1048576 bytes", which
+  is then not true, and no test sends one over the limit without a length.
+- Text from the network reaches the log as it came: the host of a registry found
+  over mDNS, in `AES67Device.cpp`, and the name of a transfer coding, through the
+  error of `HTTPClient`. Either can hold line feeds and terminal escapes. The
+  rule of `printable()` in `SDPParser.cpp` does, from a header they share.
+- The reason a registry refused the node is logged at start-up only. `postNode()`
+  sets it on the heartbeat thread as well, after a 404 or in a failover, where
+  nobody reads it, and leaves the last one when no registry is valid. Log it in
+  `postNode()` when it changes.
+- `RTSPClient` takes an answer that states no length for as much body as came
+  with its head, so a description sent in two pieces is cut. RFC 2326 sec 12.14
+  has a missing length mean none.
+- An answer with two `Transfer-Encoding` lines is refused with the name of the
+  first only, which may be `chunked`.
+- `Ravenna::headerValue()` is called by tests only.
+- `RTSPClient.h` does not list a transfer coding among the answers it refuses,
+  and two comments of `SAPSessionList.h` speak of a session id of 0 where no
+  `o=` line counts too.
 - The three optionals of `PlaybackStream` and of `CaptureStream` that are set
   together could be one struct.
 - `SessionDirectory` and `SAPSessionList` each have the ageing of a list written
