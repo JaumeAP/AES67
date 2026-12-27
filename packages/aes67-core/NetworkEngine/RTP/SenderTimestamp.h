@@ -13,8 +13,10 @@
 //     one millisecond if that is more, at kConfirmations checks in a row. A
 //     receiver need only buffer three packet times (AES67-2018), so past that
 //     the audio may fall outside what it holds. The confirmations are there
-//     because a slave corrects its offset once per Sync, up to a second apart,
+//     because a slave takes three Syncs to tell a step of a clock from jitter,
 //     and until then a step of the local clock looks like one of the master.
+//     That is 375 ms at the media profile's 8 Syncs a second; below 3 a second
+//     it is longer than the confirmations, and the timestamp may move twice.
 //
 // Freestanding: the caller reads the clocks. No allocation and no lock. One
 // thread at a time calls it.
