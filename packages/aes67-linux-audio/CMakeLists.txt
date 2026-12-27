@@ -89,6 +89,19 @@ target_compile_options(aes67_linux_audio PRIVATE -Wall -Wextra -Wpedantic -Wshad
 set_source_files_properties(src/Resampler.cpp src/FilterTable.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:-O3>")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(ALSA REQUIRED)
+    add_library(aes67_alsa_card STATIC src/AlsaCard.cpp)
+    target_link_libraries(aes67_alsa_card PUBLIC aes67_linux_audio ALSA::ALSA)
+    target_compile_options(aes67_alsa_card PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+
+    add_executable(aes67-audiod src/main.cpp)
+    target_link_libraries(aes67-audiod PRIVATE aes67_alsa_card)
+    target_compile_options(aes67-audiod PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+else()
+    message(STATUS "aes67-linux-audio: not Linux, building everything but the card and the program")
+endif()
+
 if(BUILD_TESTS)
     if(NOT DEFINED AES67_DOCTEST_DIR)
         set(AES67_DOCTEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../external/doctest/doctest"
@@ -122,6 +135,13 @@ if(BUILD_TESTS)
         foreach(suite Clocks Service)
             add_audiod_test(${suite} network aes67_linux_audio)
         endforeach()
+        # The loopback sound card, snd-aloop. Nine minutes long, less with
+        # AES67_LIVE_SECONDS, and left out with `ctest -LE alsa` where there is
+        # no such module.
+        if(TARGET aes67_alsa_card)
+            add_audiod_test(AlsaLive alsa aes67_alsa_card)
+            set_tests_properties(Audiod.AlsaLive PROPERTIES TIMEOUT 1200)
+        endif()
     else()
         message(WARNING
             "${AES67_DOCTEST_DIR} is empty - run: git submodule update --init --recursive")
