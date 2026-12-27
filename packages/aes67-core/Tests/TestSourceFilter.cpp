@@ -92,6 +92,24 @@ TEST_CASE("Moving a stream takes its filters along, whole") {
         "incl IN IP4 239.1.1.1 10.0.0.9"});     // never was about this one
 }
 
+TEST_CASE("Hearing one source replaces every filter, and hearing none drops them") {
+    SDPSession session;
+    session.connectionAddress = "239.69.83.171";
+    session.sourceAddress = "10.0.0.1";
+    session.sourceFilters = {
+        *SDPSourceFilter::parse("incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2"),
+        *SDPSourceFilter::parse("excl IN IP4 * 10.0.0.35")};
+
+    session.hearOnly("10.0.0.35");
+    CHECK(session.sourceAddress == "10.0.0.35");
+    REQUIRE(session.sourceFilters.size() == 1);
+    CHECK(session.sourceFilters[0].toString() == "incl IN IP4 239.69.83.171 10.0.0.35");
+
+    session.hearOnly("");
+    CHECK(session.sourceAddress.empty());
+    CHECK(session.sourceFilters.empty());
+}
+
 TEST_CASE("Only an a=source-filter line makes a filter") {
     // sourceAddress has other origins, and a receiver filters by the list.
     SDPSession own = SDPParser::createDefaultTxSession(

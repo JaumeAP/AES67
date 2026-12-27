@@ -961,10 +961,7 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     if (!parsed) return false;
 
     SDPSession wanted = *parsed;
-    if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.setDestination(*patch.multicastAddress);
-    }
-    if (patch.port.has_value()) wanted.port = *patch.port;
+    patchAddresses(wanted, patch);
 
     // Channels assigned automatically: the controller says which stream, the
     // device says where it lands, and StreamManager persists both -- so the
@@ -1090,12 +1087,7 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         wanted.sessionName = target.sessionName;
         wanted.originAddress = target.originAddress;
     }
-    if (patch.multicastAddress.has_value() && !patch.multicastAddress->empty()) {
-        wanted.setDestination(*patch.multicastAddress);
-    }
-    if (patch.port.has_value()) {
-        wanted.port = *patch.port;
-    }
+    patchAddresses(wanted, patch);
 
     // Re-pointing goes through the same path SAP's sink-follow uses, which
     // preserves the device-channel mapping and refuses a channel-count

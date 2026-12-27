@@ -135,6 +135,10 @@ struct SDPSession {
     /// that were about the old one with it.
     void setDestination(const std::string& address);
 
+    /// Takes the stream from this source alone, or from any when it is empty,
+    /// whatever its filters said before.
+    void hearOnly(const std::string& source);
+
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;

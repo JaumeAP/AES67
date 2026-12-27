@@ -17,6 +17,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "Ravenna/HTTPClient.h"
 
@@ -366,6 +367,72 @@ TEST_CASE("Transport parameters are read from their own object") {
     const ConnectionPatch patch = ConnectionAPIServer::parsePatch(body);
     CHECK(patch.multicastAddress.value_or("") == "239.69.0.7");
     CHECK(patch.port.value_or(0) == 5004);
+}
+
+TEST_CASE("A source is named, any, or not said") {
+    const auto sourceOf = [](const std::string& leg) {
+        return ConnectionAPIServer::parsePatch("{ \"transport_params\": [" + leg + "] }")
+            .sourceAddress;
+    };
+    CHECK(sourceOf(R"({"source_ip":"10.0.0.35"})") == std::optional<std::string>("10.0.0.35"));
+    CHECK(sourceOf(R"({"source_ip": null})") == std::optional<std::string>(""));
+    CHECK(sourceOf(R"({"source_ip":"auto"})") == std::nullopt);
+    CHECK(sourceOf(R"({"multicast_ip":"239.69.0.7"})") == std::nullopt);
+}
+
+TEST_CASE("A receiver patched onto another group listens to who sends there") {
+    const auto filtersAfter = [](const ConnectionPatch& patch) {
+        SDPSession session = *SDPParser::parseString(
+            kSDP + "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n");
+        patchAddresses(session, patch);
+        std::string filters;
+        for (const SDPSourceFilter& filter : session.sourceFilters) filters += filter.toString() + ";";
+        return session.connectionAddress + " " + filters;
+    };
+
+    ConnectionPatch patch;
+    CHECK(filtersAfter(patch) == "239.69.0.1 incl IN IP4 239.69.0.1 192.168.0.16;");
+    patch.multicastAddress = "239.69.0.1";   // where it is already
+    CHECK(filtersAfter(patch) == "239.69.0.1 incl IN IP4 239.69.0.1 192.168.0.16;");
+    patch.multicastAddress = "239.69.0.7";
+    CHECK(filtersAfter(patch) == "239.69.0.7 ");
+    patch.sourceAddress = "10.0.0.35";
+    CHECK(filtersAfter(patch) == "239.69.0.7 incl IN IP4 239.69.0.7 10.0.0.35;");
+    patch.sourceAddress = "";
+    CHECK(filtersAfter(patch) == "239.69.0.7 ");
+}
+
+TEST_CASE("The source a controller names reaches the driver") {
+    const auto patchFor = [](const std::string& leg) {
+        ConnectionPatch taken;
+        ConnectionAPIServer api{0};
+        REQUIRE(api.start([] { return std::vector<ConnectionSender>{}; },
+                          [] {
+                              ConnectionReceiver receiver = testReceiver();
+                              receiver.sdp = kSDP +
+                                  "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n";
+                              return std::vector<ConnectionReceiver>{receiver};
+                          },
+                          [&taken](const std::string&, const ConnectionPatch& patch) {
+                              taken = patch;
+                              return true;
+                          }));
+        REQUIRE(api.route("PATCH", base() + "/single/receivers/" + kReceiverId + "/staged",
+                          R"({"transport_params":[)" + leg +
+                              R"(],"activation":{"mode":"activate_immediate"}})")
+                    .status == 200);
+        return taken;
+    };
+
+    const ConnectionPatch moved = patchFor(R"({"multicast_ip":"239.69.0.7"})");
+    CHECK(moved.multicastAddress.value_or("") == "239.69.0.7");
+    CHECK(moved.transportFile.value_or("a=source-filter").find("a=source-filter") ==
+          std::string::npos);
+
+    const ConnectionPatch named =
+        patchFor(R"({"multicast_ip":"239.69.0.7","source_ip":"10.0.0.35"})");
+    CHECK(named.sourceAddress == std::optional<std::string>("10.0.0.35"));
+    CHECK(patchFor(R"({"source_ip":null})").sourceAddress == std::optional<std::string>(""));
 }
 
 TEST_CASE("A header name is matched whatever its case") {

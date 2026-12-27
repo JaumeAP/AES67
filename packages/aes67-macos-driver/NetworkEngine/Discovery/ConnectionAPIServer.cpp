@@ -6,6 +6,7 @@
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/Discovery/PathPieces.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
@@ -226,6 +227,15 @@ ConnectionPatch ConnectionAPIServer::parsePatch(const std::string& json) {
     if (!patch.multicastAddress.has_value() || patch.multicastAddress->empty()) {
         patch.multicastAddress = stringField(params, "destination_ip");
     }
+    // Null and absent are different answers here: any source, or not said.
+    std::string source = member(params, "source_ip");
+    source.erase(0, source.find_first_not_of(" \t\r\n"));
+    if (source.compare(0, 4, "null") == 0) {
+        patch.sourceAddress = "";
+    } else {
+        patch.sourceAddress = stringField(params, "source_ip");
+        if (patch.sourceAddress == "auto") patch.sourceAddress.reset();
+    }
     patch.interfaceAddress = stringField(params, "interface_ip");
     if (auto port = numberField(params, "destination_port")) {
         if (*port > 0 && *port <= 65535) patch.port = static_cast<uint16_t>(*port);
@@ -242,6 +252,18 @@ ConnectionPatch ConnectionAPIServer::parsePatch(const std::string& json) {
         patch.activateImmediate = (*mode == "activate_immediate");
     }
     return patch;
+}
+
+void patchAddresses(SDPSession& wanted, const ConnectionPatch& patch) {
+    const bool moved = patch.multicastAddress.has_value() && !patch.multicastAddress->empty() &&
+                       *patch.multicastAddress != wanted.connectionAddress;
+    if (moved) wanted.setDestination(*patch.multicastAddress);
+    if (patch.port.has_value()) wanted.port = *patch.port;
+    if (patch.sourceAddress.has_value()) {
+        wanted.hearOnly(*patch.sourceAddress);
+    } else if (moved) {
+        wanted.hearOnly("");
+    }
 }
 
 class ConnectionAPIServer::Impl {
@@ -454,7 +476,12 @@ void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatc
     };
 
     patch.multicastAddress = text(forSender ? "destination_ip" : "multicast_ip");
-    if (!forSender) patch.interfaceAddress = text("interface_ip");
+    if (!forSender) {
+        patch.interfaceAddress = text("interface_ip");
+        patch.sourceAddress = text("source_ip");
+        const auto source = leg.find("source_ip");
+        if (source != leg.end() && source->second.isNull()) patch.sourceAddress = "";
+    }
 
     const auto port = leg.find("destination_port");
     if (port != leg.end() && port->second.isNumber()) {

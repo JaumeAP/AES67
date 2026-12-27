@@ -463,6 +463,16 @@ void SDPSession::setDestination(const std::string& address) {
     connectionAddress = address;
 }
 
+void SDPSession::hearOnly(const std::string& source) {
+    sourceAddress = source;
+    sourceFilters.clear();
+    if (source.empty()) return;
+    SDPSourceFilter filter;
+    filter.destination = connectionAddress;
+    filter.sources = {source};
+    sourceFilters.push_back(filter);
+}
+
 bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
     const auto filter = SDPSourceFilter::parse(value);
     if (!filter) return false;
