@@ -120,7 +120,7 @@ public:
         struct timeval wait {0, 100000};
         ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 
-        // Bound to the general port: a Delay_Resp is what it listens for.
+        // Bound to the general port: what it listens for is there.
         struct sockaddr_in local {};
         local.sin_family = AF_INET;
         local.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -148,14 +148,17 @@ public:
                 static_cast<ssize_t>(m.size()));
     }
 
-    /// The next Delay_Resp on the segment, or nothing within the time given.
-    Message nextDelayResp(int milliseconds) {
+    /// The next general message of that type on the segment, or nothing within
+    /// the time given.
+    Message next(PTPMessageType type, int milliseconds) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         uint8_t buffer[1500];
         while (std::chrono::steady_clock::now() < deadline) {
             const ssize_t n = ::recv(socket_, buffer, sizeof(buffer), 0);
-            if (n >= 54 && (buffer[0] & 0x0F) == 0x09) return Message(buffer, buffer + n);
+            if (n >= 34 && (buffer[0] & 0x0F) == static_cast<uint8_t>(type)) {
+                return Message(buffer, buffer + n);
+            }
         }
         return {};
     }
@@ -358,12 +361,27 @@ TEST_CASE("The master returns the request's correctionField") {
     request[14] = 0x80;
     station.send(padded(request), true);
 
-    const Message response = station.nextDelayResp(5000);
+    const Message response = station.next(PTPMessageType::Delay_Resp, 5000);
     REQUIRE(response.size() == 54);
     CHECK(response[31] == 41);
     CHECK(response[51] == kStranger[7]);
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
+    master.stop();
+}
+
+TEST_CASE("The master's Follow_Up carries the Sync interval") {
+    // IEEE 1588-2008 Table 24.
+    const uint16_t port = 10475;
+    PTPMasterConfig config = masterOn(port);
+    config.logSyncInterval = -4;
+    InternalClockSource clock;
+    PTPMaster master(config, clock);
+    Station station(port);
+    REQUIRE(master.start());
+    const Message followUp = station.next(PTPMessageType::Follow_Up, 5000);
+    REQUIRE(followUp.size() == 44);
+    CHECK(static_cast<int8_t>(followUp[33]) == -4);
     master.stop();
 }
 

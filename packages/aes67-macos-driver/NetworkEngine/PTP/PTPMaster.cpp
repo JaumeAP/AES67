@@ -582,7 +582,7 @@ bool PTPMaster::sendSyncAndFollowUp() {
     followUp[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF); // same sequenceId as the Sync it follows
     followUp[31] = static_cast<uint8_t>(seqId & 0xFF);
     followUp[32] = 2; // controlField: Follow_Up
-    followUp[33] = 0;
+    followUp[33] = static_cast<uint8_t>(logSyncInterval_); // the Sync's, sec 13.3.2.11 Table 24
 
     const PTPTimestamp t1ts(t1);
     followUp[34] = static_cast<uint8_t>((t1ts.secondsHi >> 8) & 0xFF);
