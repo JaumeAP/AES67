@@ -18,6 +18,7 @@ on:
       - 'packages/aes67-profiles/**'
       - 'packages/aes67-macos-driver/**'
       - 'packages/t41-ptp'
+      - 'scripts/check-tidy.sh'
       - '.github/workflows/ravenna.yml'
   pull_request:
     paths:
@@ -26,6 +27,7 @@ on:
       - 'packages/aes67-profiles/**'
       - 'packages/aes67-macos-driver/**'
       - 'packages/t41-ptp'
+      - 'scripts/check-tidy.sh'
       - '.github/workflows/ravenna.yml'
 
 jobs:
