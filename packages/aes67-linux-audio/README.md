@@ -117,8 +117,9 @@ section 7.2 wants of one with a real time source, is 37 seconds from a host that
 keeps UTC, and one that counts from zero when it is switched on is decades from
 it. Either is followed, and what is sent is stamped in its own timescale. When
 one of the two clocks is set, the lock is gone and comes back by itself within
-eight Syncs, a second at the usual rate. How well the grandmaster is followed is `deviation_ns` on the status
-page, and not `offset_ns`, which says how far apart the clocks are.
+nine Syncs, a little over a second at the usual rate. How well the grandmaster
+is followed is `deviation_ns` on the status page, and not `offset_ns`, which
+says how far apart the clocks are.
 
 **`"clock": "system"`** is for a host whose clock ptp4l and phc2sys already
 hold to the grandmaster, and it is the one to use where timestamps have to be

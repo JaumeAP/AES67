@@ -370,27 +370,10 @@ the daemon, so they need different port numbers, or another way to be told apart
 **Suggested fix:** once that is settled, drop an Announce whose source port is
 this one.
 
-### The media clock loop is not closed
-
-**Where:** `PhaseLockedLoop::update`
-(`packages/aes67-core/NetworkEngine/PTP/PhaseLockedLoop.cpp`), and in `PTPClock`
-what is built on it: `recordMediaClockReference`, `rtpTimestampToPTPTime`,
-`getClockDriftRatio` and `isMediaClockLocked`.
-
-**What happens:** the frequency correction the loop works out is not taken off the
-next phase error, so a drift adds up: at 200 ppm the error passes the 1 ms of its
-lock after 5 s, the loop unlocks, takes a new reference and starts over. Nothing in
-production calls any of it: a sender's timestamps come from
-`PTPClock::getLockedTime`.
-
-**To decide first:** whether media clock recovery will be used at all. If not,
-remove the class and those functions.
-
-**Suggested fix:** if it will, compare each phase with the last one plus what the
-correction accounts for.
-
 ### Smaller ones in PTP
 
+- `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
+  production, and does not lock to a clock seconds away: remove it.
 - `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
   that fails, with the slave running and deaf. The `poll()` form of
   `waitReadable` in `SelectWait.h`, as `PTPMaster::receiveThread` uses it, has
