@@ -57,9 +57,12 @@ struct DiscoveredSessionEntry {
 
     std::chrono::steady_clock::time_point lastSeen{};
 
-    /// Offered: this route said the same last time (SAPAnnouncement::isRepeat).
-    /// Listed: heard more than once.
+    /// Of an entry that is offered: this route said the same last time
+    /// (SAPAnnouncement::isRepeat). It says nothing of a listed one.
     bool isRepeat{false};
+
+    /// Of a listed entry: heard more than once.
+    bool isRefreshed{false};
 
     bool heardBy(DiscoverySource source) const;
 };
@@ -74,6 +77,13 @@ public:
     /// An RTSP session is re-checked by its browser rather than announced, so
     /// it ages out the same way when the browser stops seeing the service.
     static constexpr std::chrono::seconds kSessionTimeout{300};
+
+    /// How long the host that announces a session has to be silent before
+    /// another one that announces the same is taken for it, when the `o=` line
+    /// names neither: three announcements at the usual 30 s. A sender that
+    /// changed its address is followed after that, and a forged packet that
+    /// got in is gone after that.
+    static constexpr std::chrono::seconds kHostTimeout{90};
 
     /// Backstop against a flood of one-shot sessions, well above what a plant
     /// has: a live one pushed out is missing until it is heard again. One heard
@@ -103,8 +113,9 @@ public:
     /// the newer description (an announcer that changes its SDP is the case
     /// a=framecount arrived by), and moves lastSeen forward. One that is a
     /// repeat changes no description: another route may have said something
-    /// newer since, and the two would take turns. `now` is a parameter so the
-    /// ageing can be tested without waiting five minutes.
+    /// newer since, and the two would take turns. An announcement from another
+    /// host than the listed one may do nothing at all, see kHostTimeout. `now`
+    /// is a parameter so the ageing can be tested without waiting five minutes.
     void offer(const DiscoveredSessionEntry& entry,
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 

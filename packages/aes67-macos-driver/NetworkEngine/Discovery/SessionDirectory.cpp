@@ -46,18 +46,29 @@ bool isToldByItsOrigin(const DiscoveredSessionEntry& entry) {
     return origin.size() >= 6 && isFromItsOrigin(origin[5], entry.sourceAddress);
 }
 
-/// Whether `heard`, of a session that is `known` already, is an announcement
-/// from a host that neither its `o=` line names nor told of the session before.
+/// What an announcement from another host than the listed one does.
+enum class OtherHost { Ignored, Refreshes, TakesOver };
+
 /// SAP goes to a group anybody can send to, and an `o=` line is easily copied.
+/// So where the session's own host is known, by its announcement or by having
+/// been asked over RTSP, nobody else has a say.
 ///
-/// Only where the session's own host is known, by its announcement or by having
-/// been asked over RTSP. An `o=` line may hold a host name or another address
-/// of the sender's (RFC 4566 sec 5.2), and nothing then tells the sender from
-/// a copy when its own address changes.
-bool isOthersCopy(const DiscoveredSessionEntry& known, const DiscoveredSessionEntry& heard) {
-    return heard.heardBy(DiscoverySource::SAP) && heard.sourceAddress != known.sourceAddress &&
-           !isToldByItsOrigin(heard) &&
-           (isToldByItsOrigin(known) || known.heardBy(DiscoverySource::RTSP));
+/// But an `o=` line may hold a host name or another address of the sender's
+/// (RFC 4566 sec 5.2), and nothing then tells the sender at its new address
+/// from a copy. There the host that is listed has the word for as long as it
+/// is heard, and the next one after that. The entry's lastSeen is when it was
+/// heard: of such an entry nobody else moves it.
+///
+/// Every case is in the table of TestSessionDirectory.cpp.
+OtherHost whatAnotherHostDoes(const DiscoveredSessionEntry& known,
+                              const DiscoveredSessionEntry& heard,
+                              std::chrono::steady_clock::time_point now) {
+    const bool isSettled = isToldByItsOrigin(known) || known.heardBy(DiscoverySource::RTSP);
+    if (isToldByItsOrigin(heard)) return isSettled ? OtherHost::Refreshes : OtherHost::TakesOver;
+    if (isSettled || now - known.lastSeen <= SessionDirectory::kHostTimeout) {
+        return OtherHost::Ignored;
+    }
+    return OtherHost::TakesOver;
 }
 
 } // namespace
@@ -90,14 +101,18 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
 
     for (DiscoveredSessionEntry& existing : entries_) {
         if (existing.identity != identity) continue;
-        if (isOthersCopy(existing, entry)) return;
+        OtherHost other = OtherHost::Refreshes;
+        if (entry.heardBy(DiscoverySource::SAP) && entry.sourceAddress != existing.sourceAddress) {
+            other = whatAnotherHostDoes(existing, entry, now);
+        }
+        if (other == OtherHost::Ignored) return;
 
         existing.lastSeen = now;
-        existing.isRepeat = true;
+        existing.isRefreshed = true;
         for (DiscoverySource source : entry.sources) {
             if (!existing.heardBy(source)) existing.sources.push_back(source);
         }
-        if (entry.isRepeat) return;
+        if (entry.isRepeat && other != OtherHost::TakesOver) return;
         // The newer description wins: a session that changes what it says --
         // a rate, a channel count, an added a=framecount -- is the same
         // session saying something new, and the stale copy is the one that
@@ -115,18 +130,19 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         return;
     }
 
+    // Chosen before the new one is there, which would otherwise be the one to
+    // go, every time, among sessions that all repeat.
+    if (entries_.size() >= kMost) {
+        entries_.erase(std::min_element(
+            entries_.begin(), entries_.end(),
+            [](const DiscoveredSessionEntry& a, const DiscoveredSessionEntry& b) {
+                return std::tie(a.isRefreshed, a.lastSeen) < std::tie(b.isRefreshed, b.lastSeen);
+            }));
+    }
     DiscoveredSessionEntry fresh = entry;
     fresh.identity = identity;
     fresh.lastSeen = now;
     entries_.push_back(std::move(fresh));
-
-    if (entries_.size() > kMost) {
-        entries_.erase(std::min_element(
-            entries_.begin(), entries_.end(),
-            [](const DiscoveredSessionEntry& a, const DiscoveredSessionEntry& b) {
-                return std::tie(a.isRepeat, a.lastSeen) < std::tie(b.isRepeat, b.lastSeen);
-            }));
-    }
 }
 
 void SessionDirectory::dropExpired(std::chrono::steady_clock::time_point now) const {
