@@ -437,6 +437,24 @@ TEST_CASE("One forged Announce does not silence the master, two do") {
     master.stop();
 }
 
+TEST_CASE("A master that starts again has heard nobody yet") {
+    const uint16_t port = 10463;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    // Alive for another 96 s by its own interval.
+    station.send(announce(kParent, 6, 10, 128, 5), false);
+    station.send(announce(kParent, 6, 10, 128, 5), false);
+    REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 5000));
+
+    master.stop();
+    REQUIRE(master.start());
+    CHECK_FALSE(master.currentCompetitor().has_value());
+    CHECK(waitFor([&] { return master.isActive(); }, 5000));
+    master.stop();
+}
+
 TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     const uint16_t port = 10451;
     InternalClockSource clock;

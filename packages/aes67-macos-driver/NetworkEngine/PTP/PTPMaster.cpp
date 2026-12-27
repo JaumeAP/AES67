@@ -112,6 +112,13 @@ bool PTPMaster::start() {
         return false;
     }
 
+    // Who was on the segment before is not who is on it now: the listen window
+    // is there to find out.
+    {
+        std::lock_guard<std::mutex> lock(competitorMutex_);
+        foreignMasters_.clear();
+    }
+
     running_.store(true, std::memory_order_release);
     role_.store(PTPMasterRole::Listening, std::memory_order_release);
     startTime_ = std::chrono::steady_clock::now();
