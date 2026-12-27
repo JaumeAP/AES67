@@ -86,9 +86,9 @@ TEST_CASE("Six hours at 100 ppm, either way, and RingGuard has nothing to do") {
         // 20 ppm is a thirtieth of a cent. Two clocks exactly alike are the
         // worst for it: the packet and the period then keep their places.
         CHECK(six.mostPpmOff < 20.0);
-        // One packet and 4 ms on average, give or take a packet each way.
-        CHECK(six.least >= 240 - 96);
-        CHECK(six.most <= 240 + 96);
+        // One packet and 4 ms, and never more than a packet from it.
+        CHECK(six.least >= 240 - 48);
+        CHECK(six.most <= 240 + 48);
     }
 }
 

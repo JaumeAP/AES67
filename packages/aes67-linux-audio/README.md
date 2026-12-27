@@ -12,9 +12,10 @@ the service around them.
 
 ## Installing
 
-Every push builds a `.deb` for arm64 and for amd64 inside Debian 12. Take
-`aes67-audiod-arm64` or `aes67-audiod-amd64` from the newest green run of the
-`linux-audio` workflow, unzip it, and:
+A push that touches this package or the shared code it is built from makes a
+`.deb` for arm64 and for amd64 inside Debian 12. Take `aes67-audiod-arm64` or
+`aes67-audiod-amd64` from the newest green run of the `linux-audio` workflow,
+unzip it, and:
 
     sudo apt install ./aes67-audiod_0.1.0_arm64.deb
     sudo mkdir -p /etc/aes67
@@ -42,10 +43,10 @@ the right to real-time priority up to 50. It can write nowhere.
 ## The configuration
 
 `/etc/aes67/aes67-audiod.json`, or the file `--config` names.
-[`examples/aes67-audiod.json`](examples/aes67-audiod.json) has everything in it
-once. A key that is not known, a value out of range or a card channel given to
-two receivers is refused, with the line or the key that is wrong. `--check`
-does only that.
+[`examples/aes67-audiod.json`](examples/aes67-audiod.json) shows every key but
+`tai_offset` and `grandmaster`, which go with `"clock": "system"`. A key that is
+not known, a value out of range or a card channel given to two receivers is
+refused, with the line or the key that is wrong. `--check` does only that.
 
 | Key | |
 |-----|---|
@@ -189,9 +190,10 @@ One line in the journal for each change of state. For the rest, with
 The page answers this host only and is only for looking: nothing can be changed
 over HTTP. It has the clock (`state`, `grandmaster`, `offset_ns`, `note`), both
 sides of the card (`state`, format, `xruns`, `error`) and for every stream its
-`state`, `error`, `packets`, `lost`, `refused` (not what the SDP describes),
-`late`, `interruptions` (how often this program had to start the stream again),
-`drift_ppm` (how much faster the network's clock is than the
+`state`, `error`, `packets`, `lost`, `refused` (packets that came and
+are not what the SDP describes, or that a sender could not get onto the
+network), `late`, `interruptions` (how often this program had to start the
+stream again), `drift_ppm` (how much faster the network's clock is than the
 card's), `ring_frames` and `ring_target`.
 
 A card that is unplugged or busy is tried again every two seconds. A stream
