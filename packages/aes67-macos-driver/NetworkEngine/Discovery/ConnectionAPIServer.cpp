@@ -11,6 +11,7 @@
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
 #include "Ravenna/HttpRequest.h"
+#include "Ravenna/HttpServer.h"
 #include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
@@ -657,22 +658,14 @@ void ConnectionAPIServer::Impl::serve(int client) {
     if (request.text.empty()) return;
 
     // Nothing of one that did not come whole: half a patch can still read as one.
-    const bool isWhole = request.refusal == 0;
-    const std::string head = isWhole ? request.text.substr(0, request.bodyAt) : std::string{};
-    const std::string body = isWhole ? request.text.substr(request.bodyAt) : std::string{};
-
-    const size_t firstSpace = head.find(' ');
-    const size_t secondSpace = (firstSpace == std::string::npos)
-                                   ? std::string::npos
-                                   : head.find(' ', firstSpace + 1);
-    ConnectionAPIServer::Reply reply{isWhole ? 400 : request.refusal, "application/json", "[]"};
+    ConnectionAPIServer::Reply reply{request.refusal, "application/json", "[]"};
     std::string method;
-    if (firstSpace != std::string::npos && secondSpace != std::string::npos) {
-        method = head.substr(0, firstSpace);
-        std::string path = head.substr(firstSpace + 1, secondSpace - firstSpace - 1);
-        const size_t query = path.find('?');
-        if (query != std::string::npos) path.resize(query);  // not substr: assigned to itself
-        if (method == "OPTIONS") {
+    std::string path;
+    std::string body;
+    if (request.refusal == 0) {
+        if (!Ravenna::parseHttpRequest(request.text, method, path, body)) {
+            reply.status = 400;
+        } else if (method == "OPTIONS") {
             // The preflight a browser-based controller sends before a PATCH.
             reply = {200, "text/plain", {}};
         } else {
@@ -680,14 +673,10 @@ void ConnectionAPIServer::Impl::serve(int client) {
         }
     }
 
-    std::ostringstream out;
-    out << "HTTP/1.1 " << reply.status << " "
-        << (reply.status == 200 ? "OK" : (reply.status == 404 ? "Not Found" : "Error")) << "\r\n"
-        << "Content-Type: " << reply.contentType << "\r\n"
-        << "Content-Length: " << reply.body.size() << "\r\n";
-    // IS-05 controllers are often browser based, and a device that answers
-    // without these is a device they cannot drive: a preflight that comes
-    // back without Allow-Headers fails the request before it is sent.
+    // The answer has the CORS headers. IS-05 controllers are often browser
+    // based, and a device that answers without these is a device they cannot
+    // drive: a preflight that comes back without Allow-Headers fails the
+    // request before it is sent.
     //
     // The 2026-09-04 audit sent these on GET only, so that a browser could
     // read the API but not patch it -- there is no authentication here, and
@@ -696,16 +685,12 @@ void ConnectionAPIServer::Impl::serve(int client) {
     // this server and the RAVENNA package's now answer identically, and the
     // RAVENNA one has always sent them. The exposure is unchanged for
     // anything that is not a browser, which was never blocked by a header.
-    out << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, DELETE, HEAD, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type, Accept, Authorization\r\n"
-        << "Access-Control-Max-Age: 3600\r\n";
-    out << "Connection: close\r\n\r\n" << reply.body;
-    const std::string answer = out.str();
+    const std::string answer =
+        Ravenna::buildHttpResponse(reply.status, reply.contentType, reply.body);
     // Whoever went away or does not read goes without the rest.
     const SocketDeadline deadline = deadlineAfter(kClientTimeoutMs);
     (void)sendBefore(deadline, client, answer.data(), answer.size());
-    if (!isWhole) Ravenna::finishSending(client, deadline);
+    if (request.refusal != 0) Ravenna::finishSending(client, deadline);
 }
 
 ConnectionAPIServer::ConnectionAPIServer(uint16_t port) : impl_(std::make_unique<Impl>(port)) {}
