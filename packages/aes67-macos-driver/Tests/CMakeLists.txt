@@ -441,6 +441,21 @@ target_link_libraries(TestPTPMasterBoxInterop PRIVATE aes67_net)
 target_link_libraries(TestPTPMasterBoxInterop PRIVATE doctest_headers)
 target_compile_features(TestPTPMasterBoxInterop PRIVATE cxx_std_17)
 
+# Test: what a slave computes from any master's messages, handed to it the
+# same way.
+add_executable(TestPTPSlave
+    TestPTPSlave.cpp
+)
+
+target_include_directories(TestPTPSlave PRIVATE
+    ${PROJECT_SOURCE_DIR}
+)
+
+target_link_libraries(TestPTPSlave PRIVATE aes67_net)
+
+target_link_libraries(TestPTPSlave PRIVATE doctest_headers)
+target_compile_features(TestPTPSlave PRIVATE cxx_std_17)
+
 # Test: the C face of that discovery, which is what the controller
 # application links against -- it has no driver and no Core Audio.
 add_executable(TestDiscoveryBridge
@@ -621,6 +636,24 @@ target_link_libraries(TestPTPLoopback PRIVATE aes67_net)
 
 target_link_libraries(TestPTPLoopback PRIVATE doctest_headers)
 target_compile_features(TestPTPLoopback PRIVATE cxx_std_17)
+
+# Test: what a running slave and master do as time goes by, against messages
+# this suite writes itself. Sockets on lo0, threads and the wall clock, so it
+# is a `timing` suite; the delay arithmetic, which needs none of them, is in
+# TestPTPSlave.
+add_executable(TestPTPDelayExchange
+    TestPTPDelayExchange.cpp
+    ../Driver/AudioThreadPriority.cpp
+)
+
+target_include_directories(TestPTPDelayExchange PRIVATE
+    ${PROJECT_SOURCE_DIR}
+)
+
+target_link_libraries(TestPTPDelayExchange PRIVATE aes67_net)
+
+target_link_libraries(TestPTPDelayExchange PRIVATE doctest_headers)
+target_compile_features(TestPTPDelayExchange PRIVATE cxx_std_17)
 
 add_executable(TestPTPService
     TestPTPService.cpp
@@ -892,6 +925,7 @@ add_test(NAME AudioClockDevices COMMAND TestAudioClockDevices)
 add_test(NAME NodeAdvertiser COMMAND TestNodeAdvertiser)
 add_test(NAME AES67DeviceOffline COMMAND TestAES67DeviceOffline)
 add_test(NAME PTPLoopback COMMAND TestPTPLoopback)
+add_test(NAME PTPDelayExchange COMMAND TestPTPDelayExchange)
 add_test(NAME PTPService COMMAND TestPTPService)
 add_test(NAME MDNSBrowser COMMAND TestMDNSBrowser)
 add_test(NAME RTSPServer COMMAND TestRTSPServer)
@@ -905,6 +939,7 @@ endif()
 add_test(NAME DaemonSAPInterop COMMAND TestDaemonSAPInterop)
 add_test(NAME DaemonRTSPInterop COMMAND TestDaemonRTSPInterop)
 add_test(NAME PTPMasterBoxInterop COMMAND TestPTPMasterBoxInterop)
+add_test(NAME PTPSlave COMMAND TestPTPSlave)
 add_test(NAME PTPT41Interop COMMAND TestPTPT41Interop)
 add_test(NAME SessionDirectory COMMAND TestSessionDirectory)
 add_test(NAME RTSPSessionDiscovery COMMAND TestRTSPSessionDiscovery)
@@ -968,6 +1003,7 @@ set_tests_properties(SDPFetcher PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AudioThreadPriority PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPMasterBoxInterop PROPERTIES LABELS "unit;interop" TIMEOUT 60)
+set_tests_properties(PTPSlave PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NMOSRegistration PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NMOSHeartbeat PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 set_tests_properties(ConnectionAPI PROPERTIES LABELS "unit;network" TIMEOUT 60)
@@ -987,6 +1023,7 @@ set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;
 set_tests_properties(StreamConformance PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(SourceFilterSet PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
+set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.
 set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)

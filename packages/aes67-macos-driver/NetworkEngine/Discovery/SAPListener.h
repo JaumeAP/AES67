@@ -39,7 +39,8 @@ struct SAPAnnouncement {
     /// session with no SDP `s=` name — is still identified exactly, rather
     /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back to
-    /// (sessionName, sourceAddress).
+    /// (sessionName, sourceAddress), and for a session with no name to the
+    /// user, session id and address of its `o=` line.
     ///
     /// The source is an IPv6 address in network order. That of an IPv4
     /// announcer (the header's A bit clear) is written the IPv4-mapped way,

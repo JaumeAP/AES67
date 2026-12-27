@@ -14,15 +14,6 @@ fixes it.
   paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
   never the phase, so what has already been lost would stay lost.
 
-- **A master on the PTP timescale never locks.** `PTPSlave` compares the
-  master's time with `CLOCK_REALTIME`, which is UTC, and asks for a difference
-  under 10 ms. The PTP timescale is TAI (IEEE 1588-2008 sec 7.2), 37 seconds
-  away, so the clock of such a master is followed and never called locked, and
-  the streams that name it keep the system's time. `currentUtcOffset`, which
-  the Announce message carries for this, is not read, and `PTPMaster` sends UTC
-  in its place. The slave has to take the offset into account and give TAI to
-  the streams, and the master has to send TAI and announce the offset.
-
 - **A sender and a reader on different clocks end in a gap or a cut.** Nothing
   resamples, so what the two differ by collects in the device's ring until it
   runs out or is full. `RingGuard` then puts it back in the middle, once. With
@@ -85,3 +76,120 @@ fixes it.
   (`packages/aes67-macos-driver/NetworkEngine/RTP/RTPReceiver.cpp:581` and
   `621`). Let the first keep pairs of stream and device channel, in stream
   order, and the second go through them.
+
+## Comparing nameless SAP announcements reads both descriptions again
+
+**Where:** `SAPListener::sameSession`
+(`packages/aes67-macos-driver/NetworkEngine/Discovery/SAPListener.cpp`).
+
+**What happens:** with no message id hash and no name, the `o=` lines are read
+from both texts for every listed entry, under the lock: 0.8 ms a packet with 50
+entries. About 1250 such packets a second keep the listener busy and real
+announcements are lost. Audio does not take this lock.
+
+**Suggested fix:** work out the origin identity once in `parseAnnouncement()`
+and keep it in `SAPAnnouncement`. Moving `originIdentity` to `SDPFields` at the
+same time takes `SessionDirectory` out of the packet reader.
+
+## A SAP deletion without a hash removes nothing
+
+**Where:** `SAPListener::parseAnnouncement`, which returns before it reads the
+payload of a deletion.
+
+**What happens:** a deletion whose message id hash is 0 matches no session, and
+the session stays listed until its timeout of 300 seconds.
+
+**Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
+and compare it as an announcement's.
+
+## A session heard only by SAP leaves the list while it is still announced
+
+**Where:** `SAPListener`, which calls its callbacks for new sessions only, and
+`SessionDirectory`, which drops an entry 300 seconds after it last heard of it.
+The directory has no limit of size either, and drops old entries only when the
+list is read.
+
+**Suggested fix:** pass repeats on as a refresh, and bound the directory.
+
+## An HTTP import writes the path of its URL as it came
+
+**Where:** `packages/aes67-ravenna/Ravenna/HTTPClient.cpp`, the request line.
+
+**What happens:** a CR or LF in the path of an `http://` URL splits the
+request. The RTSP client escapes its path; this one does not.
+
+**Suggested fix:** escape blanks, control characters and bytes above 0x7E as
+`RTSPClient` does.
+
+## Smaller ones
+
+- An `rtsp://` import does not say which line of a description was refused:
+  `SDPFetcher::fetchRTSP` refuses it first with a general sentence.
+- `SDPWriter.cpp` writes `a=source-filter: incl IN IP4` for an IPv6 session too.
+- The linear-time case of `TestSDPStandards.cpp` measures wall-clock time in a
+  suite labelled `unit` only; it belongs in one labelled `timing`.
+- `SAPListener` reads `s=`, `c=` and `m=` itself, through two functions
+  `SDPParser` exposes only for that. One function that returns what could be
+  read of a refused description would do.
+- The `generate*` helpers are declared in `SDPParser.h` though only
+  `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
+  `toLower()`, and nothing in production reads the path that
+  `RTSPClient::parseURL` returns.
+
+## PTP
+
+### A grandmaster on the PTP timescale is 37 seconds away
+
+**Where:** `PTPSlave` (`packages/aes67-macos-driver/NetworkEngine/PTP/`),
+`handleAnnounce` and the times t2 and t3.
+
+**What happens:** a grandmaster on the PTP timescale sends TAI, which is ahead
+of UTC by the `currentUtcOffset` of its Announce (octets 44 and 45), 37 seconds
+today. The slave takes t2 from `SO_TIMESTAMP` and t3 from `CLOCK_REALTIME`,
+which are UTC, and reads neither that offset nor the flags that go with it in
+the second octet of flagField: `currentUtcOffsetValid` (0x04) and `ptpTimescale`
+(0x08). The offset it measures is therefore about 37 seconds, and lock needs one
+below 10 ms (`kLockToleranceNs`), so it never locks. This driver's own master
+sends its system time with both flags clear and is not affected.
+
+**Suggested fix:** keep the offset and both flags of the parent's Announce and,
+when both flags are set, add that many seconds to t2 and t3. A change of the
+offset, at a leap second, resets the filters as a new parent does.
+
+**To decide first:**
+
+1. What to do when `ptpTimescale` is set and `currentUtcOffsetValid` is not,
+   which is what a grandmaster with no traceable time says: use the offset it
+   announces all the same, or refuse to lock and say why.
+2. Which timescale the driver works in. `PTPClock` applies the measured offset
+   to local time, so its consumers need the same conversion, or they would take
+   a UTC time for the master's.
+
+### The table of foreign masters is handed its timing at every Announce
+
+**Where:** `PTPForeignMasterTable::record`
+(`packages/aes67-core/NetworkEngine/PTP/PTPForeignMasterTable.h`).
+
+**What happens:** the slave and the master pass the receipt timeout multiplier
+with each Announce, though it is fixed for as long as the port runs, and the
+other rules of time (four intervals to qualify, the margin for the second
+Announce) are constants inside the table. Nothing behaves wrongly, but the
+rules are in two places and a caller could change one halfway.
+
+**Suggested fix:** a struct with all the timing rules, given to the table's
+constructor. `record` keeps the announced interval, which is the only one that
+changes.
+
+### ThreadSanitizer reports races on `std::cout` in PTPLoopback
+
+**Where:** `Tests/TestPTPLoopback.cpp` and the log lines of `PTPSlave.cpp`, in
+`packages/aes67-macos-driver`.
+
+**What happens:** the test prints from its main thread while the slave's
+receive thread logs the master it follows, with `std::hex` and `std::dec`. The
+stream's formatting state is shared and has no lock, so ThreadSanitizer reports
+three races. None is on the engine's data; at worst a number is printed in the
+wrong base.
+
+**Suggested fix:** log through one place that takes a finished line, or build
+the line in a local stream and write it in one go.

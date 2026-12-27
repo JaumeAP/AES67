@@ -101,8 +101,10 @@ size_t buildFollowUp(uint8_t* out, size_t capacity, const PortContext& port,
                      uint16_t sequenceId, int8_t logSyncInterval,
                      uint64_t preciseOriginTimeNs);
 
+/// requestCorrectionField is the Delay_Req's own, copied unchanged.
 size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
                       const PTPPortIdentity& requester, uint16_t sequenceId,
-                      int8_t logMinDelayReqInterval, uint64_t receiveTimeNs);
+                      int8_t logMinDelayReqInterval, uint64_t receiveTimeNs,
+                      int64_t requestCorrectionField);
 
 }  // namespace AES67::LinuxPtpd

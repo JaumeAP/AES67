@@ -101,7 +101,7 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     uint8_t message[kDelayRespSize];
     const uint64_t receiveNs = 42000000123ULL;
     REQUIRE(buildDelayResp(message, sizeof(message), testPort(), requester, 77, -3,
-                           receiveNs) == kDelayRespSize);
+                           receiveNs, 0) == kDelayRespSize);
 
     CHECK(read16(message + 2) == kDelayRespSize);
     CHECK(read16(message + 30) == 77);
@@ -109,6 +109,34 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     CHECK(readTimestamp(message + 34) == receiveNs);
     CHECK(std::memcmp(message + 44, requester.clockIdentity.id.data(), 8) == 0);
     CHECK(read16(message + 52) == 9);
+}
+
+TEST_CASE("The Delay_Resp brings back the request's correctionField") {
+    // sec 11.3.2. A transparent clock added its residence time to the
+    // Delay_Req; the slave can only subtract it if the master returns it.
+    // -2.5 ns, to see the sign and the fraction travel.
+    uint8_t request[kSyncSize];
+    std::memset(request, 0, sizeof(request));
+    request[0] = 0x01;
+    request[1] = 0x02;
+    request[3] = kSyncSize;
+    for (size_t i = 8; i < 13; ++i) request[i] = 0xFF;
+    request[13] = 0xFD;
+    request[14] = 0x80;
+
+    PTPHeader header{};
+    REQUIRE(parseHeader(request, sizeof(request), header));
+    CHECK(header.correctionField == -163840);
+
+    uint8_t message[kDelayRespSize];
+    REQUIRE(buildDelayResp(message, sizeof(message), testPort(), header.sourcePortIdentity,
+                           header.sequenceId, 0, 1, header.correctionField) == kDelayRespSize);
+    CHECK(std::memcmp(message + 8, request + 8, 8) == 0);
+
+    // And with none to return, none is invented.
+    REQUIRE(buildDelayResp(message, sizeof(message), testPort(), header.sourcePortIdentity,
+                           header.sequenceId, 0, 1, 0) == kDelayRespSize);
+    for (size_t i = 8; i < 16; ++i) CHECK(message[i] == 0);
 }
 
 TEST_CASE("The Announce carries the dataset a BMCA compares") {

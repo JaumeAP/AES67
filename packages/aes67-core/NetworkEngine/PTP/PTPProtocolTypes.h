@@ -19,6 +19,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -154,6 +155,39 @@ struct PTPHeader {
 };
 
 // ============================================================================
+// What every receiver has to check, and the correctionField
+// ============================================================================
+
+enum class PTPMessageCheck : uint8_t {
+    Ok,         ///< every field of its type may be read
+    NotOurs,    ///< nothing wrong with it, nothing for us in it
+    Malformed,  ///< a message of ours that is wrong, and worth counting
+};
+
+/// Whether a received datagram holds a message that may be read at all.
+///
+/// Not ours is another version of the protocol, which shares the ports, and a
+/// type nothing here reads: Signaling and Management are legitimate traffic.
+///
+/// Of the rest:
+///   - messageLength counts the whole message (sec 13.3.2.4), so it cannot be
+///     below what the type needs nor above what arrived. Octets AFTER it are
+///     legal: they are padding and belong to nobody;
+///   - nanoseconds is always below 10^9 (sec 5.3.3). Every type read here
+///     carries a Timestamp at octet 34.
+PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength);
+
+/// correctionField, octets 8 to 15: signed, nanoseconds times 2^16
+/// (sec 13.3.2.7).
+int64_t ptpReadCorrectionField(const uint8_t* message);
+void ptpWriteCorrectionField(uint8_t* message, int64_t correctionField);
+
+/// The whole nanoseconds of the sum of two correctionFields, rounded towards
+/// minus infinity. Summed in halves: the fields are 64 bits and come off the
+/// wire, so adding them as they are can overflow.
+int64_t ptpCorrectionToNanoseconds(int64_t first, int64_t second = 0);
+
+// ============================================================================
 // PTP Announce Message Data (for BMCA)
 // ============================================================================
 
@@ -189,7 +223,25 @@ struct PTPAnnounceData {
         dataset.portIdentity[8] = static_cast<uint8_t>((port.portNumber >> 8) & 0xFF);
         dataset.portIdentity[9] = static_cast<uint8_t>(port.portNumber & 0xFF);
     }
+
+    PTPPortIdentity sourcePort() const {
+        PTPPortIdentity port;
+        for (size_t i = 0; i < port.clockIdentity.id.size(); ++i)
+            port.clockIdentity.id[i] = dataset.portIdentity[i];
+        port.portNumber = static_cast<uint16_t>((dataset.portIdentity[8] << 8) |
+                                                dataset.portIdentity[9]);
+        return port;
+    }
 };
+
+// What is reported of the master when there is none: the last class there is
+// and accuracy unknown (sec 7.6.2.4 and 7.6.2.5).
+constexpr uint8_t kPtpClockClassNoMaster = 255;
+constexpr uint8_t kPtpClockAccuracyUnknown = 0xFE;
+
+// The advertised intervals a port obeys, in log2 seconds: 1/32 s to 32 s.
+constexpr int8_t kPtpMinUsableLogInterval = -5;
+constexpr int8_t kPtpMaxUsableLogInterval = 5;
 
 // ============================================================================
 // PTP Slave Configuration
@@ -228,8 +280,8 @@ struct PTPSlaveConfig {
     // Anything outside is treated as unusable rather than obeyed, so a
     // misconfigured master cannot make this slave send 128 Delay_Req a
     // second or go quiet for an hour.
-    int8_t minLogInterval = -5;
-    int8_t maxLogInterval = 5;
+    int8_t minLogInterval = kPtpMinUsableLogInterval;
+    int8_t maxLogInterval = kPtpMaxUsableLogInterval;
 
     // Which profile's traffic to accept, by majorSdoId (the top nibble of
     // octet 0): 0 is the default profile AES67 uses, 1 is 802.1AS.
@@ -276,8 +328,8 @@ struct PTPSlaveConfig {
 // ============================================================================
 
 struct PTPMeasurement {
-    int64_t offsetFromMasterNs;       // offset = ((t2 - t1) + (t3 - t4)) / 2
-    int64_t meanPathDelayNs;          // delay  = ((t2 - t1) - (t3 - t4)) / 2  (simplified)
+    int64_t offsetFromMasterNs;       // offset = (t2 - t1) - meanPathDelay, at each Sync
+    int64_t meanPathDelayNs;          // delay  = ((t2 - t1) + (t4 - t3)) / 2, at each Delay_Resp
     double frequencyDriftPpb;         // parts per billion drift estimate
     PTPClockIdentity grandmasterID;
     uint8_t clockClass;

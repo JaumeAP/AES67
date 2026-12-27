@@ -340,7 +340,7 @@ bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session
     const bool hasTtl = parts[1] == "IP4";
     // Back to the default first: this line may be overriding the session's,
     // and the TTL that went with the other address goes with it.
-    uint8_t ttl = SDPSession{}.ttl;
+    uint8_t ttl = SDPSession::kDefaultTtl;
     size_t countAt = 1;
     if (hasTtl && pieces.size() > 1) {
         const auto stated = parseDecimal(pieces[1], 255);

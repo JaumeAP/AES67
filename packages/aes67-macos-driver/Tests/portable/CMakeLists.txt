@@ -43,6 +43,7 @@ add_portable_test(TestRTSPServer)
 add_portable_test(TestRTSPClient)
 add_portable_test(TestSDPFetcher)
 add_portable_test(TestPTPMaster)
+add_portable_test(TestPTPSlave)
 add_portable_test(TestPTPLoopback)
 add_portable_test(TestPTPPeerObserver)
 # The oracles: what other implementations send and accept.

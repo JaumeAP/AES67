@@ -113,7 +113,7 @@ notes, on macOS 26:
   in all of them.
 - Which of those run is the compatibility profile's to say, not a constant: SAP under every profile; DNS-SD browsing and the RTSP DESCRIBE server under AES67 and RAVENNA; the NMOS node under RAVENNA and ST 2110. Dante and the Dolby profiles get SAP and nothing else. `CompatibilityProfile::usesSap`, `usesDnsSdRtsp`, `usesNmos`; applied in `AES67Device::Initialize()`, so a profile change takes effect when the driver next loads
 - Test sender/receiver tools exercise the network path over loopback
-- 28 test suites pass here, plus the platform-free core's own (see `Tests/CMakeLists.txt` for the current list)
+- The test suites here are listed in `Tests/CMakeLists.txt`, and the platform-free core's own in `packages/aes67-core/CMakeLists.txt`
 - IO handler benchmark exists for real-time performance characterisation
 - Doxygen API documentation can be generated via `make docs`
 - Flexible configuration: supports interface name ("en0") or IP address, auto-detects if not specified

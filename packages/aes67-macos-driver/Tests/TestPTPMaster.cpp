@@ -74,7 +74,10 @@ TEST_CASE("BMCA Priority1 Decides") {
 
 TEST_CASE("BMCA Clock Class Tiebreak") {
     std::cout << "Test: A2 · equal priority1 falls through to clockClass... ";
-    auto a = makeAnnounce(128, 6, 0xFE, 0xFFFF, 128, 0x01);   // GPS-locked
+    // Two clocks, here and below, and the better one with the HIGHER identity:
+    // of one grandmaster only the distance is compared (sec 9.3.4), and the
+    // identity has to be seen not to decide.
+    auto a = makeAnnounce(128, 6, 0xFE, 0xFFFF, 128, 0x02);   // GPS-locked
     auto b = makeAnnounce(128, 248, 0xFE, 0xFFFF, 128, 0x01); // free-running
     CHECK(isBetterMaster(a.dataset, b.dataset));
     std::cout << "PASS" << std::endl;
@@ -82,7 +85,7 @@ TEST_CASE("BMCA Clock Class Tiebreak") {
 
 TEST_CASE("BMCA Accuracy Tiebreak") {
     std::cout << "Test: A3 · equal priority1+clockClass falls through to clockAccuracy... ";
-    auto a = makeAnnounce(128, 13, 0x21, 0xFFFF, 128, 0x01); // within 1us
+    auto a = makeAnnounce(128, 13, 0x21, 0xFFFF, 128, 0x02); // within 1us
     auto b = makeAnnounce(128, 13, 0xFE, 0xFFFF, 128, 0x01); // unknown
     CHECK(isBetterMaster(a.dataset, b.dataset));
     std::cout << "PASS" << std::endl;
@@ -90,7 +93,7 @@ TEST_CASE("BMCA Accuracy Tiebreak") {
 
 TEST_CASE("BMCA Variance Tiebreak") {
     std::cout << "Test: A4 · equal so far falls through to offsetScaledLogVariance... ";
-    auto a = makeAnnounce(128, 13, 0x21, 0x1000, 128, 0x01);
+    auto a = makeAnnounce(128, 13, 0x21, 0x1000, 128, 0x02);
     auto b = makeAnnounce(128, 13, 0x21, 0x8000, 128, 0x01);
     CHECK(isBetterMaster(a.dataset, b.dataset));
     std::cout << "PASS" << std::endl;
@@ -98,7 +101,7 @@ TEST_CASE("BMCA Variance Tiebreak") {
 
 TEST_CASE("BMCA Priority2 Tiebreak") {
     std::cout << "Test: A5 · equal so far falls through to priority2... ";
-    auto a = makeAnnounce(128, 13, 0x21, 0x1000, 50, 0x01);
+    auto a = makeAnnounce(128, 13, 0x21, 0x1000, 50, 0x02);
     auto b = makeAnnounce(128, 13, 0x21, 0x1000, 200, 0x01);
     CHECK(isBetterMaster(a.dataset, b.dataset));
     std::cout << "PASS" << std::endl;

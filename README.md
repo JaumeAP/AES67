@@ -88,8 +88,10 @@ cmake -S . -B build && cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-That builds the driver, which pulls the core in with it: 42 test suites, plus
-the core's 19. `external/doctest` is the submodule those two share; the other
+That builds the driver, which pulls the core in with it, and the test suites of
+both, listed in `packages/aes67-macos-driver/Tests/CMakeLists.txt` and
+`packages/aes67-core/CMakeLists.txt`. `external/doctest` is the submodule those
+two share; the other
 is the Linux AES67 daemon, which brings the RAVENNA kernel module it drives
 along as a submodule of its own. Neither is read by anything on macOS, and
 both want `--recurse-submodules` to be on disk at all.

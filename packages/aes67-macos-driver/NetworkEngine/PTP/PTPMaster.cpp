@@ -34,6 +34,7 @@ namespace {
     constexpr uint8_t  kPTPVersion = 2;
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
+    constexpr size_t   kHeaderSize = 34;
 
     // Same offsets as PTPSlave.cpp's Announce parser — kept in sync
     // deliberately, not shared, because a mismatch here would be caught
@@ -53,6 +54,15 @@ namespace {
     // Delay_Resp: header (34) + receiveTimestamp (10) + requestingPortIdentity
     // (10) — the exact layout PTPSlave::handleDelayResp parses.
     constexpr size_t kDelayRespMessageSize = 54;
+
+    // How much longer than its listen window a port may wait for the second
+    // Announce of a better clock. 3 s is what one heard at the very end needs
+    // when it announces every 2 s, the default of IEEE 1588-2008 Annex J.3,
+    // margin included. No more than that, counted from the end of the window
+    // and not from each Announce: an Announce costs nothing to forge, and one
+    // that claims 32 s, or a stream of new identities, must not leave the
+    // segment without a master.
+    constexpr auto kMaxExtraListening = std::chrono::seconds(3);
 }
 
 namespace {
@@ -130,6 +140,13 @@ void PTPMaster::stop() {
     if (transmitThread_.joinable()) transmitThread_.join();
 
     closeSockets();
+    // Who is on the segment now is not who will be on it at the next start:
+    // the listen window is there to find out. Nor is it anybody's competitor
+    // while this port is stopped.
+    {
+        std::lock_guard<std::mutex> lock(competitorMutex_);
+        foreignMasters_.clear();
+    }
     role_.store(PTPMasterRole::Listening, std::memory_order_release);
 }
 
@@ -245,7 +262,7 @@ PTPAnnounceData PTPMaster::ourAnnounceData() const {
 
 std::optional<PTPAnnounceData> PTPMaster::currentCompetitor() const {
     std::lock_guard<std::mutex> lock(competitorMutex_);
-    return competitor_;
+    return foreignMasters_.best(std::chrono::steady_clock::now());
 }
 
 void PTPMaster::evaluateBMCA() {
@@ -256,42 +273,37 @@ void PTPMaster::evaluateBMCA() {
         return;
     }
 
-    std::optional<PTPAnnounceData> competitor;
-    {
-        std::lock_guard<std::mutex> lock(competitorMutex_);
-        const auto timeout =
-            announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
-        if (competitor_.has_value() &&
-            std::chrono::steady_clock::now() - competitorLastSeen_ > timeout) {
-            competitor_.reset(); // they went quiet — no longer a competitor
-        }
-        competitor = competitor_;
-    }
-
-    if (!competitor.has_value()) {
-        // Nobody else heard, or they timed out — including during the
-        // initial listen window, once it's elapsed.
-        const auto listenWindow =
-            announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
-        if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening &&
-            std::chrono::steady_clock::now() - startTime_ < listenWindow) {
-            return; // still in the initial listen window — wait it out
-        }
-        role_.store(PTPMasterRole::Master, std::memory_order_release);
+    // A tie goes to us: isBetterMaster is strict, so a competitor that is not
+    // strictly better leaves this port announcing, exactly as before.
+    const PTPAnnounceData ours = ourAnnounceData();
+    const std::optional<PTPAnnounceData> competitor = currentCompetitor();
+    if (competitor.has_value() && isBetterMaster(competitor->dataset, ours.dataset)) {
+        role_.store(PTPMasterRole::Passive, std::memory_order_release);
         return;
     }
 
-    // A tie goes to us: isBetterMaster is strict, so a competitor that is not
-    // strictly better leaves this port announcing, exactly as before.
-    const bool weWin = !isBetterMaster(competitor->dataset, ourAnnounceData().dataset);
-    role_.store(weWin ? PTPMasterRole::Master : PTPMasterRole::Passive,
-                std::memory_order_release);
+    if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto listenWindow =
+            announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
+        // Nobody else heard yet: wait the initial listen window out.
+        if (!competitor.has_value() && now - startTime_ < listenWindow) return;
+        // Somebody better heard once: going Master now would mean taking it
+        // back at its second Announce, with every slave made to follow twice.
+        if (now - startTime_ < listenWindow + kMaxExtraListening && expectsBetter(ours, now)) {
+            return;
+        }
+    }
+    role_.store(PTPMasterRole::Master, std::memory_order_release);
 }
 
-void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data, size_t len) {
-    if (header.domainNumber != static_cast<uint8_t>(config_.domain)) return;
-    if (len < kAnnounceMessageSize) return;
+bool PTPMaster::expectsBetter(const PTPAnnounceData& ours,
+                              std::chrono::steady_clock::time_point now) const {
+    std::lock_guard<std::mutex> lock(competitorMutex_);
+    return foreignMasters_.expectsBetterThan(ours.dataset, now);
+}
 
+void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data) {
     PTPAnnounceData announce{};
     announce.setSourcePort(header.sourcePortIdentity);
     announce.dataset.priority1 = data[kAnnounceGMPriority1Offset];
@@ -315,14 +327,13 @@ void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* da
     foreignAnnounceCount_.fetch_add(1, std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(competitorMutex_);
-    // Keep whichever known-live foreign clock currently wins BMCA — not
-    // just "the last one heard": with more than one foreign master on the
-    // segment, always compare against the best of them, not whichever
-    // happened to arrive most recently.
-    if (!competitor_.has_value() || isBetterMaster(announce.dataset, competitor_->dataset)) {
-        competitor_ = announce;
-    }
-    competitorLastSeen_ = announce.lastReceived;
+    // Every one of them, not only the best: when the best leaves, whether
+    // this port may transmit depends on who else is still there.
+    foreignMasters_.record(announce,
+                           announceIntervalOf(announce.logAnnounceInterval,
+                                              kPtpMinUsableLogInterval, kPtpMaxUsableLogInterval,
+                                              announcePeriod_),
+                           config_.announceReceiptTimeoutMultiplier);
 }
 
 // ============================================================================
@@ -343,7 +354,19 @@ void PTPMaster::receiveThread() {
             ssize_t received = recv(sock, buf, sizeof(buf), 0);
             if (received <= 0) continue; // timeout or error — loop re-checks running_
 
-            if (static_cast<size_t>(received) < 34) continue; // shorter than a PTP header
+            // Another domain's messages are not ours to judge, and with no
+            // whole header there is no domain to go by.
+            const auto length = static_cast<size_t>(received);
+            if (length < kHeaderSize || buf[4] != static_cast<uint8_t>(config_.domain)) continue;
+
+            // Too short for its type, a messageLength that is not this
+            // datagram's, or a timestamp with a billion nanoseconds or more:
+            // dropped before anything else is read out of it.
+            const PTPMessageCheck check = ptpCheckMessage(buf, length);
+            if (check == PTPMessageCheck::Malformed) {
+                malformedCount_.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (check != PTPMessageCheck::Ok) continue;
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 
@@ -351,16 +374,16 @@ void PTPMaster::receiveThread() {
             header.transportAndType = buf[0];
             header.versionPTP = buf[1];
             header.domainNumber = buf[4];
+            header.correctionField = ptpReadCorrectionField(buf);
             header.logMessageInterval = static_cast<int8_t>(buf[33]);
             for (size_t i = 0; i < 8; ++i) header.sourcePortIdentity.clockIdentity.id[i] = buf[20 + i];
             header.sourcePortIdentity.portNumber = static_cast<uint16_t>((buf[28] << 8) | buf[29]);
             const uint16_t sequenceId = static_cast<uint16_t>((buf[30] << 8) | buf[31]);
 
             if (header.getMessageType() == PTPMessageType::Announce) {
-                handleForeignAnnounce(header, buf, static_cast<size_t>(received));
+                handleForeignAnnounce(header, buf);
             } else if (header.getMessageType() == PTPMessageType::Delay_Req) {
-                if (header.domainNumber == static_cast<uint8_t>(config_.domain) &&
-                    role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
+                if (role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
                     handleDelayReq(header, sequenceId, receiptNs);
                 }
             }
@@ -575,6 +598,10 @@ void PTPMaster::handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uin
     msg[1] = kPTPVersion;
     msg[2] = 0; msg[3] = static_cast<uint8_t>(kDelayRespMessageSize);
     msg[4] = static_cast<uint8_t>(config_.domain);
+    // The request's correctionField goes back in the answer (IEEE 1588-2008
+    // sec 11.3.2): it holds the residence time the transparent clocks added
+    // on the way here, and the slave has nowhere else to learn it from.
+    ptpWriteCorrectionField(msg, header.correctionField);
     for (int i = 0; i < 8; ++i) msg[20 + i] = selfPortId_.clockIdentity.id[i];
     msg[28] = static_cast<uint8_t>((selfPortId_.portNumber >> 8) & 0xFF);
     msg[29] = static_cast<uint8_t>(selfPortId_.portNumber & 0xFF);
