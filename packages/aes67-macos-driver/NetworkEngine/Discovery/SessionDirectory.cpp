@@ -38,6 +38,17 @@ std::vector<std::string> originFields(const std::string& sdp) {
     return {};
 }
 
+/// Whether `heard` is an announcement from somebody else for a session that
+/// `known` has from the very host its `o=` line names. SAP goes to a group
+/// anybody can send to, and an `o=` line is easily copied.
+bool isOthersCopy(const DiscoveredSessionEntry& known, const DiscoveredSessionEntry& heard) {
+    if (!heard.heardBy(DiscoverySource::SAP) || heard.sourceAddress == known.sourceAddress) {
+        return false;
+    }
+    const std::vector<std::string> origin = originFields(known.sessionDescription);
+    return origin.size() >= 6 && origin[5] == known.sourceAddress;
+}
+
 } // namespace
 
 std::string SessionDirectory::originIdentity(const std::string& sdp) {
@@ -65,6 +76,7 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
 
     for (DiscoveredSessionEntry& existing : entries_) {
         if (existing.identity != identity) continue;
+        if (isOthersCopy(existing, entry)) return;
 
         existing.lastSeen = now;
         for (DiscoverySource source : entry.sources) {

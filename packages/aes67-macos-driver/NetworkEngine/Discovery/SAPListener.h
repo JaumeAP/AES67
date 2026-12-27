@@ -35,7 +35,8 @@ struct SAPAnnouncement {
     /// SAP session identity, straight from the packet header and present in
     /// BOTH announcements and deletions (RFC 2974 §6): the 16-bit Message
     /// ID Hash (bytes 2-3) and the originating source (from byte 4).
-    /// This is the stable key the listener matches on, so a deletion — or a
+    /// Together with sourceAddress, which nobody can copy out of a packet,
+    /// this is the stable key the listener matches on, so a deletion — or a
     /// session with no SDP `s=` name — is still identified exactly, rather
     /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back to

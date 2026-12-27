@@ -11,6 +11,7 @@
 #include <algorithm>
 #include "Driver/SDPFields.h"
 #include "Driver/SDPParser.h"
+#include "NetworkEngine/Discovery/SAPSessionList.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/MulticastRejoiner.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
@@ -173,19 +174,7 @@ public:
     
     std::vector<SAPAnnouncement> getDiscoveredStreams() const {
         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
-
-        // Expire here rather than on a timer: this is the only place the
-        // list is read, so the sweep costs nothing extra and a caller can
-        // never be handed a session that has already timed out.
-        const auto now = std::chrono::steady_clock::now();
-        discoveredStreams_.erase(
-            std::remove_if(discoveredStreams_.begin(), discoveredStreams_.end(),
-                           [&](const SAPAnnouncement& s) {
-                               return now - s.lastSeen > SAPListener::kSessionTimeout;
-                           }),
-            discoveredStreams_.end());
-
-        return discoveredStreams_;
+        return discoveredStreams_.current(std::chrono::steady_clock::now());
     }
     
 private:
@@ -211,46 +200,10 @@ private:
                 // Act on real announcements (valid SDP) and on deletions
                 // (which carry no SDP but do carry identity).
                 if (!announcement.sessionDescription.empty() || announcement.isDeletion) {
-                    const bool isDeletion = announcement.isDeletion;
                     bool isNew = false;
-
                     {
                         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
-
-                        auto existing = std::find_if(
-                            discoveredStreams_.begin(), discoveredStreams_.end(),
-                            [&](const SAPAnnouncement& s) { return sameSession(s, announcement); });
-
-                        if (isDeletion) {
-                            // An explicit goodbye — drop it now instead of
-                            // waiting out kSessionTimeout.
-                            if (existing != discoveredStreams_.end()) {
-                                discoveredStreams_.erase(existing);
-                            }
-                        } else if (existing != discoveredStreams_.end()) {
-                            // A repeat. This is the normal case — announcers
-                            // repeat indefinitely — and refreshing lastSeen
-                            // is what keeps the session from expiring.
-                            *existing = announcement;
-                        } else {
-                            discoveredStreams_.push_back(announcement);
-                            isNew = true;
-
-                            // Backstop against a flood of one-shot sessions.
-                            // Expiry is the real mechanism; when this does
-                            // trigger, drop the LEAST-recently-seen entry,
-                            // not the earliest-inserted — a live session that
-                            // keeps refreshing must never be evicted ahead of
-                            // a stale one.
-                            if (discoveredStreams_.size() > 50) {
-                                auto oldest = std::min_element(
-                                    discoveredStreams_.begin(), discoveredStreams_.end(),
-                                    [](const SAPAnnouncement& a, const SAPAnnouncement& b) {
-                                        return a.lastSeen < b.lastSeen;
-                                    });
-                                discoveredStreams_.erase(oldest);
-                            }
-                        }
+                        isNew = discoveredStreams_.take(announcement);
                     }
 
                     // Only tell callbacks about sessions they haven't been
@@ -283,7 +236,7 @@ private:
     mutable std::mutex discoveredStreamsMutex_;
     // mutable: getDiscoveredStreams() is const but sweeps expired
     // sessions as it reads, so the list never outlives what's on the wire.
-    mutable std::vector<SAPAnnouncement> discoveredStreams_;
+    mutable SAPSessionList discoveredStreams_;
 };
 
 namespace {
@@ -327,19 +280,22 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
 
 } // namespace
 
-// Two packets describe the same session when their SAP identity matches
-// (Message ID Hash + originating source, present in announcements and
-// deletions alike). When the sender supplied no hash, falls back to
-// (sessionName, sourceAddress), and for a session with no name of its own
-// (RFC 4566 §5.3) to its o= line, which names it globally whatever its
-// version (§5.2). One that has neither never matches, so an unnamed session
-// can't be confused with another unnamed one.
+// Two packets describe the same session when they came from the same host and
+// their SAP identity matches (Message ID Hash + originating source, present in
+// announcements and deletions alike). The host has to be asked for because the
+// rest is in the packet, for anybody to copy: a copy took the place of the
+// real announcement. When the sender supplied no hash, falls back to the
+// session name, and for a session with no name of its own (RFC 4566 §5.3) to
+// its o= line, which names it globally whatever its version (§5.2). One that
+// has neither never matches, so an unnamed session can't be confused with
+// another unnamed one.
 bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+    if (a.sourceAddress != b.sourceAddress) return false;
     if (a.msgIdHash != 0 && b.msgIdHash != 0) {
         return a.msgIdHash == b.msgIdHash &&
                a.originatingSource == b.originatingSource;
     }
-    if (a.sessionName != b.sessionName || a.sourceAddress != b.sourceAddress) return false;
+    if (a.sessionName != b.sessionName) return false;
     if (SDPFields::isMeaningfulSessionName(a.sessionName)) return true;
 
     const auto origin = [](const SAPAnnouncement& session) {

@@ -98,6 +98,29 @@ TEST_CASE("One session heard two ways is one entry that knows both") {
     CHECK(directory.sessions().front().sources.size() == 2);
 }
 
+TEST_CASE("Another host's announcement does not change what the origin's said") {
+    DiscoveredSessionEntry copied = entry(kSdpUpdated, DiscoverySource::SAP, "Not It");
+    copied.sourceAddress = "198.51.100.9";
+    copied.multicastAddress = "239.66.6.6";
+
+    const auto begun = std::chrono::steady_clock::now();
+    SessionDirectory directory;
+    directory.offer(entry(kSdp, DiscoverySource::SAP), begun);
+    directory.offer(copied, begun + std::chrono::seconds(200));
+    REQUIRE(directory.size() == 1);
+    CHECK(directory.sessions(begun).front().multicastAddress == "239.69.0.1");
+    CHECK(directory.sessions(begun).front().sourceAddress == "192.168.1.50");
+    CHECK(directory.sessions(begun).front().sessionDescription == kSdp);
+    // Nor does it keep a session alive that its sender no longer announces.
+    CHECK(directory.sessions(begun + std::chrono::seconds(301)).empty());
+
+    // Heard first, it stands until the origin itself is heard.
+    directory.offer(copied);
+    CHECK(directory.sessions().front().multicastAddress == "239.66.6.6");
+    directory.offer(entry(kSdp, DiscoverySource::SAP));
+    CHECK(directory.sessions().front().multicastAddress == "239.69.0.1");
+}
+
 TEST_CASE("A session with no name is listed by where its audio is") {
     // RFC 4566 sec 5.3 writes "s= " for a session with no meaningful name, and
     // a list entry called " " is a blank row nobody can tell from the next.

@@ -17,8 +17,11 @@
 
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SAPSessionList.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -358,6 +361,68 @@ TEST_CASE("Two IPv6 announcers are two, and a deletion names one of them") {
     // And an IPv4 one is withdrawn by its own deletion.
     CHECK(SAPListener::sameSession(parse(buildSAP(kSDP)),
                                    parse(buildSAP("", 0, /*deletion=*/true))));
+}
+
+TEST_CASE("What another host sends touches nobody's entry") {
+    // The hash, the originating source and the text are the sender's to write.
+    // Only the address the packet came from is not in it.
+    const auto now = std::chrono::steady_clock::now();
+    const SAPAnnouncement real = parse(buildSAP(kSDP), "192.168.1.50");
+    const SAPAnnouncement copy = parse(buildSAP(kSDP), "198.51.100.9");
+    const auto isListed = [&](SAPSessionList& list) {
+        const auto& all = list.current(now);
+        return std::any_of(all.begin(), all.end(), [](const SAPAnnouncement& one) {
+            return one.sourceAddress == "192.168.1.50";
+        });
+    };
+    SAPSessionList list;
+    SUBCASE("a copy after the real one") {
+        CHECK(list.take(real));
+        CHECK(list.take(copy));
+        CHECK(isListed(list));
+        CHECK(list.current(now).size() == 2);
+    }
+    SUBCASE("a copy before it") {
+        CHECK(list.take(copy));
+        CHECK(list.take(real));
+        CHECK(isListed(list));
+    }
+    SUBCASE("a goodbye in its name") {
+        list.take(real);
+        list.take(parse(buildSAP("", 0, /*deletion=*/true), "198.51.100.9"));
+        CHECK(isListed(list));
+        list.take(parse(buildSAP("", 0, /*deletion=*/true), "192.168.1.50"));
+        CHECK_FALSE(isListed(list));
+    }
+    SUBCASE("a repeat is still no news") {
+        list.take(real);
+        CHECK_FALSE(list.take(real));
+        CHECK(list.current(now).size() == 1);
+    }
+}
+
+TEST_CASE("Copies from a thousand hosts do not grow the list, nor push a live session out") {
+    SAPSessionList list;
+    SAPAnnouncement real = parse(buildSAP(kSDP), "192.168.1.50");
+    const auto begun = real.lastSeen;
+    for (int i = 0; i < 1000; ++i) {
+        // The real one repeats itself as often as one in forty of them.
+        if (i % 40 == 0) {
+            real.lastSeen = begun + std::chrono::milliseconds(i);
+            list.take(real);
+        }
+        SAPAnnouncement copy = parse(buildSAP(kSDP), "198.51." + std::to_string(i / 250) + "." +
+                                                         std::to_string(i % 250));
+        copy.lastSeen = begun + std::chrono::milliseconds(i);
+        list.take(copy);
+        const auto& all = list.current(begun);
+        REQUIRE(all.size() <= SAPSessionList::kMost);
+        REQUIRE(std::any_of(all.begin(), all.end(), [](const SAPAnnouncement& one) {
+            return one.sourceAddress == "192.168.1.50";
+        }));
+    }
+    // And all of them go when nobody repeats them.
+    CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(2)).empty());
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {
