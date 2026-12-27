@@ -241,6 +241,25 @@ the session stays listed until its timeout of 300 seconds.
 **Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
 and compare it as an announcement's.
 
+## A session heard over SAP is listed with PTP domain 0
+
+**Where:** `parseSDPInfo` in `SAPListener.cpp`, which copies the name, the
+address and the port of a parsed description and not its domain.
+
+**What happens:** a session heard over SAP only is listed with domain 0 whatever
+its description says. One described over RTSP carries its real domain.
+
+**Suggested fix:** copy `ptpDomain` there, one line, and let
+`SessionDirectory::offer` take a domain of 0 from news, so that a session can go
+back to it.
+
+**To decide first:** it changes which sessions the macOS driver accepts. The
+Manager adds a listed session with the domain of the list, so one on another
+domain than 0 would then be refused by the two profiles that fix the domain at 0
+(`CompatibilityProfile::validate`), and, where the installation requires PTP
+lock, as long as that domain is not locked (`StreamManager`). Today both let it
+in. Sessions heard over RTSP are refused that way already.
+
 ## A session withdrawn over SAP stays in the directory
 
 **Where:** `SAPListener`, which takes a session off its own list on a deletion
@@ -298,14 +317,14 @@ request. The RTSP client escapes its path; this one does not.
   out: what expires, how many it holds and which goes first.
 - `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
   platform code, as an exemption by name in its check.
-- `ConnectionAPIServer`, `RTSPServer`, `HttpServer` and `RtspServer` each have the
-  loop that reads a request within its time written out. One would do for all.
-- `TestSAPListenerSocket.cpp` and `TestSessionBook.cpp` each write a SAP packet
-  by hand to announce something over the loopback.
-- `SAPAnnouncement::originIdentity` and `sameOrigin` are two forms of one rule:
-  whose session an announcement is about.
-- `SessionDirectory` lists two sessions of one host as one when both have the
-  session id 0. `SAPSessionList` keeps them apart.
+- `RTSPServer` and `RtspServer` each have the loop that reads a request within its
+  time written out, as `receiveRequest()` has it for HTTP. One would do for all.
+- `SapPacket.h` of the driver's tests and `TestSessionBook.cpp` each write a SAP
+  packet by hand to announce something over the loopback.
+- `SessionOrigin` and `sameOrigin` are two forms of one rule: whose session an
+  announcement is about.
+- `SAPAnnouncement::isRepeat` has a second meaning in the listed copies, heard
+  more than once, which nobody reads there but the list itself.
 
 ## PTP
 
