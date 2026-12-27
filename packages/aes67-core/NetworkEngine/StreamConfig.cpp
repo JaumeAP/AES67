@@ -319,7 +319,9 @@ std::string bracketsInStringsEscaped(const std::string& json) {
             out += c;
         }
     }
-    return out;
+    // A quote too many, in a file somebody edited: what was taken for a string
+    // is not known to be one.
+    return inString ? json : out;
 }
 
 } // namespace

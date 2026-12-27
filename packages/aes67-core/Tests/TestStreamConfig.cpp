@@ -205,6 +205,18 @@ TEST_CASE("A name with brackets in it is a name, and not structure") {
     }
 }
 
+TEST_CASE("A quote too many in an edited file costs a name and not the streams") {
+    const auto config = StreamConfigManager::createConfig(
+        createTestSDP("Stream 1", 5004, 2, 48000), createTestMapping(2, 0), "5 inch");
+    std::string json = StreamConfigManager::toJSON({config, config});
+    json.insert(json.find("5 inch") + 1, "\"");
+    const auto read = StreamConfigManager::fromJSON(json);
+    REQUIRE(read.has_value());
+    REQUIRE(read->size() == 2);
+    CHECK(read->front().description == "5");
+    CHECK(read->back().description == "5 inch");
+}
+
 TEST_CASE("What the interface was set to is written, not the address found for it") {
     // "auto" is another address on another network; the one found for it today
     // is for this run only.

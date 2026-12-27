@@ -30,8 +30,9 @@ namespace AES67 {
 /// which has the named escapes where there is one and \u00XX where there is
 /// not. The macOS driver had written half of this again for the same reason.
 ///
-/// Brackets and braces too, which JSON lets stand in a string: the readers of
-/// this project's own files find the end of an object by counting them.
+/// Brackets and braces too, which JSON lets stand in a string. The readers here
+/// do without it; those of earlier versions counted the ones inside strings,
+/// and a driver that goes back to one still has to read its settings.
 inline std::string jsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size());
