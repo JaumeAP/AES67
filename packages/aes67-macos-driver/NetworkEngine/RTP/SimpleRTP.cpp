@@ -344,11 +344,12 @@ void RTPSocket::rejoinMulticast() {
     struct ip_mreq mreq;
     mreq.imr_multiaddr = multicastGroupAddr_;
     mreq.imr_interface = boundInterfaceAddr_;
-    // Ignore the result: EADDRINUSE means still joined; a failure while the
-    // link is down is retried on the next call.
+    // EADDRINUSE means still joined, which is how it goes every time nothing
+    // is wrong; a failure while the link is down is retried on the next call.
     // This one is not best effort: a rejoin that fails leaves the socket
     // deaf, and nothing else reports it.
-    if (setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+    if (setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0 &&
+        errno != EADDRINUSE) {
         (void)fprintf(stderr, "AES67 RTP: IP_ADD_MEMBERSHIP on rejoin failed (errno=%d: %s)\n",
                       errno, strerror(errno));
     }

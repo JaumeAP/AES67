@@ -10,8 +10,11 @@
 #include "NetworkEngine/RTP/SimpleRTP.h"
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <thread>
 #include <vector>
@@ -514,4 +517,29 @@ TEST_CASE("Two receivers on one port each hear their own group") {
         return;
     }
     CHECK_FALSE(hears(second));
+}
+
+TEST_CASE("Rejoining a group still held says nothing") {
+    // The receiver rejoins every few seconds in case the link came back, and
+    // nearly every time the membership is still there: EADDRINUSE, the good
+    // case. It was logged as a failure, so a service filled its journal.
+    AES67::RTP::RTPSocket socket;
+    if (!socket.openReceiver("239.255.77.80", 45117, "127.0.0.1")) {
+        MESSAGE("no multicast on this host; nothing was checked");
+        return;
+    }
+
+    std::FILE* captured = std::tmpfile();
+    REQUIRE(captured != nullptr);
+    (void)std::fflush(stderr);
+    const int realStderr = ::dup(STDERR_FILENO);
+    REQUIRE(::dup2(::fileno(captured), STDERR_FILENO) >= 0);
+    socket.rejoinMulticast();
+    (void)std::fflush(stderr);
+    REQUIRE(::dup2(realStderr, STDERR_FILENO) >= 0);
+    ::close(realStderr);
+
+    (void)std::fseek(captured, 0, SEEK_END);
+    CHECK(std::ftell(captured) == 0);
+    (void)std::fclose(captured);
 }
