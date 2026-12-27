@@ -16,12 +16,17 @@
 //    by one still listed |                  |            |
 //   listed and overtaken,| the same         | 0          | news
 //    by one that is gone |                  |            |
+//   listed, and one of   | the same         | 0          | a repeat
+//    another name is new |                  |            |
+//    or gone             |                  |            |
 //   listed               | a deletion       | any        | not listed
 //
-// "The same session" is one of the same hash. News overtakes whatever else its
-// host said, under other hashes, of the session its o= line names. An id of 0
-// names none, so there the other one may be a second session of the host's: as
-// long as both are listed, both are taken to be there.
+// "The same session" is what SAPListener::sameSession() says: one host, one
+// originating source and one hash, and without a hash one name. News overtakes
+// whatever else its host said, under other hashes, of the session its o= line
+// names. An id of 0 names none: there only one of the same name is overtaken,
+// and it may still be a second session of the host's, so as long as both are
+// listed, both are taken to be there.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -137,6 +142,26 @@ TEST_CASE("Two sessions of one host that chose no id are both there") {
     for (int time = 30; time < 1000; time += 30) {
         CHECK_FALSE(list.take(heard(time, 1, sdp(1, "0"))));
         CHECK_FALSE(list.take(heard(time + 1, 2, second)));
+    }
+}
+
+TEST_CASE("With a session id of 0, a session of another name changes nothing") {
+    const std::string mic1 = sdp(1, "0");
+    const std::string mic2 = sdp(2, "0", "Studio Mic 2");
+    SAPSessionList list;
+    CHECK(list.take(heard(0, 1, mic1)));
+    CHECK(list.take(heard(1, 2, mic2)));
+    SUBCASE("when it ends") {
+        CHECK_FALSE(list.take(heard(10, 2, "")));
+        CHECK_FALSE(list.take(heard(30, 1, mic1)));
+    }
+    SUBCASE("while it is there and the first one changes and goes back") {
+        CHECK(list.take(heard(30, 3, sdp(9, "0"))));
+        CHECK_FALSE(list.take(heard(31, 2, mic2)));
+        CHECK_FALSE(list.take(heard(40, 3, "")));
+        CHECK(list.take(heard(60, 1, mic1)));
+        CHECK_FALSE(list.take(heard(61, 2, mic2)));
+        CHECK_FALSE(list.take(heard(90, 1, mic1)));
     }
 }
 

@@ -96,9 +96,11 @@ private:
     }
 
     /// Whether the two are one session of one host, by its `o=` line, with two
-    /// descriptions.
+    /// descriptions. A session id of 0 names none, and there the name has to be
+    /// the same too: "Mic 2" says nothing about "Mic 1".
     static bool isOtherVersion(const SAPAnnouncement& a, const SAPAnnouncement& b) {
         return a.sourceAddress == b.sourceAddress && !a.origin.isEmpty() && a.origin == b.origin &&
+               (a.origin.hasSessionId() || a.sessionName == b.sessionName) &&
                a.sessionDescription != b.sessionDescription;
     }
 
@@ -111,7 +113,7 @@ private:
     }
 
     /// Whether the host, announcing this one again, has gone back to it. With a
-    /// session id of 0 the other description may be of another session: while
+    /// session id of 0 the other one may be a second session of that name: while
     /// that one is listed, the two are taken for two that are both there, or
     /// they would each be news in turns.
     bool isBackAgain(const SAPAnnouncement& known) const {
