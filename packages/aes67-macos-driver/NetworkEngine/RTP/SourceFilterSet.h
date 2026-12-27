@@ -37,6 +37,9 @@ public:
             for (const std::string& source : filter.sources) {
                 struct in_addr address{};
                 if (inet_pton(AF_INET, source.c_str(), &address) == 1) {
+                    // What a sender wrote that did not know its own address.
+                    // No packet comes from it: held to, it refuses them all.
+                    if (!filter.exclude && address.s_addr == INADDR_ANY) continue;
                     (filter.exclude ? excluded_ : included_).push_back(address.s_addr);
                 } else {
                     unreadable_.push_back(source);

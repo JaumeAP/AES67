@@ -63,6 +63,18 @@ TEST_CASE("Several filters hold together, and one for another destination does n
     CHECK_FALSE(set.takes(ip("10.0.0.3")));
 }
 
+TEST_CASE("An incl entry of 0.0.0.0 names nobody") {
+    // Earlier versions announced it for a sender that did not know its own
+    // address. No packet comes from it.
+    SourceFilterSet alone = setOf({"incl IN IP4 239.69.83.171 0.0.0.0"});
+    CHECK(alone.takes(ip("10.0.0.1")));
+    CHECK(alone.unreadable().empty());
+
+    SourceFilterSet both = setOf({"incl IN IP4 239.69.83.171 0.0.0.0 10.0.0.1"});
+    CHECK(both.takes(ip("10.0.0.1")));
+    CHECK_FALSE(both.takes(ip("10.0.0.2")));
+}
+
 TEST_CASE("One incl entry that cannot be read switches every incl list off") {
     SourceFilterSet set = setOf({"incl IN IP4 239.69.83.171 10.0.0.1",
                                  "incl IN * 239.69.83.171 studio-a.example",
