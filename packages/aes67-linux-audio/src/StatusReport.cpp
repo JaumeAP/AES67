@@ -23,14 +23,18 @@ const char* stateName(ClockState state) {
 
 JsonValue count(uint64_t value) { return static_cast<double>(value); }
 
+JsonValue nanoseconds(const std::optional<int64_t>& value) {
+    return value ? JsonValue(static_cast<double>(*value)) : JsonValue();
+}
+
 JsonValue hundredths(double value) { return std::round(value * 100.0) / 100.0; }
 
 JsonValue asJson(const ClockStatus& clock) {
     return JsonObject{
         {"state", stateName(clock.state)},
         {"grandmaster", clock.grandmaster},
-        {"offset_ns", clock.offsetNs ? JsonValue(static_cast<double>(*clock.offsetNs))
-                                     : JsonValue()},
+        {"offset_ns", nanoseconds(clock.offsetNs)},
+        {"deviation_ns", nanoseconds(clock.deviationNs)},
         {"note", clock.note},
     };
 }

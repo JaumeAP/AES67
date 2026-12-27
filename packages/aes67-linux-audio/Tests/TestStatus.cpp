@@ -28,7 +28,7 @@ ServiceStatus example() {
     ServiceStatus status;
     status.interfaceName = "eth0";
     status.address = "192.0.2.5";
-    status.clock = {ClockState::Holdover, "00-1D-C1-FF-FE-12-34-56", -1250, "lost"};
+    status.clock = {ClockState::Holdover, "00-1D-C1-FF-FE-12-34-56", -1250, "lost", 380};
     status.playback = CardStatus{true, {48000, 8, SampleFormat::S24In3, 256, 768}, 3, ""};
     StreamStatus stream;
     stream.name = "A \"quoted\" name";
@@ -73,6 +73,7 @@ TEST_CASE("The status is JSON and has everything in it") {
     CHECK(json["clock"]["state"].asString() == "holdover");
     CHECK(json["clock"]["grandmaster"].asString() == "00-1D-C1-FF-FE-12-34-56");
     CHECK(json["clock"]["offset_ns"].asNumber() == -1250);
+    CHECK(json["clock"]["deviation_ns"].asNumber() == 380);
     CHECK(json["playback"]["state"].asString() == "running");
     CHECK(json["playback"]["format"].asString() == "S24_3LE");
     CHECK(json["playback"]["xruns"].asNumber() == 3);
@@ -85,6 +86,16 @@ TEST_CASE("The status is JSON and has everything in it") {
     CHECK(stream["drift_ppm"].asNumber() == doctest::Approx(-12.35));
     CHECK(stream["ring_frames"].asNumber() == 300);
     CHECK(json["senders"].asArray().empty());
+}
+
+TEST_CASE("An offset of seconds or of decades is written out whole") {
+    ServiceStatus status = example();
+    status.clock.offsetNs = -37000012345;
+    CHECK(statusJson(status).find("\"offset_ns\":-37000012345,") != std::string::npos);
+    // A grandmaster that counts from zero. Past 2^53 a JSON number is a double,
+    // which at 1.8e18 steps by 256 ns.
+    status.clock.offsetNs = 1780000000123456768;
+    CHECK(statusJson(status).find("\"offset_ns\":1780000000123456768,") != std::string::npos);
 }
 
 TEST_CASE("The page answers GET /status and nothing else") {

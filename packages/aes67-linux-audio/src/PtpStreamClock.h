@@ -4,7 +4,8 @@
 //
 // A PTP slave in this program, the one the macOS driver runs. It measures how
 // far this host's clock is from the grandmaster's and moves neither: the
-// reference is the host's clock with that taken off.
+// reference is the host's clock with that taken off, which is the grandmaster's
+// own timescale whichever it is, TAI, UTC or one of its own.
 //
 #pragma once
 
