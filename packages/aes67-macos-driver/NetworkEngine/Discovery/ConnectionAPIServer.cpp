@@ -673,18 +673,6 @@ void ConnectionAPIServer::Impl::serve(int client) {
         }
     }
 
-    // The answer has the CORS headers. IS-05 controllers are often browser
-    // based, and a device that answers without these is a device they cannot
-    // drive: a preflight that comes back without Allow-Headers fails the
-    // request before it is sent.
-    //
-    // The 2026-09-04 audit sent these on GET only, so that a browser could
-    // read the API but not patch it -- there is no authentication here, and
-    // withholding the preflight is what stopped an arbitrary page from
-    // re-pointing the device's audio. That protection is given up on purpose:
-    // this server and the RAVENNA package's now answer identically, and the
-    // RAVENNA one has always sent them. The exposure is unchanged for
-    // anything that is not a browser, which was never blocked by a header.
     const std::string answer =
         Ravenna::buildHttpResponse(reply.status, reply.contentType, reply.body);
     // Whoever went away or does not read goes without the rest.

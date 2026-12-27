@@ -230,7 +230,9 @@ TEST_CASE("A request that does not come whole reaches no handler") {
 }
 
 TEST_CASE("A client that falls silent holds up the next one for a moment only") {
-    HttpServer server(noHandler());
+    HttpServer server([](const std::string&, const std::string&, const std::string&) {
+        return ApiResponse{200, "text/plain", "done"};
+    });
     std::string error;
     REQUIRE(server.start(0, error));
     const Serving serving(server);
@@ -242,7 +244,8 @@ TEST_CASE("A client that falls silent holds up the next one for a moment only") 
         AES67::TestSupport::askOnce(server.port(), "GET /x HTTP/1.1\r\n\r\n");
     const auto took = std::chrono::steady_clock::now() - begun;
     ::close(silent);
-    CHECK(answer.rfind("HTTP/1.1 ", 0) == 0);
+    CHECK(answer.rfind("HTTP/1.1 200", 0) == 0);
+    CHECK(answer.find("\r\n\r\ndone") != std::string::npos);
     // 0.3 s for its request and 0.2 s for what it may still send, and not the
     // whole second the answer has.
     CHECK(took < std::chrono::milliseconds(1200));

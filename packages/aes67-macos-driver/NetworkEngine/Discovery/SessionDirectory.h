@@ -136,10 +136,10 @@ public:
     /// repeat changes no description: another route may have said something
     /// newer since, and the two would take turns.
     ///
-    /// An announcement from a host that is neither the listed one nor the one
-    /// its `o=` line names does nothing, or takes the whole entry, and then a
-    /// repeat does so too: see kHostTimeout. `now` is a parameter so the ageing
-    /// can be tested without waiting five minutes.
+    /// An announcement from another host than the listed one may do nothing, or
+    /// take the whole entry, and a repeat too: see the table of
+    /// TestSessionDirectory.cpp. `now` is a parameter so the ageing can be
+    /// tested without waiting five minutes.
     void offer(const DiscoveredSessionEntry& entry,
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 

@@ -127,6 +127,15 @@ std::string buildHttpResponse(int status, const std::string& contentType,
     // without these is a device they cannot read: a preflight that comes back
     // without Allow-Headers fails the request before it is sent, which is
     // what the AMWA test suite catches and what a browser does silently.
+    //
+    // The 2026-09-04 audit had the driver's server send these on GET only, so
+    // that a browser could read the API but not patch it -- there is no
+    // authentication here, and withholding the preflight is what stopped an
+    // arbitrary page from re-pointing the device's audio. That protection is
+    // given up on purpose: the driver's server and this package's answer
+    // identically, and this one has always sent them. The exposure is
+    // unchanged for anything that is not a browser, which was never blocked by
+    // a header.
     response << "Access-Control-Allow-Origin: *\r\n";
     response << "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, DELETE, HEAD, OPTIONS\r\n";
     response << "Access-Control-Allow-Headers: Content-Type, Accept, Authorization\r\n";
