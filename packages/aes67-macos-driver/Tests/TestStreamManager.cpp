@@ -8,6 +8,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/StreamManager.h"
+#include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "Driver/SDPParser.h"
 #include "support/SdpFixture.h"
@@ -650,8 +651,24 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
         CHECK(names.count(session.sessionName) == 1);
     }
 
+    // The first moves and keeps its name, so the next session found where it
+    // was cannot have that one: it says who the stream is to a controller.
+    SDPSession moved = first;
+    moved.sessionName = "239.69.7.1:5004";
+    moved.connectionAddress = "239.69.7.9";
+    REQUIRE(fixture.manager.updateReceiveStreamsFromAnnouncement(
+                moved, StreamManager::RepointTrigger::Controller) == 1);
+    const StreamID newcomer = fixture.manager.addStream(first);
+    REQUIRE_FALSE(newcomer.isNull());
+    CHECK(fixture.manager.getStreamInfo(newcomer)->name == "239.69.7.1:5004 (2)");
+    CHECK(fixture.manager.getMapping(newcomer)->streamName == "239.69.7.1:5004 (2)");
+    const StreamID third = fixture.manager.addStream(first);
+    REQUIRE_FALSE(third.isNull());
+    CHECK(fixture.manager.getStreamInfo(third)->name == "239.69.7.1:5004 (3)");
+
     // One that has a name keeps it.
-    CHECK(StreamManager::localNameFor(createTestSDP("Cam1", 5004, 2, 48000)) == "Cam1");
+    CHECK(fixture.manager.getStreamInfo(
+              fixture.manager.addStream(createTestSDP("Cam1", 5004, 2, 48000)))->name == "Cam1");
 }
 
 TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {
@@ -869,4 +886,52 @@ TEST_CASE("The Transmit Channel Budget Refuses What Would Exceed It") {
     CHECK(fixture.manager.canAddStream(second, /*isTransmit=*/true, &error));
 
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
+    // Files were written with the session's own "-" (RFC 8866 sec 5.3) in
+    // them. No announcement and no controller can be matched to that.
+    const std::string directory = "/tmp/aes67-streammanager-nameless";
+    const std::string file = directory + "/streams.json";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    setenv("AES67_CONFIG_PATH", file.c_str(), 1);
+
+    SDPSession saved = createTestSDP("-", 5004, 2, 48000);
+    saved.originAddress = "192.168.1.50";
+    saved.connectionAddress = "239.69.8.1";
+    std::vector<PersistedStreamConfig> configs;
+    for (uint16_t start : {0, 2}) {
+        ChannelMapping mapping = createTestMapping(2, start);
+        mapping.streamID = StreamID::generate();
+        mapping.streamName = "-";
+        configs.push_back(StreamConfigManager::createConfig(saved, mapping));
+    }
+    REQUIRE(StreamConfigManager().saveConfig(configs));
+
+    ManagerFixture restored;
+    restored.manager.setAutoSave(false);
+    REQUIRE(restored.manager.loadSavedStreams());
+
+    // Two were saved at one address, and they are still two.
+    std::set<std::string> names;
+    for (const StreamInfo& info : restored.manager.getActiveStreams()) {
+        names.insert(info.name);
+        CHECK(restored.manager.getMapping(info.id)->streamName == info.name);
+    }
+    CHECK(names == std::set<std::string>{"239.69.8.1:5004", "239.69.8.1:5004 (2)"});
+
+    SDPSession moved = saved;
+    moved.sessionName = "239.69.8.1:5004";
+    moved.connectionAddress = "239.69.8.9";
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(
+              moved, StreamManager::RepointTrigger::Controller) == 1);
+    std::set<std::string> addresses;
+    for (const SDPSession& session : restored.manager.getReceiveSessions()) {
+        addresses.insert(session.connectionAddress);
+    }
+    CHECK(addresses == std::set<std::string>{"239.69.8.1", "239.69.8.9"});
+
+    unsetenv("AES67_CONFIG_PATH");
+    std::filesystem::remove_all(directory);
 }

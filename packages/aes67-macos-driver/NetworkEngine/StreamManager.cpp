@@ -112,11 +112,24 @@ StreamID StreamManager::addStream(const SDPSession& sdp) {
     return addStream(sdp, *optMapping);
 }
 
-StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping) {
-    SDPSession sdp = session;
-    sdp.sessionName = localNameFor(session);
+std::string StreamManager::nameFor(const SDPSession& sdp) const {
+    const std::string label = sdp.label();
+    if (sdp.isNamed()) return label;
 
+    std::string name = label;
+    const auto isTaken = [this, &name] {
+        return std::any_of(streams_.begin(), streams_.end(),
+                           [&name](const auto& entry) { return entry.second.info.name == name; });
+    };
+    for (int number = 2; isTaken(); ++number) name = label + " (" + std::to_string(number) + ")";
+    return name;
+}
+
+StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
+
+    SDPSession sdp = session;
+    sdp.sessionName = nameFor(session);
 
     // Validate stream can be added
     std::string error;
@@ -1259,7 +1272,7 @@ bool StreamManager::loadSavedStreams() {
     int loadedCount = 0;
     int failedCount = 0;
 
-    for (const auto& config : *configs) {
+    for (auto& config : *configs) {
         // Skip disabled streams
         if (!config.enabled) {
             AES67_LOGF("StreamManager: Skipping disabled stream: %s", config.sdp.sessionName.c_str());
@@ -1281,6 +1294,12 @@ bool StreamManager::loadSavedStreams() {
                       config.sdp.sessionName.c_str(), error.c_str());
             failedCount++;
             continue;
+        }
+
+        // A file from before addStream() named these has the session's "-".
+        if (!config.isTransmit && !config.sdp.isNamed()) {
+            config.sdp.sessionName = nameFor(config.sdp);
+            config.mapping.streamName = config.sdp.sessionName;
         }
 
         // Generate new StreamID (use the one from saved mapping)

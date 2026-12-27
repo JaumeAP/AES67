@@ -173,14 +173,6 @@ public:
     /// Add an RX stream with explicit channel mapping.
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping);
 
-    /// The name a stream goes by here: its session's, or where it listens when
-    /// the session has none ("s= ", RFC 4566 sec 5.3). Streams are looked up,
-    /// listed and given their NMOS ids by name, and a blank one shared by two
-    /// of them would remove or re-point the wrong one.
-    static std::string localNameFor(const SDPSession& sdp) {
-        return SDPFields::sessionLabel(sdp.sessionName, sdp.connectionAddress, sdp.port);
-    }
-
     /// Import an RX stream from an SDP file on disk.
     StreamID importSDPFile(const std::string& filepath);
 
@@ -483,6 +475,14 @@ private:
     /// could receive either.
     bool validatePacketBudget(const SDPSession& sdp, std::string* errorOut) const;
     bool validateNetworkConfig(const SDPSession& sdp, std::string* errorOut) const;
+
+    /// The name a stream goes by here: its session's, or where it listens when
+    /// the session has none ("s= ", RFC 4566 sec 5.3). Streams are looked up,
+    /// listed and given their NMOS ids by name, and one shared by two of them
+    /// would remove or re-point the wrong one, so a name made up here gets a
+    /// number when it is taken: a stream keeps its own after it is re-pointed.
+    /// Called with streamsMutex_ held.
+    std::string nameFor(const SDPSession& sdp) const;
 
     // Stream creation helpers
     std::unique_ptr<RTPReceiver> createReceiver(

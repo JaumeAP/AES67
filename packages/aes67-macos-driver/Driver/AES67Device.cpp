@@ -965,14 +965,16 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
         wanted.connectionAddress = *patch.multicastAddress;
     }
     if (patch.port.has_value()) wanted.port = *patch.port;
-    // What the stream will be called, which its receiver id is made from.
-    wanted.sessionName = StreamManager::localNameFor(wanted);
 
     // Channels assigned automatically: the controller says which stream, the
     // device says where it lands, and StreamManager persists both -- so the
     // subscription is still there after this machine restarts.
     const StreamID id = streamManager_->addStream(wanted);
     if (id.isNull()) return false;
+
+    // What the stream is called, which its receiver id is made from: not
+    // always what its session said.
+    if (const auto added = streamManager_->getStreamInfo(id)) wanted.sessionName = added->name;
 
     if (patch.senderId.has_value()) {
         std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
