@@ -42,6 +42,29 @@ HttpServer::Handler noHandler() {
     };
 }
 
+/// Serves from a thread beside the client, as its program's main loop does.
+class Serving {
+public:
+    template <typename Server>
+    explicit Serving(Server& server)
+        : loop_([this, &server] {
+              while (!over_) {
+                  server.service();
+                  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+              }
+          }) {}
+    ~Serving() {
+        over_ = true;
+        loop_.join();
+    }
+    Serving(const Serving&) = delete;
+    Serving& operator=(const Serving&) = delete;
+
+private:
+    std::atomic<bool> over_{false};  // before the thread that reads it
+    std::thread loop_;
+};
+
 } // namespace
 
 TEST_CASE("Port zero is answered with the port that was actually taken") {
@@ -117,23 +140,12 @@ TEST_CASE("A server that fails to start reports no port at all") {
 }
 
 TEST_CASE("A client that leaves or does not read ends neither server") {
-    // Each server is served from a thread beside the client, as its program's
-    // main loop does.
     const auto after = [](auto& server, bool (*client)(uint16_t, const std::string&),
                           const std::string& request) {
         std::string error;
         if (!server.start(0, error)) return false;
-        std::atomic<bool> over{false};
-        std::thread loop([&server, &over] {
-            while (!over) {
-                server.service();
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-        });
-        const bool good = client(server.port(), request);
-        over = true;
-        loop.join();
-        return good;
+        const Serving serving(server);
+        return client(server.port(), request);
     };
     for (const auto client : {AES67::TestSupport::outlivesAClientThatLeaves,
                               AES67::TestSupport::servesBesideAClientThatNeverReads}) {
@@ -161,6 +173,38 @@ TEST_CASE("A client that leaves or does not read ends neither server") {
                   return after(server, client, "DESCRIBE / RTSP/1.0\r\nCSeq: 1\r\n\r\n");
               }) == "");
     }
+}
+
+TEST_CASE("A request that does not come whole is not answered") {
+    using AES67::TestSupport::askOnce;
+    std::atomic<int> handled{0};
+    HttpServer http([&handled](const std::string&, const std::string&, const std::string&) {
+        ++handled;
+        return ApiResponse{200, "text/plain", "done"};
+    });
+    std::string error;
+    REQUIRE(http.start(0, error));
+    const Serving servingHttp(http);
+    // What is there of the body is JSON already.
+    const std::string patch = "PATCH /x HTTP/1.1\r\nContent-Length: ";
+    for (const std::string length : {"3", "70000", "-1"}) {
+        CAPTURE(length);
+        CHECK(askOnce(http.port(), patch + length + "\r\n\r\n{}") == "");
+    }
+    CHECK(askOnce(http.port(), "PATCH /x HTTP/1.1\nContent-Length: 3\n\n{}") == "");
+    CHECK(askOnce(http.port(), "GET /x HTTP/1.1\r\n") == "");
+    CHECK(handled.load() == 0);
+    CHECK(askOnce(http.port(), patch + "2\r\n\r\n{}") != "");
+    CHECK(askOnce(http.port(), "GET /x HTTP/1.1\n\n") != "");
+    CHECK(handled.load() == 2);
+
+    const SessionCatalogue catalogue;
+    RtspServer rtsp(catalogue);
+    REQUIRE(rtsp.start(0, error));
+    const Serving servingRtsp(rtsp);
+    const std::string describe = "DESCRIBE /by-name/Mic RTSP/1.0\r\nCSeq: 1\r\n";
+    CHECK(askOnce(rtsp.port(), describe) == "");
+    CHECK(askOnce(rtsp.port(), describe + "\r\n") != "");
 }
 
 TEST_CASE("The RTSP server forgets its port the same way") {

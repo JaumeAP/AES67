@@ -180,6 +180,14 @@ TEST_CASE("Malformed Requests Are Answered, Never Fatal") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("A request that does not come whole is not answered") {
+    RTSPServer server(0);
+    REQUIRE(server.start([] { return std::vector<RTSPPublishedStream>{}; }));
+    const std::string describe = "DESCRIBE /by-name/Mic RTSP/1.0\r\nCSeq: 1\r\n";
+    CHECK(TestSupport::askOnce(server.boundPort(), describe) == "");
+    CHECK(TestSupport::askOnce(server.boundPort(), describe + "\r\n") != "");
+}
+
 TEST_CASE("A client that leaves or does not read ends nothing") {
     const auto after = [](bool (*client)(uint16_t, const std::string&)) {
         return TestSupport::inOwnProcess([client] {

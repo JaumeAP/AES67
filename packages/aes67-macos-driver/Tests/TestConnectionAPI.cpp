@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -643,6 +644,32 @@ TEST_CASE("The same answers come back over a real socket") {
 
     fixture.server.stop();
     CHECK_FALSE(fixture.server.isRunning());
+}
+
+TEST_CASE("A patch that does not come whole changes nothing") {
+    std::atomic<int> patched{0};
+    ConnectionAPIServer server(0);
+    REQUIRE(server.start([] { return std::vector<ConnectionSender>{}; },
+                         [] { return std::vector<ConnectionReceiver>{testReceiver()}; },
+                         [&patched](const std::string&, const ConnectionPatch&) {
+                             ++patched;
+                             return true;
+                         }));
+    // What is there of the body is a whole patch already.
+    const std::string body = R"({"master_enable":false,)"
+                             R"("activation":{"mode":"activate_immediate"}})";
+    const std::string patch = "PATCH " + base() + "/single/receivers/" + kReceiverId +
+                              "/staged HTTP/1.1\r\nContent-Length: ";
+    const std::string rest = "\r\n\r\n" + body;
+    for (const std::string& length :
+         {std::to_string(body.size() + 1), std::string("70000"), std::string("-1")}) {
+        CAPTURE(length);
+        CHECK(TestSupport::askOnce(server.boundPort(), patch + length + rest) == "");
+    }
+    CHECK(patched.load() == 0);
+    CHECK(TestSupport::askOnce(server.boundPort(),
+                               patch + std::to_string(body.size()) + rest) != "");
+    CHECK(patched.load() == 1);
 }
 
 TEST_CASE("A client that leaves or does not read ends nothing") {

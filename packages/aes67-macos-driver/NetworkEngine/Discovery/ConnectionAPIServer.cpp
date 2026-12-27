@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -39,8 +40,8 @@ constexpr int kSelectTimeoutMs = 250;   ///< how fast the accept loop notices st
 /// A client that connects and then says nothing is dropped. One thread
 /// serves every connection in turn, so without this a single open socket
 /// holds the whole API shut for as long as the peer cares to keep it
-/// (2026-09-04 audit); RTSPServer has had the same bound since it was written.
-/// The answer has as long, for a client that does not read it.
+/// (2026-09-04 audit). RTSPServer gives a whole request no more than that. The
+/// answer has as long, for a client that does not read it.
 constexpr int kClientTimeoutMs = 2000;
 /// And a ceiling on the whole request, not just on one silence: a peer that
 /// sends one byte every 1.9 s never trips the other, so 64 KiB of request at
@@ -683,12 +684,13 @@ void ConnectionAPIServer::Impl::serve(int client) {
     char chunk[4096];
     size_t headEnd = std::string::npos;
 
-    // Head first, then as much body as Content-Length says.
-    while (request.size() < kMaxRequestBytes) {
-        if (std::chrono::steady_clock::now() >= deadline) return;
+    // Head first, then as much body as Content-Length says. A request that does
+    // not come whole is not answered: half a patch can still read as one.
+    bool complete = false;
+    while (!complete && request.size() < kMaxRequestBytes) {
         const ssize_t n = receiveBefore(std::min(deadline, deadlineAfter(kClientTimeoutMs)), client,
                                         chunk, sizeof(chunk));
-        if (n <= 0) break;
+        if (n <= 0) return;
         request.append(chunk, static_cast<size_t>(n));
         headEnd = request.find("\r\n\r\n");
         if (headEnd == std::string::npos) continue;
@@ -701,12 +703,11 @@ void ConnectionAPIServer::Impl::serve(int client) {
         const size_t lengthAt = findHeader(head, "content-length");
         if (lengthAt != std::string::npos) {
             declared = std::strtol(head.c_str() + lengthAt, nullptr, 10);
-            if (declared < 0 || static_cast<size_t>(declared) > kMaxRequestBytes) declared = 0;
+            if (declared < 0 || static_cast<size_t>(declared) > kMaxRequestBytes) return;
         }
-        if (request.size() >= headEnd + 4 + static_cast<size_t>(declared)) break;
+        complete = request.size() >= headEnd + 4 + static_cast<size_t>(declared);
     }
-
-    if (headEnd == std::string::npos) return;
+    if (!complete) return;
 
     const std::string head = request.substr(0, headEnd);
     const std::string body = request.substr(headEnd + 4);

@@ -212,14 +212,15 @@ private:
 
         std::string request;
         char buffer[1024];
-        while (request.size() < RTSPServer::kMaxRequestBytes) {
+        bool complete = false;
+        while (!complete && request.size() < RTSPServer::kMaxRequestBytes) {
             const ssize_t got = receiveBefore(deadline, clientFd, buffer, sizeof(buffer));
             if (got <= 0) break;
             request.append(buffer, static_cast<size_t>(got));
-            if (request.find("\r\n\r\n") != std::string::npos) break;
-            if (request.find("\n\n") != std::string::npos) break; // lenient client
+            complete = request.find("\r\n\r\n") != std::string::npos ||
+                       request.find("\n\n") != std::string::npos;  // lenient client
         }
-        if (request.empty()) return;
+        if (!complete) return;  // cut short, its path may be half of one
 
         requestCount_.fetch_add(1, std::memory_order_relaxed);
 

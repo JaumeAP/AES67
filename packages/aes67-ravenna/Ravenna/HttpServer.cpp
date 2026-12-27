@@ -20,7 +20,7 @@ namespace {
 
 constexpr size_t kMaxRequestBytes = 65536;
 constexpr int kRequestTimeoutMs = 300;
-/// A ceiling on the whole connection, not just on one silent poll().
+/// A ceiling on the whole request, not just on one silence.
 /// kRequestTimeoutMs bounds how long a peer may say NOTHING; a peer that sends
 /// one byte just inside it never trips it, so 64 KiB of request was still
 /// hours inside this loop -- and this is the daemon's only thread, so its
@@ -88,6 +88,14 @@ std::string decodePath(const std::string& path) {
     return decoded;
 }
 
+/// Where the headers are over and the body begins, or npos. A line may end in
+/// a bare line feed (RFC 9112 sec 2.2).
+size_t endOfHeaders(const std::string& text) {
+    const auto blank = text.find("\r\n\r\n");
+    if (blank != std::string::npos) return blank + 4;
+    const auto bare = text.find("\n\n");
+    return bare != std::string::npos ? bare + 2 : std::string::npos;
+}
 
 }  // namespace
 
@@ -97,9 +105,8 @@ bool parseHttpRequest(const std::string& text, std::string& method, std::string&
     path.clear();
     body.clear();
 
-    const auto blank = text.find("\r\n\r\n");
-    const size_t headerEnd = blank != std::string::npos ? blank + 4 : text.find("\n\n") + 2;
-    if (blank == std::string::npos && text.find("\n\n") == std::string::npos) return false;
+    const size_t headerEnd = endOfHeaders(text);
+    if (headerEnd == std::string::npos) return false;
 
     std::istringstream stream(text.substr(0, headerEnd));
     std::string line;
@@ -201,7 +208,10 @@ size_t HttpServer::service() {
 
         const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
 
-        while (text.size() < kMaxRequestBytes) {
+        // One that does not come whole is not answered: half a patch can still
+        // read as one.
+        bool complete = false;
+        while (!complete && text.size() < kMaxRequestBytes) {
             char buffer[2048];
             const ssize_t received =
                 receiveBefore(std::min(deadline, deadlineAfter(kRequestTimeoutMs)), client, buffer,
@@ -209,15 +219,15 @@ size_t HttpServer::service() {
             if (received <= 0) break;
             text.append(buffer, static_cast<size_t>(received));
 
-            const auto blank = text.find("\r\n\r\n");
-            if (blank == std::string::npos) continue;
+            const size_t headerEnd = endOfHeaders(text);
+            if (headerEnd == std::string::npos) continue;
 
             if (expectedBody == std::string::npos) {
                 // Content-Length decides when a PATCH is complete: without it
                 // the loop would wait for the timeout on every request that
                 // has a body.
                 expectedBody = 0;
-                const std::string headers = text.substr(0, blank);
+                const std::string headers = text.substr(0, headerEnd);
                 const auto at = headers.find("Content-Length:");
                 const auto atLower = headers.find("content-length:");
                 const auto found = at != std::string::npos ? at : atLower;
@@ -226,10 +236,10 @@ size_t HttpServer::service() {
                         std::strtoul(headers.c_str() + found + 15, nullptr, 10));
                 }
             }
-            if (text.size() >= blank + 4 + expectedBody) break;
+            complete = text.size() - headerEnd >= expectedBody;
         }
 
-        if (!text.empty()) {
+        if (complete) {
             answer(client, text);
             ++answered;
         }

@@ -26,7 +26,7 @@ constexpr size_t kMaxRequestBytes = 8192;
 /// Long enough for a device on the same link, short enough that a connection
 /// that says nothing cannot hold the loop.
 constexpr int kRequestTimeoutMs = 200;
-/// A ceiling on the whole connection, not just on one silent poll(): a peer
+/// A ceiling on the whole request, not just on one silence: a peer
 /// sending one byte just inside kRequestTimeoutMs never trips it, and this
 /// loop serves one connection at a time.
 constexpr int kRequestDeadlineMs = 5000;
@@ -121,7 +121,7 @@ size_t RtspServer::service() {
             if (hasCompleteHeaders(text)) break;
         }
 
-        if (!text.empty()) {
+        if (hasCompleteHeaders(text)) {  // cut short, its path may be half of one
             answer(client, text);
             ++answered;
         }
