@@ -101,6 +101,16 @@ TEST_CASE("A URL that is not one is refused, not repaired") {
     CHECK(split("rtsp://h/x%20y").parsed);
 }
 
+TEST_CASE("Only the path of a URL is escaped before its host is looked up") {
+    // The resolver is given the name as it was written: "%C3%BC" is no name.
+    const RTSPClient international("rtsp://m\xC3\xBCnchen.local:8554/by-name/Studio Mic");
+    REQUIRE(international.hasUsableURL());
+    CHECK(international.host() == "m\xC3\xBCnchen.local");
+
+    // Escaping a blank in a host would make a name of something that is not.
+    CHECK_FALSE(RTSPClient("rtsp://studio mic/x").hasUsableURL());
+}
+
 TEST_CASE("Header names are found whatever their case") {
     // RFC 2326 sec 4.2: "Field names are case-insensitive".
     const auto response = RTSPClient::parseResponse(

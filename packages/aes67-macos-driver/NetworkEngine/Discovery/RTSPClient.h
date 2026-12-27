@@ -98,6 +98,9 @@ public:
     // is ever sent.
     bool hasUsableURL() const { return !host_.empty(); }
 
+    // The host requests go to, as it is handed to the resolver.
+    const std::string& host() const { return host_; }
+
     // Check if connected
     bool isConnected() const { return socket_ >= 0; }
 

@@ -88,17 +88,27 @@ std::string encodeRequestURL(const std::string& text) {
 // Constructor
 //
 RTSPClient::RTSPClient(const std::string& url)
-    : url_(encodeRequestURL(url))
+    : url_(url)
 {
-    // Encoded first: "/by-name/<node> <name>" is how these URLs are written by
-    // hand and by the daemon's convention, and a request line cannot carry the
-    // space. A refusal leaves host_ empty, and connect() stops.
+    // The path encoded first: "/by-name/<node> <name>" is how these URLs are
+    // written by hand and by the daemon's convention, and a request line cannot
+    // carry the space. Not the host yet: the resolver wants the name as it was
+    // written. A refusal leaves host_ empty, and connect() stops.
+    const size_t authority = url.find("://");
+    const size_t pathStart =
+        authority == std::string::npos ? std::string::npos : url.find('/', authority + 3);
+    if (pathStart != std::string::npos) {
+        url_ = url.substr(0, pathStart) + encodeRequestURL(url.substr(pathStart));
+    }
     std::string path;  // each request is given its own
     if (parseURL(url_, host_, port_, path)) {
         // Lower case is how a scheme is written, whatever case it is read in
         // (RFC 3986 sec 3.1), and this one goes out on a request line.
         url_.replace(0, kScheme.size(), kScheme);
     }
+    // Now the host too, for that same line: a URL has no byte above 0x7F in it
+    // (RFC 3986 sec 3.2.2). What is already encoded stays as it is.
+    url_ = encodeRequestURL(url_);
 }
 
 //
