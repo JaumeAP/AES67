@@ -5,8 +5,7 @@
 // The half of IEEE 1588-2008 that needs a socket, a thread or the passing of
 // time: the requests a running slave really sends, the masters it gives up,
 // and what this driver's own master answers and defers to. What a slave
-// computes from the messages needs none of that and is in
-// TestPTPMasterBoxInterop.
+// computes from the messages needs none of that and is in TestPTPSlave.
 //
 // TestPTPLoopback runs our master against our slave, so a mistake both share
 // passes there, and both clocks being the same one its delay is noise. Here
@@ -179,7 +178,7 @@ PTPMasterConfig masterOn(uint16_t port) {
 
 TEST_CASE("The request that goes out is the one whose answer is taken") {
     // Socket and all: a real Delay_Req, and t3 taken from this machine's clock
-    // as it leaves. The arithmetic itself is TestPTPMasterBoxInterop's.
+    // as it leaves. The arithmetic itself is TestPTPSlave's.
     PTPSlave slave(slaveOn(10431));
     REQUIRE(slave.start());
     const uint64_t t3 = untilFirstDelayReq(slave);

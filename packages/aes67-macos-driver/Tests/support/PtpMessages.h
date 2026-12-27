@@ -11,6 +11,7 @@
 //
 #pragma once
 
+#include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
 #include <array>
@@ -208,6 +209,12 @@ inline void deliverSyncPair(PTPSlave& slave, const ClockId& clockId, uint16_t se
                             uint64_t t1Ns, uint64_t t2Ns, uint8_t portNumber = 1) {
     deliverEvent(slave, fromPort(sync(clockId, sequenceId), portNumber), t2Ns);
     deliverGeneral(slave, fromPort(followUp(clockId, sequenceId, t1Ns), portNumber));
+}
+
+inline PTPDiagnostics diagnosticsOf(const PTPSlave& slave) {
+    PTPDiagnostics diag;
+    slave.updateDiagnostics(diag);
+    return diag;
 }
 
 }  // namespace AES67::Testing
