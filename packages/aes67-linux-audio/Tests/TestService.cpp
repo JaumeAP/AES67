@@ -179,8 +179,8 @@ TEST_CASE("The description names the grandmaster, and is another when that is an
     CaptureEngine engine(std::make_unique<FakeCapture>(CardSettings{},
                                                        std::make_shared<FakeDevice>()));
     FakeClock clock({ClockState::Locked, kGrandmaster, 0, ""});
-    SenderStream stream(sender("Named", "239.255.80.3", {0, 1}), 0, engine, rings, "127.0.0.1",
-                        5, clock);
+    SenderStream stream(sender("Named", "239.255.80.3", {0, 1}), {0, 1}, engine, rings,
+                        "127.0.0.1", 5, clock);
     CHECK(stream.announcement().empty());
     stream.tick(SenderStream::Clock::now());
     const auto first = SDPParser::parseString(stream.announcement());
@@ -343,6 +343,58 @@ TEST_CASE("Another configuration changes the streams that differ and no other") 
     CHECK(service.apply(next));
     CHECK(within(5.0, tick, [&] { return packetsOf("Stays") > 100; }));
     CHECK(packetsOf("Stays") < 1000);
+}
+
+TEST_CASE("A sender that finds no rings side by side does not disturb the others") {
+    // All 128 rings, and then the eight of two senders that were not neighbours.
+    Bench bench;
+    std::vector<SenderSettings> senders;
+    for (int i = 0; i < 32; ++i) {
+        senders.push_back(sender("Sender " + std::to_string(i),
+                                 "239.255.81." + std::to_string(i + 1), {0, 1, 2, 3}));
+    }
+    bench.settings.senders = senders;
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    const auto least = [&] {
+        uint64_t packets = UINT64_MAX;
+        for (const auto& one : service.status().senders) packets = std::min(packets, one.packets);
+        return packets;
+    };
+    REQUIRE(within(10.0, tick, [&] { return least() > 1000; }));
+
+    Settings next = bench.settings;
+    next.senders.erase(next.senders.begin() + 3);
+    next.senders.erase(next.senders.begin() + 1);
+    next.senders.push_back(sender("Wide", "239.255.81.100", {0, 1, 2, 3, 0, 1, 2, 3}));
+    CHECK_FALSE(service.apply(next));
+    tick();
+    const auto status = service.status();
+    REQUIRE(status.senders.size() == 31);
+    for (const auto& one : status.senders) {
+        CHECK(one.state == "sending");
+        if (one.name != "Wide") CHECK(one.packets > 1000);
+    }
+}
+
+TEST_CASE("What is sent from rings that are apart arrives on the right channels") {
+    Bench bench;
+    bench.settings.senders = {sender("A", "239.255.80.14", {0}), sender("B", "239.255.80.15", {1}),
+                              sender("C", "239.255.80.16", {2})};
+    const auto wide = sender("Wide", "239.255.80.17", {3, 1});
+    const DescriptionFile file(wide);
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    REQUIRE(within(5.0, tick, [&] {
+        return stateOf(service.status().senders, "C") == "sending";
+    }));
+    Settings next = bench.settings;
+    next.senders = {bench.settings.senders[1], wide};
+    next.receivers = {receiver("Back", file.path, {{0, 0}, {1, 1}})};
+    service.apply(next);
+    const bool plays = within(15.0, tick, [&] { return bench.plays(0, 3) && bench.plays(1, 1); });
+    if (noMulticast(service)) return;
+    CHECK(plays);
 }
 
 TEST_CASE("An interface without an address is waited for") {

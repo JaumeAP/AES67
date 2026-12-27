@@ -14,14 +14,13 @@ constexpr int kTimesLevel = 2;
 
 }  // namespace
 
-CaptureStream::CaptureStream(Rings& rings, size_t firstRing, std::vector<size_t> cardChannels,
-                             unsigned rate, size_t packetFrames)
+CaptureStream::CaptureStream(Rings& rings, std::vector<size_t> ringNumbers,
+                             std::vector<size_t> cardChannels, unsigned rate, size_t packetFrames)
     : rings_(rings),
+      ringNumbers_(std::move(ringNumbers)),
       cardChannels_(std::move(cardChannels)),
       rate_(rate),
-      packetFrames_(packetFrames) {
-    for (size_t i = 0; i < cardChannels_.size(); ++i) ringNumbers_.push_back(firstRing + i);
-}
+      packetFrames_(packetFrames) {}
 
 void CaptureStream::prepare(const CardFormat& card) {
     card_ = card;

@@ -47,10 +47,11 @@ SDPSession describeSender(const SenderSettings& settings, const std::string& int
     return session;
 }
 
-SenderStream::SenderStream(SenderSettings settings, size_t firstRing, CaptureEngine& engine,
-                           Rings& rings, std::string interfaceIP, int domain, StreamClock& clock)
+SenderStream::SenderStream(SenderSettings settings, std::vector<size_t> ringNumbers,
+                           CaptureEngine& engine, Rings& rings, std::string interfaceIP, int domain,
+                           StreamClock& clock)
     : settings_(std::move(settings)),
-      firstRing_(firstRing),
+      ringNumbers_(std::move(ringNumbers)),
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),
@@ -90,7 +91,8 @@ void SenderStream::announce(const std::string& grandmaster) {
 void SenderStream::start(const ClockStatus& clock) {
     error_.clear();
     const uint32_t frames = PacketBudget::framesPerPacket(settings_.rate, settings_.ptimeUs, 0);
-    capture_ = std::make_unique<CaptureStream>(rings_, firstRing_, settings_.channels,
+    emptyRings(rings_, ringNumbers_);  // or what another stream left there goes out first
+    capture_ = std::make_unique<CaptureStream>(rings_, ringNumbers_, settings_.channels,
                                                settings_.rate, frames);
     if (!engine_.add(*capture_)) {
         capture_.reset();
@@ -102,8 +104,11 @@ void SenderStream::start(const ClockStatus& clock) {
     mapping.streamID = StreamID::generate();
     mapping.streamName = settings_.name;
     mapping.streamChannelCount = static_cast<uint16_t>(settings_.channels.size());
-    mapping.deviceChannelStart = static_cast<uint16_t>(firstRing_);
     mapping.deviceChannelCount = mapping.streamChannelCount;
+    for (size_t i = 0; i < ringNumbers_.size(); ++i) {
+        mapping.routes.push_back(
+            {static_cast<uint16_t>(i), static_cast<uint16_t>(ringNumbers_[i])});
+    }
     transmitter_ = std::make_unique<RTPTransmitter>(
         describeSender(settings_, interfaceIP_, domain_, clock.grandmaster, 1), mapping, rings_,
         interfaceIP_, 0, kMediaDscp, clock_.reference());

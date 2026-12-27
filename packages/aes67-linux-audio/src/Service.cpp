@@ -83,36 +83,24 @@ void Service::matchReceivers() {
     }
 }
 
-std::optional<size_t> Service::freeRings(size_t count) const {
+std::vector<size_t> Service::freeRings(size_t count) const {
     std::vector<bool> taken(std::tuple_size_v<Rings>);
     for (const auto& sender : senders_) {
-        std::fill_n(taken.begin() + static_cast<std::ptrdiff_t>(sender->firstRing()),
-                    sender->settings().channels.size(), true);
+        for (const size_t ring : sender->ringNumbers()) taken[ring] = true;
     }
-    const auto at = std::search_n(taken.begin(), taken.end(), static_cast<long>(count), false);
-    if (at == taken.end()) return std::nullopt;
-    return static_cast<size_t>(at - taken.begin());
+    std::vector<size_t> free;
+    for (size_t ring = 0; ring < taken.size() && free.size() < count; ++ring) {
+        if (!taken[ring]) free.push_back(ring);
+    }
+    return free;
 }
 
 void Service::matchSenders() {
-    const auto make = [&](const SenderSettings& settings, size_t firstRing) {
-        return std::make_unique<SenderStream>(settings, firstRing, *capture_, *captureRings_,
-                                              address_, settings_.clock.domain, *clock_);
-    };
+    // There are enough rings: the configuration has no more channels than that.
     for (const auto& settings : missingAfterRemoving(senders_, settings_.senders)) {
-        if (const auto first = freeRings(settings.channels.size())) {
-            senders_.push_back(make(settings, *first));
-            continue;
-        }
-        // Enough rings, the configuration saw to that, but not side by side:
-        // from the start, in order, they fit.
-        senders_.clear();
-        size_t next = 0;
-        for (const SenderSettings& each : settings_.senders) {
-            senders_.push_back(make(each, next));
-            next += each.channels.size();
-        }
-        return;
+        senders_.push_back(std::make_unique<SenderStream>(
+            settings, freeRings(settings.channels.size()), *capture_, *captureRings_, address_,
+            settings_.clock.domain, *clock_));
     }
 }
 

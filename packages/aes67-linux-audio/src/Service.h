@@ -72,7 +72,7 @@ private:
     void stopNetwork();
     void matchReceivers();
     void matchSenders();
-    std::optional<size_t> freeRings(size_t count) const;
+    std::vector<size_t> freeRings(size_t count) const;
 
     Settings settings_;
     ServiceParts parts_;

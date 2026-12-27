@@ -341,7 +341,7 @@ TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
     for (const double ppm : {100.0, -100.0}) {
         auto rings = makeRings();
         Transmitter transmitter{*rings, 8, 2, 48, ppm};
-        CaptureStream stream(*rings, 8, {2, 0}, 48000, 48);
+        CaptureStream stream(*rings, {8, 9}, {2, 0}, 48000, 48);
         stream.prepare(cardOf(48000, 3, 256));
         std::vector<float> interleaved(256 * 3);
         const int periods = 600 * 48000 / 256;
@@ -373,7 +373,7 @@ TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
 TEST_CASE("Channels that a dry ring left a packet apart are together again before audio goes in") {
     auto rings = makeRings();
     Transmitter transmitter{*rings, 0, 2, 48};
-    CaptureStream stream(*rings, 0, {0, 1}, 48000, 48);
+    CaptureStream stream(*rings, {0, 1}, {0, 1}, 48000, 48);
     stream.prepare(cardOf(48000, 2, 256));
     std::vector<float> interleaved(512);
     size_t position = 0;
@@ -419,7 +419,7 @@ TEST_CASE("The ring covers for a card thread as late as the card's own buffer al
     const auto dryWhenLate = [](size_t late) {
         auto rings = makeRings();
         Transmitter transmitter{*rings, 0, 1, 48};
-        CaptureStream stream(*rings, 0, {0}, 48000, 48);
+        CaptureStream stream(*rings, {0}, {0}, 48000, 48);
         CardFormat card = cardOf(48000, 1, 256);
         card.buffer = 1024;
         stream.prepare(card);
@@ -446,7 +446,7 @@ TEST_CASE("The ring covers for a card thread as late as the card's own buffer al
 TEST_CASE("Between two rates on the way out as well") {
     auto rings = makeRings();
     Transmitter transmitter{*rings, 0, 1, 48};
-    CaptureStream stream(*rings, 0, {0}, 48000, 48);
+    CaptureStream stream(*rings, {0}, {0}, 48000, 48);
     stream.prepare(cardOf(44100, 1, 256));
     std::vector<float> in(256);
     for (int period = 1; period <= 60 * 44100 / 256; ++period) {

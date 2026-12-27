@@ -30,9 +30,9 @@ namespace AES67::LinuxAudio {
 class CaptureStream {
 public:
     /// Channel i of the stream is the card's `cardChannels[i]` and goes into
-    /// ring `firstRing` + i, which is this stream's alone: two streams may
-    /// send the same channel of the card.
-    CaptureStream(Rings& rings, size_t firstRing, std::vector<size_t> cardChannels,
+    /// ring `ringNumbers[i]`, which is this stream's alone: two streams may
+    /// send the same channel of the card. As many of the one as of the other.
+    CaptureStream(Rings& rings, std::vector<size_t> ringNumbers, std::vector<size_t> cardChannels,
                   unsigned rate, size_t packetFrames);
 
     /// For this card. Allocates; while the audio thread does not know the

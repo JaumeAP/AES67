@@ -18,6 +18,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace AES67::LinuxAudio {
 
@@ -31,9 +32,9 @@ class SenderStream {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /// Rings `firstRing` and on, one for each channel, are this stream's.
-    SenderStream(SenderSettings settings, size_t firstRing, CaptureEngine& engine, Rings& rings,
-                 std::string interfaceIP, int domain, StreamClock& clock);
+    /// The rings of these numbers, one for each channel, are this stream's.
+    SenderStream(SenderSettings settings, std::vector<size_t> ringNumbers, CaptureEngine& engine,
+                 Rings& rings, std::string interfaceIP, int domain, StreamClock& clock);
     ~SenderStream();
     SenderStream(const SenderStream&) = delete;
     SenderStream& operator=(const SenderStream&) = delete;
@@ -41,7 +42,7 @@ public:
     void tick(Clock::time_point now);
 
     const SenderSettings& settings() const { return settings_; }
-    size_t firstRing() const { return firstRing_; }
+    const std::vector<size_t>& ringNumbers() const { return ringNumbers_; }
     StreamStatus status() const;
 
     /// What is announced, empty while nothing is.
@@ -53,7 +54,7 @@ private:
     void announce(const std::string& grandmaster);
 
     SenderSettings settings_;
-    size_t firstRing_;
+    std::vector<size_t> ringNumbers_;
     CaptureEngine& engine_;
     Rings& rings_;
     std::string interfaceIP_;
