@@ -94,7 +94,8 @@ public:
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     /// What is on the network, sweeping what has gone quiet as it reads --
-    /// the same shape as SAPListener::getDiscoveredStreams().
+    /// the same shape as SAPListener::getDiscoveredStreams(). A session with
+    /// no name of its own has its address and port in sessionName.
     std::vector<DiscoveredSessionEntry> sessions(
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
 

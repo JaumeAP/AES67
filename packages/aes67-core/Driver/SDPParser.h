@@ -105,6 +105,11 @@ struct SDPSession {
     /// space of "s= " as received; see SDPFields::isMeaningfulSessionName().
     bool isNamed() const { return SDPFields::isMeaningfulSessionName(sessionName); }
 
+    /// What to call the session: its name, or where it is sent when it has none.
+    std::string label() const {
+        return SDPFields::sessionLabel(sessionName, connectionAddress, port);
+    }
+
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;
