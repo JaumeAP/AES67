@@ -21,6 +21,7 @@
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/JsonEscape.h"
 #include "Ravenna/HTTPClient.h"
+#include "support/RudeClient.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -642,6 +643,27 @@ TEST_CASE("The same answers come back over a real socket") {
 
     fixture.server.stop();
     CHECK_FALSE(fixture.server.isRunning());
+}
+
+TEST_CASE("A client that leaves or does not read ends nothing") {
+    const auto after = [](bool (*client)(uint16_t, const std::string&)) {
+        return TestSupport::inOwnProcess([client] {
+            ConnectionAPIServer server(0);
+            const bool started = server.start(
+                [] {
+                    ConnectionSender sender = testSender();
+                    sender.sdp.assign(TestSupport::kLongAnswer, 'a');
+                    return std::vector<ConnectionSender>{sender};
+                },
+                [] { return std::vector<ConnectionReceiver>{}; },
+                [](const std::string&, const ConnectionPatch&) { return true; });
+            return started && client(server.boundPort(), "GET " + base() + "/single/senders/" +
+                                                             kSenderId +
+                                                             "/transportfile HTTP/1.1\r\n\r\n");
+        });
+    };
+    CHECK(after(TestSupport::outlivesAClientThatLeaves) == "");
+    CHECK(after(TestSupport::servesBesideAClientThatNeverReads) == "");
 }
 
 TEST_CASE("paths outside the connection API go to the fallback router") {

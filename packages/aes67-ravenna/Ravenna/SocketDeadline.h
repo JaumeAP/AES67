@@ -27,6 +27,11 @@ inline SocketDeadline deadlineAfter(int timeoutMs) {
     return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 }
 
+/// For a connected socket the two functions below are to be used on: it does not
+/// block, and sending to somebody who has gone is an error and not a SIGPIPE.
+/// connectTo() does it; a server does it with what accept() gives.
+void prepareSocket(int fd);
+
 /// Looks the host up and connects to it over TCP, with a socket that does not
 /// block, for the two functions below. -1 with the reason in `error` when there
 /// is no connection within `timeoutMs`, which count from the end of the lookup;

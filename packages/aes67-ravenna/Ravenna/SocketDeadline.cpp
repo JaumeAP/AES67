@@ -28,7 +28,8 @@ int millisecondsLeft(SocketDeadline deadline) {
 
 /// A send to somebody who has closed the connection raises SIGPIPE, which ends
 /// the program, and for the driver that is the system's audio daemon. Linux
-/// leaves it out for one send, macOS for the socket.
+/// leaves it out for one send, macOS for the socket, in prepareSocket(): not
+/// every version of it knows the flag.
 #ifdef MSG_NOSIGNAL
 constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
@@ -56,18 +57,13 @@ bool readyBefore(SocketDeadline deadline, int fd, short events) {
 int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t length) {
     const int fd = ::socket(address->sa_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-#ifdef SO_NOSIGPIPE
-    const int on = 1;  // see kSendFlags
-    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-#endif
 
     // A host that answers nothing at all -- unplugged, firewalled, an address
     // with nobody behind it -- takes the operating system's own retry
     // sequence, over a minute, and whatever asked for this waits the whole of
     // it. So the connect is made non-blocking and waited for no longer than
-    // the rest of the exchange. It stays so: macOS does not honour
-    // MSG_DONTWAIT on a send, which would then wait for whoever reads.
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    // the rest of the exchange.
+    prepareSocket(fd);
     bool connected = ::connect(fd, address, length) == 0;
     if (!connected && errno == EINPROGRESS && readyBefore(deadline, fd, POLLOUT)) {
         // Writable is not the same as connected: the error has to be read
@@ -84,6 +80,16 @@ int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t le
 }
 
 } // namespace
+
+void prepareSocket(int fd) {
+    // Not a flag of each send: macOS does not honour MSG_DONTWAIT there, and
+    // would wait for whoever does not read.
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    const int on = 1;  // see kSendFlags
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+}
 
 int connectTo(const std::string& host, uint16_t port, int timeoutMs, SocketDeadline& deadline,
               std::string& error) {

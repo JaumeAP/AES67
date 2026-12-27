@@ -1,6 +1,7 @@
 #include "Ravenna/ListenSocket.h"
 #include "Ravenna/HttpServer.h"
 #include "Ravenna/ApiReplies.h"
+#include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -8,8 +9,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -25,6 +26,8 @@ constexpr int kRequestTimeoutMs = 300;
 /// hours inside this loop -- and this is the daemon's only thread, so its
 /// whole main loop waits with it.
 constexpr int kRequestDeadlineMs = 10000;
+/// And one for the answer, for a client that does not read it.
+constexpr int kAnswerTimeoutMs = 1000;
 
 std::string statusTextFor(int status) {
     switch (status) {
@@ -175,7 +178,8 @@ void HttpServer::answer(int client, const std::string& text) {
         response = buildHttpResponse(answer.status, answer.contentType, answer.body);
     }
 
-    ::send(client, response.data(), response.size(), 0);
+    // Whoever went away or does not read goes without the rest.
+    (void)sendBefore(deadlineAfter(kAnswerTimeoutMs), client, response.data(), response.size());
 }
 
 size_t HttpServer::service() {
@@ -190,22 +194,18 @@ size_t HttpServer::service() {
 
         const int client = ::accept(listener_, nullptr, nullptr);
         if (client < 0) break;
+        prepareSocket(client);
 
         std::string text;
         size_t expectedBody = std::string::npos;
 
-        const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::milliseconds(kRequestDeadlineMs);
+        const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
 
         while (text.size() < kMaxRequestBytes) {
-            if (std::chrono::steady_clock::now() >= deadline) break;
-            struct pollfd reading {};
-            reading.fd = client;
-            reading.events = POLLIN;
-            if (::poll(&reading, 1, kRequestTimeoutMs) <= 0) break;
-
             char buffer[2048];
-            const ssize_t received = ::recv(client, buffer, sizeof(buffer), 0);
+            const ssize_t received =
+                receiveBefore(std::min(deadline, deadlineAfter(kRequestTimeoutMs)), client, buffer,
+                              sizeof(buffer));
             if (received <= 0) break;
             text.append(buffer, static_cast<size_t>(received));
 

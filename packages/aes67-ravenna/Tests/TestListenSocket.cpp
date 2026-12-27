@@ -19,13 +19,17 @@
 #include "Ravenna/ListenSocket.h"
 #include "Ravenna/RtspServer.h"
 #include "Ravenna/SessionCatalogue.h"
+#include "support/RudeClient.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 
 using namespace AES67::Ravenna;
 
@@ -110,6 +114,53 @@ TEST_CASE("A server that fails to start reports no port at all") {
     CHECK_FALSE(second.start(taken, secondError));
     CHECK(second.port() == 0);
     CHECK_FALSE(secondError.empty());
+}
+
+TEST_CASE("A client that leaves or does not read ends neither server") {
+    // Each server is served from a thread beside the client, as its program's
+    // main loop does.
+    const auto after = [](auto& server, bool (*client)(uint16_t, const std::string&),
+                          const std::string& request) {
+        std::string error;
+        if (!server.start(0, error)) return false;
+        std::atomic<bool> over{false};
+        std::thread loop([&server, &over] {
+            while (!over) {
+                server.service();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        const bool good = client(server.port(), request);
+        over = true;
+        loop.join();
+        return good;
+    };
+    for (const auto client : {AES67::TestSupport::outlivesAClientThatLeaves,
+                              AES67::TestSupport::servesBesideAClientThatNeverReads}) {
+        CAPTURE(client == AES67::TestSupport::outlivesAClientThatLeaves);
+        CHECK(AES67::TestSupport::inOwnProcess([&after, client] {
+                  HttpServer server(
+                      [](const std::string&, const std::string&, const std::string&) {
+                          return ApiResponse{200, "text/plain",
+                                             std::string(AES67::TestSupport::kLongAnswer, 'a')};
+                      });
+                  return after(server, client, "GET / HTTP/1.1\r\n\r\n");
+              }) == "");
+        CHECK(AES67::TestSupport::inOwnProcess([&after, client] {
+                  RavennaSession session;
+                  session.name = "Long";
+                  session.path = "/";
+                  session.sdp = AES67::SDPParser::createDefaultTxSession(
+                      std::string(AES67::TestSupport::kLongAnswer, 'a'), "192.0.2.10",
+                      "239.69.0.1", 5004, 2, 48000, "L24");
+                  session.mapping.deviceChannelCount = 2;
+                  SessionCatalogue catalogue;
+                  std::string error;
+                  if (!catalogue.add(session, error)) return false;
+                  RtspServer server(catalogue);
+                  return after(server, client, "DESCRIBE / RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+              }) == "");
+    }
 }
 
 TEST_CASE("The RTSP server forgets its port the same way") {

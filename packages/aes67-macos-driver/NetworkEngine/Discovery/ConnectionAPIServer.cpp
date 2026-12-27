@@ -10,6 +10,7 @@
 #include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
+#include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -39,13 +40,13 @@ constexpr int kSelectTimeoutMs = 250;   ///< how fast the accept loop notices st
 /// serves every connection in turn, so without this a single open socket
 /// holds the whole API shut for as long as the peer cares to keep it
 /// (2026-09-04 audit); RTSPServer has had the same bound since it was written.
+/// The answer has as long, for a client that does not read it.
 constexpr int kClientTimeoutMs = 2000;
-/// And a ceiling on the whole connection, not just on one silent recv().
-/// SO_RCVTIMEO bounds how long a peer may say NOTHING; a peer that sends one
-/// byte every 1.9 s never trips it, so 64 KiB of request at 4 KiB a read was
-/// still some 36 hours inside serve() -- during which this thread answers no
-/// other IS-04 or IS-05 request, and stop() joins it before closing the
-/// listener, so driver teardown waits with it.
+/// And a ceiling on the whole request, not just on one silence: a peer that
+/// sends one byte every 1.9 s never trips the other, so 64 KiB of request at
+/// 4 KiB a read was still some 36 hours inside serve() -- during which this
+/// thread answers no other IS-04 or IS-05 request, and stop() joins it before
+/// closing the listener, so driver teardown waits with it.
 constexpr int kRequestDeadlineMs = 10000;
 
 /// Offset of the value that follows a header name, matched without regard to
@@ -675,11 +676,8 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
 }
 
 void ConnectionAPIServer::Impl::serve(int client) {
-    struct timeval tv{kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000};
-    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(kRequestDeadlineMs);
+    prepareSocket(client);
+    const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
 
     std::string request;
     char chunk[4096];
@@ -688,7 +686,8 @@ void ConnectionAPIServer::Impl::serve(int client) {
     // Head first, then as much body as Content-Length says.
     while (request.size() < kMaxRequestBytes) {
         if (std::chrono::steady_clock::now() >= deadline) return;
-        const ssize_t n = ::recv(client, chunk, sizeof(chunk), 0);
+        const ssize_t n = receiveBefore(std::min(deadline, deadlineAfter(kClientTimeoutMs)), client,
+                                        chunk, sizeof(chunk));
         if (n <= 0) break;
         request.append(chunk, static_cast<size_t>(n));
         headEnd = request.find("\r\n\r\n");
@@ -753,14 +752,8 @@ void ConnectionAPIServer::Impl::serve(int client) {
         << "Access-Control-Max-Age: 3600\r\n";
     out << "Connection: close\r\n\r\n" << reply.body;
     const std::string answer = out.str();
-    // Loop: a transport file is comfortably larger than a socket buffer, and
-    // a short write truncated the response rather than failing it.
-    size_t sent = 0;
-    while (sent < answer.size()) {
-        const ssize_t wrote = ::send(client, answer.data() + sent, answer.size() - sent, 0);
-        if (wrote <= 0) return; // peer went away mid-response
-        sent += static_cast<size_t>(wrote);
-    }
+    // Whoever went away or does not read goes without the rest.
+    (void)sendBefore(deadlineAfter(kClientTimeoutMs), client, answer.data(), answer.size());
 }
 
 ConnectionAPIServer::ConnectionAPIServer(uint16_t port) : impl_(std::make_unique<Impl>(port)) {}

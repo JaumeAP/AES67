@@ -16,6 +16,7 @@
 #include "doctest.h"
 
 #include "support/LoopbackSocket.h"
+#include "support/RudeClient.h"
 
 #include "NetworkEngine/Discovery/RTSPServer.h"
 
@@ -177,6 +178,22 @@ TEST_CASE("Malformed Requests Are Answered, Never Fatal") {
 
     CHECK(server.get().requestCount() > 0);
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("A client that leaves or does not read ends nothing") {
+    const auto after = [](bool (*client)(uint16_t, const std::string&)) {
+        return TestSupport::inOwnProcess([client] {
+            RTSPServer server(0);
+            const bool started = server.start([] {
+                return std::vector<RTSPPublishedStream>{
+                    {"/", std::string(TestSupport::kLongAnswer, 'a')}};
+            });
+            return started &&
+                   client(server.boundPort(), "DESCRIBE / RTSP/1.0\r\nCSeq: 1\r\n\r\n");
+        });
+    };
+    CHECK(after(TestSupport::outlivesAClientThatLeaves) == "");
+    CHECK(after(TestSupport::servesBesideAClientThatNeverReads) == "");
 }
 
 TEST_CASE("Lifecycle Edges") {
