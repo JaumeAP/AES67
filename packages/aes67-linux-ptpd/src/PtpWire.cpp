@@ -33,7 +33,7 @@ void putTimestamp(uint8_t* p, uint64_t timeNs) {
 
 /// The 34 octets every message starts with. correctionField is left at zero:
 /// this is an ordinary clock at the top of the hierarchy, it corrects nothing
-/// it did not itself delay.
+/// it did not itself delay. A Delay_Resp is the exception, and writes its own.
 void putHeader(uint8_t* out, const PortContext& port, PTPMessageType type,
                uint16_t messageLength, uint16_t flags, uint16_t sequenceId,
                uint8_t controlField, int8_t logMessageInterval) {
@@ -63,6 +63,7 @@ bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
     out.messageLength = get16(data + 2);
     out.domainNumber = data[4];
     out.flagField = get16(data + 6);
+    out.correctionField = ptpReadCorrectionField(data);
     std::memcpy(out.sourcePortIdentity.clockIdentity.id.data(), data + 20, 8);
     out.sourcePortIdentity.portNumber = get16(data + 28);
     out.sequenceId = get16(data + 30);
@@ -129,7 +130,8 @@ size_t buildFollowUp(uint8_t* out, size_t capacity, const PortContext& port,
 
 size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
                       const PTPPortIdentity& requester, uint16_t sequenceId,
-                      int8_t logMinDelayReqInterval, uint64_t receiveTimeNs) {
+                      int8_t logMinDelayReqInterval, uint64_t receiveTimeNs,
+                      int64_t requestCorrectionField) {
     if (out == nullptr || capacity < kDelayRespSize) return 0;
 
     // sec 13.6: the sequenceId is the request's, not a counter of ours, and
@@ -138,6 +140,11 @@ size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
     putHeader(out, port, PTPMessageType::Delay_Resp,
               static_cast<uint16_t>(kDelayRespSize), kFlagPtpTimescale,
               sequenceId, kControlDelayResp, logMinDelayReqInterval);
+    // sec 11.3.2: the request's correctionField comes back in the answer. It
+    // is what the transparent clocks on the way here measured, the slave has
+    // no other way to learn it, and without it their residence time ends up
+    // in the slave's path delay.
+    ptpWriteCorrectionField(out, requestCorrectionField);
     putTimestamp(out + 34, receiveTimeNs);
     std::memcpy(out + 44, requester.clockIdentity.id.data(), 8);
     put16(out + 52, requester.portNumber);

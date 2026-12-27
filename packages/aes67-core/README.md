@@ -70,7 +70,7 @@ Three checks, and they answer different questions:
 
 | Check | Question |
 |---|---|
-| `ctest --test-dir build --output-on-failure` | does it still do what it did? 19 suites, one of them (`InteropSDP`) against a working implementation rather than against the RFC |
+| `ctest --test-dir build --output-on-failure` | does it still do what it did? The suites are listed in `CMakeLists.txt`, one of them (`InteropSDP`) against a working implementation rather than against the RFC |
 | `scripts/check-platform-free.sh` | is it still portable? fails on an Apple framework or a socket header anywhere, following includes |
 | `scripts/check-tidy.sh` | is it defective in a way nobody ran into yet? clang-tidy, defect checks only, with `.clang-tidy` deciding which of them fail rather than warn |
 

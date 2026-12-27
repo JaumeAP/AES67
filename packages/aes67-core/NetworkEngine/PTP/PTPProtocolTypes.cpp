@@ -1,7 +1,8 @@
 //
 // PTPProtocolTypes.cpp
 // AES67 core
-// The two members of PTPClockIdentity that are not one line.
+// The two members of PTPClockIdentity that are not one line, and the checks
+// and the correctionField arithmetic every receiver shares.
 //
 // They were in the macOS driver's PTPSlave.cpp, which is where the type was
 // first used. The type itself is declared here in the core, so every other
@@ -16,6 +17,30 @@
 #include <sstream>
 
 namespace AES67 {
+
+namespace {
+
+/// The octets a message of this type has at least (IEEE 1588-2008 sec 13.5 to
+/// 13.11), or 0 for a type nothing here reads.
+size_t ptpMinimumMessageLength(PTPMessageType type) {
+    switch (type) {
+        case PTPMessageType::Sync:
+        case PTPMessageType::Delay_Req:
+        case PTPMessageType::Follow_Up:
+            return 44;
+        case PTPMessageType::Delay_Resp:
+        case PTPMessageType::Pdelay_Req:
+        case PTPMessageType::Pdelay_Resp:
+        case PTPMessageType::Pdelay_Resp_FU:
+            return 54;
+        case PTPMessageType::Announce:
+            return 64;
+        default:
+            return 0;
+    }
+}
+
+}  // namespace
 
 std::string PTPClockIdentity::toString() const {
     std::ostringstream oss;
@@ -39,6 +64,49 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
     cid.id[6] = mac[4];
     cid.id[7] = mac[5];
     return cid;
+}
+
+PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
+    constexpr size_t kUpToMessageLength = 4;
+    constexpr uint8_t kVersion = 2;
+    if (data == nullptr || datagramLength < kUpToMessageLength) return PTPMessageCheck::Malformed;
+
+    const size_t minimum =
+        ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F));
+    if ((data[1] & 0x0F) != kVersion || minimum == 0) return PTPMessageCheck::NotOurs;
+
+    const size_t messageLength = (static_cast<size_t>(data[2]) << 8) | data[3];
+    if (messageLength < minimum || messageLength > datagramLength) {
+        return PTPMessageCheck::Malformed;
+    }
+
+    // The nanoseconds of the Timestamp at octet 34, after six of seconds.
+    const uint32_t nanoseconds = (static_cast<uint32_t>(data[40]) << 24) |
+                                 (static_cast<uint32_t>(data[41]) << 16) |
+                                 (static_cast<uint32_t>(data[42]) << 8) |
+                                 static_cast<uint32_t>(data[43]);
+    return nanoseconds < 1000000000U ? PTPMessageCheck::Ok : PTPMessageCheck::Malformed;
+}
+
+// Through uint64_t in both directions: shifting a negative int64_t left is
+// undefined before C++20, and half of all corrections are negative.
+int64_t ptpReadCorrectionField(const uint8_t* message) {
+    uint64_t bits = 0;
+    for (size_t i = 0; i < 8; ++i) bits = (bits << 8) | message[8 + i];
+    return static_cast<int64_t>(bits);
+}
+
+void ptpWriteCorrectionField(uint8_t* message, int64_t correctionField) {
+    uint64_t bits = static_cast<uint64_t>(correctionField);
+    for (size_t i = 0; i < 8; ++i) {
+        message[15 - i] = static_cast<uint8_t>(bits & 0xFF);
+        bits >>= 8;
+    }
+}
+
+int64_t ptpCorrectionToNanoseconds(int64_t first, int64_t second) {
+    const int64_t fractions = (first & 0xFFFF) + (second & 0xFFFF);
+    return (first >> 16) + (second >> 16) + (fractions >> 16);
 }
 
 }  // namespace AES67

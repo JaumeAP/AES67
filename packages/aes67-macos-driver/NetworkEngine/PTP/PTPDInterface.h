@@ -103,7 +103,16 @@ public:
     /// before start().
     PTPRole getRole() const;
 
+    /// What the in-process slave calls with each measurement, and with one
+    /// that is not valid when its master is gone, which takes the lock and the
+    /// offset away. Public so that a test can hand one in without a master.
+    void takeMeasurement(const PTPMeasurement& m);
+
 private:
+    /// No lock, and nothing left over from the master it was with: offset,
+    /// drift, identity, class or accuracy, here or in the diagnostics.
+    void clearLock();
+
     // Called by PTPSlave when new measurements arrive
     void onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,
                           double driftPpb, uint8_t clockClass,
