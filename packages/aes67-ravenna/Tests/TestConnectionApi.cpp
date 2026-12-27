@@ -704,7 +704,15 @@ TEST_CASE("A receiver's source_ip replaces the filter, and null takes any source
     const std::string named = fileAfterMoving(R"({"source_ip":"10.0.0.35"})");
     CHECK(named.find("a=source-filter: incl IN IP4 239.69.1.10 10.0.0.35\r\n") != std::string::npos);
 
+    // One of the file's own two, asked for by itself.
+    const std::string first = fileAfterMoving(R"({"source_ip":"192.168.1.50"})", &leg);
+    CHECK(first.find("a=source-filter: incl IN IP4 239.69.1.10 192.168.1.50\r\n") !=
+          std::string::npos);
+    CHECK(leg["source_ip"].asString() == "192.168.1.50");
+
     // Neither the group nor the source is touched: the filter is the file's.
+    CHECK(fileAfterMoving(R"({"source_ip":"auto"})")
+              .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
     CHECK(fileAfterMoving(R"({"interface_ip":"10.0.0.7"})")
               .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
     CHECK(fileAfterMoving(R"({"multicast_ip":"239.69.1.10"})")

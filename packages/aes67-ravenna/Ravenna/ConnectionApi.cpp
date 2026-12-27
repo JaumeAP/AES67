@@ -146,7 +146,11 @@ JsonObject legOf(const ConnectionState& state, bool forSender) {
 /// follows it for the same reason from the other end: the host is told which
 /// stream to take by being handed a transport file, so an override the file
 /// does not carry is an override the host never hears about.
-void followSdpToLeg(std::string& sdp, const JsonObject& leg) {
+///
+/// `sourceSaid` is whether a controller fixed the receiver's `source_ip`. The
+/// leg has room for one address, so for a file that lists several it cannot
+/// tell the first of them alone from the file left as it was.
+void followSdpToLeg(std::string& sdp, const JsonObject& leg, bool sourceSaid = false) {
     if (sdp.empty()) return;
     std::optional<SDPSession> session = SDPParser::parseString(sdp);
     if (!session) return;
@@ -166,9 +170,10 @@ void followSdpToLeg(std::string& sdp, const JsonObject& leg) {
     const auto source = leg.find("source_ip");
     if (forReceiver && source != leg.end()) {
         const std::string wanted = source->second.isString() ? source->second.asString() : "";
-        if (wanted != session->sourceAddress || (changed && wanted.empty())) {
+        if (sourceSaid || wanted != session->sourceAddress || (changed && wanted.empty())) {
+            const auto filed = session->sourceFilters;
             session->hearOnly(wanted);
-            changed = true;
+            changed = changed || session->sourceFilters != filed;
         }
     }
     const auto port = leg.find("destination_port");
@@ -480,6 +485,9 @@ bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionSta
                                      std::string& error) {
     JsonObject leg = legOf(state, /*forSender=*/false);
     resolveAutoLeg(leg, /*forSender=*/false, state.transportFile, interfaceAddress_);
+    const auto said = state.transportParams.find("source_ip");
+    const bool sourceSaid = said != state.transportParams.end() &&
+                            !(said->second.isString() && said->second.asString() == "auto");
     state.transportParams = leg;
 
     // The host is told which stream to take by being handed the file, so an
@@ -487,7 +495,7 @@ bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionSta
     // the host reads it. Without this a receiver staged onto a different group
     // than its SDP names reported the new one on /active and joined the old
     // one on the wire.
-    followSdpToLeg(state.transportFile, leg);
+    followSdpToLeg(state.transportFile, leg, sourceSaid);
 
     if (onActivation_ && !onActivation_(receiver.id, state.transportFile, state.masterEnable,
                                         error)) {
