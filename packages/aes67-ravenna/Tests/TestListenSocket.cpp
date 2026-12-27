@@ -20,6 +20,9 @@
 #include "Ravenna/RtspServer.h"
 #include "Ravenna/SessionCatalogue.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <string>
@@ -50,6 +53,23 @@ TEST_CASE("Port zero is answered with the port that was actually taken") {
     CHECK(error.empty());
 
     ::close(fd);
+}
+
+TEST_CASE("A socket for this host only is bound to the loopback, any other to every interface") {
+    const auto boundTo = [](ListenOn reach) {
+        uint16_t port = 0;
+        int fd = -1;
+        std::string error;
+        REQUIRE(openListenSocket(port, fd, error, nullptr, reach));
+        struct sockaddr_in address {};
+        socklen_t length = sizeof(address);
+        REQUIRE(::getsockname(fd, reinterpret_cast<struct sockaddr*>(&address), &length) == 0);
+        ::close(fd);
+        return ntohl(address.sin_addr.s_addr);
+    };
+    // RFC 1122 sec 3.2.1.3: 127/8 never leaves the host.
+    CHECK(boundTo(ListenOn::ThisHostOnly) == 0x7F000001U);
+    CHECK(boundTo(ListenOn::EveryInterface) == 0U);
 }
 
 TEST_CASE("A port that cannot be bound leaves nothing open and says why") {

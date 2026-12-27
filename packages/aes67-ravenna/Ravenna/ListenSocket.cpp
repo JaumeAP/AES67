@@ -10,7 +10,8 @@
 
 namespace AES67::Ravenna {
 
-bool openListenSocket(uint16_t& port, int& fd, std::string& error, const char* bindHint) {
+bool openListenSocket(uint16_t& port, int& fd, std::string& error, const char* bindHint,
+                      ListenOn reach) {
     fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         error = std::string("socket(): ") + std::strerror(errno);
@@ -22,7 +23,8 @@ bool openListenSocket(uint16_t& port, int& fd, std::string& error, const char* b
 
     struct sockaddr_in address {};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr = 
+        htonl(reach == ListenOn::ThisHostOnly ? INADDR_LOOPBACK : INADDR_ANY);
     address.sin_port = htons(port);
 
     if (::bind(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) < 0) {

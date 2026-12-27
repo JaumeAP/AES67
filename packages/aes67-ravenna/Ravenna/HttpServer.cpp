@@ -146,8 +146,8 @@ void HttpServer::stop() {
     port_ = 0;
 }
 
-bool HttpServer::start(uint16_t port, std::string& error) {
-    if (!openListenSocket(port, listener_, error)) {
+bool HttpServer::start(uint16_t port, std::string& error, ListenOn reach) {
+    if (!openListenSocket(port, listener_, error, nullptr, reach)) {
         // stop() rather than clearing the descriptor by hand: it is also what
         // puts port_ back to 0, and a server that failed to start must not
         // still answer port() with the one it had before -- that number goes
