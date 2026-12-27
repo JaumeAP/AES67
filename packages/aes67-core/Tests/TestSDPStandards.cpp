@@ -619,6 +619,16 @@ TEST_CASE("A refusal says which line it was and what it should have been") {
     CHECK(hostile.rfind("line \"c=?[2J\"", 0) == 0);
     CHECK(why("v=0\r\ns=A\r\nc=" + std::string(5000, 'x') + "\r\n").size() < 300);
 
+    // Cut between characters: this goes out in JSON, which has to be UTF-8.
+    std::string accented;
+    while (accented.size() < 500) accented += "\xC3\xA9";
+    for (const std::string pad : {"", "x"}) {
+        const std::string cut = why("v=0\r\ns=A\r\nc=" + pad + accented + "\r\n");
+        const size_t dots = cut.find("...");
+        REQUIRE(dots != std::string::npos);
+        CHECK(cut[dots - 1] == '\xA9');
+    }
+
     // Nothing to say about one that is accepted.
     std::string untouched = "before";
     CHECK(SDPParser::parseString(kSessionHead + kAudio, &untouched).has_value());

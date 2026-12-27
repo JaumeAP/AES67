@@ -49,13 +49,18 @@ bool isDirection(const std::string& attribute) {
 
 /// `text` as one short line of a log: it came from the network.
 std::string printable(const std::string& text) {
-    constexpr size_t kLongest = 120;
-    std::string out = text.substr(0, kLongest);
+    size_t length = std::min<size_t>(text.size(), 120);
+    // Not through a character of several bytes: 10xxxxxx continues one.
+    while (length > 0 && length < text.size() &&
+           (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80) {
+        --length;
+    }
+    std::string out = text.substr(0, length);
     std::replace_if(out.begin(), out.end(), [](char c) {
         const unsigned char byte = static_cast<unsigned char>(c);
         return byte < 0x20 || byte == 0x7F;
     }, '?');
-    if (text.size() > kLongest) out += "...";
+    if (text.size() > length) out += "...";
     return out;
 }
 
