@@ -247,8 +247,8 @@ now when the subtraction overflows.
 - The interval the parent announces is kept twice, in the record of the foreign
   master table and in `advertisedAnnounceIntervalMs_`, and bounded by two
   functions, `announceIntervalOf` and `PTPSlave::logIntervalToMs`.
-- The driver's `Tests/CMakeLists.txt` declares 46 targets by hand in 1001 lines.
-  A function, as `Tests/portable/CMakeLists.txt` has, would do.
+- The driver's `Tests/CMakeLists.txt` declares every target by hand, in about a
+  thousand lines. A function, as `Tests/portable/CMakeLists.txt` has, would do.
 - `PTPMaster::evaluateBMCA` asks for the competitor and for a better one still to
   qualify under two locks and with two times. An Announce between them can make
   the port master for one tick of 200 ms. One lock and one time are enough.
