@@ -517,6 +517,46 @@ TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     master.stop();
 }
 
+TEST_CASE("What the master hears of another one is not late, however long it has listened") {
+    // A master's own traffic: 8 Sync against 8 Follow_Up and an Announce, so
+    // the general port carries nine messages for every eight of the event one.
+    // Two seconds of it here are as many as four minutes at the usual rate.
+    const uint16_t port = 10473;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+
+    const Message competitor = announce(kParent, 6, 10);
+    uint16_t sequence = 0;
+    waitFor(
+        [&] {
+            ++sequence;
+            station.send(sync(kParent, sequence), true);
+            station.send(followUp(kParent, sequence, 1000000000ULL), false);
+            if (sequence % 8 == 0) station.send(competitor, false);
+            return false;
+        },
+        2000);
+    REQUIRE(sequence > 500);
+    REQUIRE(master.currentCompetitor().has_value());
+
+    // A better one arrives: known at its second Announce.
+    station.send(announce(kStranger, 6, 5), false);
+    station.send(announce(kStranger, 6, 5), false);
+    CHECK(waitFor(
+        [&] {
+            const auto best = master.currentCompetitor();
+            return best.has_value() && best->dataset.priority1 == 5;
+        },
+        300));
+
+    // And both go silent: three of their intervals of a second, and one look
+    // at the segment every 200 ms.
+    CHECK(waitFor([&] { return master.isActive(); }, 4500));
+    master.stop();
+}
+
 TEST_CASE("A competitor is timed by the interval it announces") {
     // Four of our intervals between two of its messages, and three are our
     // receipt timeout: timed by ours it would come and go with each of them.

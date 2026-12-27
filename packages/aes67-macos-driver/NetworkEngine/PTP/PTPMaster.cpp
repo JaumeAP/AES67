@@ -21,7 +21,9 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <ifaddrs.h>
+#include <poll.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 
@@ -35,6 +37,7 @@ namespace {
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
     constexpr size_t   kHeaderSize = 34;
+    constexpr int      kReceiveWaitMs = 250;  // how often running_ is looked at
 
     // Same offsets as PTPSlave.cpp's Announce parser — kept in sync
     // deliberately, not shared, because a mismatch here would be caught
@@ -168,7 +171,9 @@ bool PTPMaster::createSockets() {
         int reuse = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
         setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
-        struct timeval tv{0, 250000}; // 250ms — periodic check of running_
+        // A read follows a poll() that found something, and this bounds it
+        // when what was there turns out to be gone.
+        struct timeval tv{0, kReceiveWaitMs * 1000};
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         // The queue this master's Sync and Announce travel in. Unmarked
         // unless the configuration says otherwise.
@@ -346,13 +351,27 @@ void PTPMaster::receiveThread() {
     uint8_t buf[kMaxPTPMessageSize];
     while (running_.load(std::memory_order_acquire)) {
         // Both sockets, one thread: general carries foreign Announce (BMCA
-        // input), event carries inbound Delay_Req. The 250 ms SO_RCVTIMEO
-        // set in createSockets() keeps each read from blocking past the
-        // running_ check; reading them alternately is enough at PTP rates
-        // (a handful of messages per second per socket).
-        for (int sock : {generalSocket_, eventSocket_}) {
-            ssize_t received = recv(sock, buf, sizeof(buf), 0);
-            if (received <= 0) continue; // timeout or error — loop re-checks running_
+        // input), event carries inbound Delay_Req. Only the one with something
+        // to read is read, and as long as it has more the wait is no wait.
+        // Taking them in turn, with a read that blocks, ties the two together:
+        // another master sends 8 Sync against 8 Follow_Up and an Announce, so
+        // the general queue grew by a message a second and an Announce came
+        // out of it, minutes later, as one just heard.
+        //
+        // poll() and not select(): the descriptors belong to whatever process
+        // hosts this, and select() cannot hold one above FD_SETSIZE.
+        struct pollfd sockets[] = {{generalSocket_, POLLIN, 0}, {eventSocket_, POLLIN, 0}};
+        const int ready = poll(sockets, 2, kReceiveWaitMs);
+        if (ready < 0 && errno != EINTR) {
+            std::cerr << "[PTPMaster] Stopped listening: " << strerror(errno) << '\n';
+            break;
+        }
+        if (ready <= 0) continue; // timeout or signal: the loop re-checks running_
+
+        for (const struct pollfd& socket : sockets) {
+            if (socket.revents == 0) continue;
+            ssize_t received = recv(socket.fd, buf, sizeof(buf), 0);
+            if (received <= 0) continue;
 
             // Another domain's messages are not ours to judge, and with no
             // whole header there is no domain to go by.
