@@ -17,6 +17,10 @@
 // behind as above what it finds. That depends on how much the device reads at
 // a time, which is seen from here as the level going down between two writes.
 //
+// What waits in the ring is latency, so a ring is not filled just because it is
+// large: the room used is two reads, and 2048 frames at least. The ring has to
+// hold that much for a device that reads much at a time.
+//
 // Freestanding: no clock, no allocation, no lock. One thread calls it.
 //
 #pragma once
@@ -46,14 +50,18 @@ public:
         if (wasRead && level > 0) {
             // Something was left behind, so this was the size of a whole read.
             block_ = expected_ - level;
+            largest_ = std::max(largest_, block_);
             wholeReads_ = std::min(wholeReads_ + 1, kConvinced);
         }
 
-        const size_t margin = (capacity_ - std::min(block_, capacity_)) / 2;
+        // All of it while nobody knows how much is read at a time.
+        const size_t room =
+            largest_ == 0 ? capacity_ : std::min(capacity_, std::max(kLeastRoom, 2 * largest_));
+        const size_t margin = (room - std::min(block_, room)) / 2;
 
         if (dropping_) {
-            dropping_ = dropped_ < margin || level + frames > capacity_;
-        } else if (level + frames > capacity_) {
+            dropping_ = level > margin && (dropped_ < margin || level + frames > room);
+        } else if (level + frames > room) {
             dropping_ = true;
             dropped_ = 0;
             step.overrun = true;
@@ -81,9 +89,12 @@ private:
     /// a reader caught between two of its reads.
     static constexpr int kConvinced = 2;
 
+    static constexpr size_t kLeastRoom = 2048;
+
     size_t capacity_;
     size_t expected_{0};  ///< the level if nobody has read since the last write
     size_t block_{0};
+    size_t largest_{0};
     int wholeReads_{0};
     bool dropping_{false};
     size_t dropped_{0};

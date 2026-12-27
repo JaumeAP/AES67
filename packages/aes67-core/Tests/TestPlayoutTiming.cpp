@@ -39,10 +39,12 @@ double adjustmentFor(uint64_t cushion, uint64_t waiting) {
 // Several minutes of a stream
 // ============================================================================
 
-// What the driver has: a ring of 2048 frames, read 512 at a time at 48 kHz,
-// and a cushion of six packets in a jitter buffer of 256.
+// What the driver has: a ring of 8192 frames, of which a device that reads 512
+// at a time gets 2048, at 48 kHz, and a cushion of six packets in a jitter
+// buffer of 256.
 constexpr double kRate = 48000.0;
-constexpr size_t kRing = 2048;
+constexpr size_t kRing = 8192;
+constexpr size_t kRoom = 2048;
 constexpr size_t kBlock = 512;
 constexpr uint64_t kCushion = 6;
 constexpr uint64_t kSlots = 256;
@@ -54,6 +56,7 @@ struct Outcome {
     int shortReads{0};              ///< reads that found less than a block
     int skips{0};                   ///< the cursor gave positions up
     int dry{0};                     ///< no packet was waiting when one was due
+    size_t dropped{0};              ///< frames the guard left out
     std::vector<double> recoveries; ///< when the ring was put back in the middle
     uint64_t fewest{kSlots};        ///< packets waiting, at the least
     uint64_t most{0};               ///< and at the most
@@ -65,10 +68,11 @@ struct Outcome {
 /// `guarded`, the ring takes what fits and nobody looks after it.
 ///
 /// Everything is counted from kSettled on.
-Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool guarded = true) {
+Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool guarded = true,
+             size_t block = kBlock) {
     const double packetTime = frames / kRate;
     const double sentEvery = packetTime / (1.0 + ppm * 1e-6);
-    const double readEvery = kBlock / kRate;
+    const double readEvery = static_cast<double>(block) / kRate;
 
     PlayoutSchedule schedule(kCushion, kSlots,
                              std::chrono::nanoseconds(std::llround(packetTime * 1e9)));
@@ -88,9 +92,9 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
     double nextRead = readEvery * 0.61;
     while (due < seconds) {
         while (nextRead <= due) {
-            const size_t got = std::min(ring, kBlock);
+            const size_t got = std::min(ring, block);
             ring -= got;
-            if (nextRead > kSettled && got < kBlock) ++outcome.shortReads;
+            if (nextRead > kSettled && got < block) ++outcome.shortReads;
             nextRead += readEvery;
         }
         while (arrival(sent) <= due) ++sent;
@@ -111,6 +115,7 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
             const RingGuard::Step write = guard.next(ring, length);
             ring += write.silence + (write.drop ? 0 : length);
             REQUIRE(ring <= kRing);
+            if (settled && write.drop) outcome.dropped += length;
             if (settled && (write.underrun || write.overrun)) outcome.recoveries.push_back(due);
         }
         const double interval = std::chrono::duration<double>(turn.untilNext).count();
@@ -205,6 +210,23 @@ TEST_CASE("A full ring gives up whole packets until it is back in the middle") {
     CHECK(dropped == 16);
 }
 
+TEST_CASE("A full ring that a read empties takes the next packet") {
+    // Nothing is ever left behind, so how much is read is never known.
+    RingGuard guard(2048);
+    REQUIRE_FALSE(guard.next(0, 2016).drop);
+    REQUIRE(guard.next(2016, 48).drop);
+    CHECK_FALSE(guard.next(0, 48).drop);
+}
+
+TEST_CASE("The room is what the reads need, however large the ring") {
+    RingGuard guard(8192);
+    // Reads of 512, twice, from a ring that then fills to 2048.
+    CHECK_FALSE(guard.next(0, 1024).drop);
+    CHECK_FALSE(guard.next(512, 1024).drop);
+    CHECK_FALSE(guard.next(1024, 976).drop);
+    CHECK(guard.next(2016, 48).drop);
+}
+
 TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
     RingGuard guard(2048);
     size_t level = 0;
@@ -233,6 +255,13 @@ TEST_CASE("With one clock there is not a fault in ten minutes") {
         CHECK(outcome.fewest >= kCushion - 2);
         CHECK(outcome.most <= kCushion + 2);
     }
+    for (const size_t block : {1024, 2048, 4096}) {
+        CAPTURE(block);
+        const Outcome outcome = play(48, 0.0, 600.0, 1.0, true, block);
+        CHECK(outcome.shortReads == 0);
+        CHECK(outcome.dropped == 0);
+        CHECK(outcome.recoveries.empty());
+    }
 }
 
 TEST_CASE("Turned round, the regulation runs away") {
@@ -260,7 +289,7 @@ TEST_CASE("Two clocks cost one recovery each time the drift crosses the ring") {
             CAPTURE(frames);
             constexpr double kSeconds = 600.0;
             constexpr double kDrift = kRate * 100.0 * 1e-6;
-            constexpr double kMargin = (kRing - kBlock) / 2.0;
+            constexpr double kMargin = (kRoom - kBlock) / 2.0;
             const double least = (kMargin - 2.0 * frames) / kDrift;
 
             const Outcome outcome = play(frames, ppm, kSeconds);
@@ -276,6 +305,30 @@ TEST_CASE("Two clocks cost one recovery each time the drift crosses the ring") {
             for (const double when : outcome.recoveries) {
                 CHECK(when - last >= least);
                 last = when;
+            }
+        }
+    }
+}
+
+TEST_CASE("A device that reads much at a time loses no more than one that reads little") {
+    // The room is twice the read and 2048 at least, so what is to spare on
+    // either side is half a read, and that is what a recovery leaves out.
+    for (const size_t block : {1024, 2048, 4096}) {
+        const size_t margin = (std::max<size_t>(2048, 2 * block) - block) / 2;
+        for (const double ppm : {-100.0, 100.0}) {
+            for (const int frames : {6, 48, 192}) {
+                CAPTURE(block);
+                CAPTURE(ppm);
+                CAPTURE(frames);
+                const size_t packet = static_cast<size_t>(frames);
+                const double least = static_cast<double>(margin - 2 * packet) / (kRate * 1e-4);
+                const Outcome outcome = play(frames, ppm, 1200.0, 1.0, true, block);
+                REQUIRE_FALSE(outcome.recoveries.empty());
+                CHECK(outcome.shortReads <= static_cast<int>(outcome.recoveries.size()));
+                CHECK(outcome.dropped <= outcome.recoveries.size() * (margin + packet));
+                for (size_t i = 1; i < outcome.recoveries.size(); ++i) {
+                    CHECK(outcome.recoveries[i] - outcome.recoveries[i - 1] >= least);
+                }
             }
         }
     }

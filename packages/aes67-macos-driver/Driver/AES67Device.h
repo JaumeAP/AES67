@@ -70,6 +70,10 @@ public:
         16, 32, 48, 64, 128, 192, 288, 480
     };
 
+    /// Frames of each input channel's ring: two reads of 4096. The list above
+    /// does not bound what a client reads at a time, which is its own choice.
+    static constexpr size_t kInputRingFrames = 8192;
+
     //
     // Constructor
     //

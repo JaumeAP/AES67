@@ -16,13 +16,23 @@ fixes it.
 
 - **A sender and a reader on different clocks end in a gap or a cut.** Nothing
   resamples, so what the two differ by collects in the device's ring until it
-  runs out or is full. `RingGuard` then puts it back in the middle, once. With
-  the default ring of 2048 frames and a device reading 512 at a time that is
+  runs out or is full. `RingGuard` then puts it back in the middle, once. It
+  uses 2048 frames of the ring for a device reading 512 at a time, which is
   768 frames each way: at 48 kHz and 100 ppm, one interruption of 16 ms every
-  160 seconds. The device's zero timestamps do not follow PTP: they are the
+  160 seconds. Reads of 1024 cost 11 ms every 107 seconds, and reads of 2048
+  cost 21 ms every 213. The device's zero timestamps do not follow PTP: they are the
   default ones of libASPL, counted from `mach_absolute_time()`. The cure is
   either a device clock that follows PTP (`GetZeroTimeStampImpl`), which is
   enough when the sender follows the same master, or a resampler.
+
+- **The rings do not hold every block size.** The input ring holds two reads of
+  4096 frames (`AES67Device::kInputRingFrames`); a client that reads more at a
+  time loses audio again. The output ring still holds 2048 frames
+  (`AES67Device.cpp`, `CalculateRingBufferSize`), so a client that writes 2048
+  at a time finds room for all of it only when the transmitters have emptied
+  the ring, and what does not fit is dropped. How much that is has not been
+  measured. The output ring needs two writes too, and something that keeps the
+  transmitters from letting it fill, since what waits there is latency.
 
 - **Moved to another group by address alone, a sink can be taken back.** An
   IS-05 patch with a `multicast_ip` and no transport file does not say who

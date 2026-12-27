@@ -93,8 +93,10 @@ AES67Device::AES67Device(const std::shared_ptr<aspl::Context>& context)
     // Initialize ring buffers sized for maximum supported sample rate (384kHz)
     // This ensures buffers are always large enough regardless of sample rate changes
     // Power-of-2 sizing: 384kHz @ 3ms = 1152 samples → 2048 (next power of 2)
-    , inputBuffers_(MakeRingBufferArray(
-          CalculateRingBufferSize(384000.0)))  // Max sample rate
+    // The input ring has to hold two reads of whatever a client reads at a time
+    // as well. RingGuard uses that much of it and no more, so a larger ring is
+    // not more latency.
+    , inputBuffers_(MakeRingBufferArray(kInputRingFrames))
     , outputBuffers_(MakeRingBufferArray(
           CalculateRingBufferSize(384000.0)))  // Max sample rate
     // Last, because it is declared last: aspl::Storage wants a mutable
@@ -1364,7 +1366,7 @@ OSStatus AES67Device::SetSampleRate(Float64 sampleRate) {
     AES67_LOGF("SetSampleRate: Changing from %.0f Hz to %.0f Hz",
                currentSampleRate_.load(), sampleRate);
 
-    const size_t ringBufferSize = inputBuffers_[0].capacity();
+    const size_t ringBufferSize = outputBuffers_[0].capacity();
     AES67_LOGF("SetSampleRate: Ring buffer size = %zu samples (%.2f ms @ %.0f Hz)",
                ringBufferSize,
                (ringBufferSize * 1000.0) / sampleRate,
@@ -1745,7 +1747,7 @@ void AES67Device::ResizeRingBuffers(Float64 sampleRate) {
     // This function logs a warning if sample rate change requires buffer resize.
 
     const size_t newSize = CalculateRingBufferSize(sampleRate);
-    const size_t currentSize = inputBuffers_[0].capacity();  // All buffers same size
+    const size_t currentSize = outputBuffers_[0].capacity();  // The input's is fixed
 
     if (newSize != currentSize) {
         AES67_LOGF("ResizeRingBuffers: WARNING - Sample rate change from %.0f Hz to %.0f Hz",
