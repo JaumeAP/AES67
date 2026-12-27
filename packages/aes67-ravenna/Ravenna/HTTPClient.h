@@ -2,7 +2,7 @@
 // HTTPClient.h
 // AES67 RAVENNA session layer
 //
-// The small HTTP/1.1 client the discovery layer needs: fetching a session
+// The small HTTP/1.0 client the discovery layer needs: fetching a session
 // description from a URL, and registering with an NMOS registry.
 //
 // Plain HTTP only. This layer speaks BSD sockets and has no TLS, and a

@@ -38,19 +38,19 @@ std::vector<std::string> headerValues(const std::string& text, const std::string
     return values;
 }
 
-/// How long the body is, or nothing when that is not a number or two different
-/// ones (RFC 9112 sec 6.3).
-std::optional<size_t> bodyLength(const std::string& text) {
+} // namespace
+
+BodyFraming bodyFraming(const std::string& text) {
+    if (headerValue(text, "Transfer-Encoding")) return {BodyFraming::Kind::Coded, 0};
     const std::vector<std::string> stated = headerValues(text, "Content-Length");
-    if (stated.empty()) return 0;
+    if (stated.empty()) return {BodyFraming::Kind::NotStated, 0};
     const std::optional<size_t> length = digitsOnly(stated.front());
     const bool isOne = std::all_of(stated.begin(), stated.end(), [&](const std::string& other) {
         return digitsOnly(other) == length;
     });
-    return isOne ? length : std::nullopt;
+    if (!length || !isOne) return {BodyFraming::Kind::Malformed, 0};
+    return {BodyFraming::Kind::Length, *length};
 }
-
-} // namespace
 
 size_t endOfHeaders(const std::string& text) {
     for (size_t end = text.find('\n'); end != std::string::npos; end = text.find('\n', end + 1)) {
@@ -93,17 +93,17 @@ ReceivedRequest receiveRequest(int fd, SocketDeadline deadline, int silenceMs, s
         if (received <= 0) return refused(408);
         text.append(buffer, static_cast<size_t>(received));
 
-        request.bodyAt = endOfHeaders(text);
-        if (request.bodyAt == std::string::npos) {
+        const size_t bodyAt = endOfHeaders(text);
+        if (bodyAt == std::string::npos) {
             if (text.size() >= most) return refused(413);
             continue;
         }
-        if (headerValue(text, "Transfer-Encoding")) return refused(501);
-        const std::optional<size_t> length = bodyLength(text);
-        if (!length) return refused(400);
-        if (request.bodyAt > most || *length > most - request.bodyAt) return refused(413);
-        if (text.size() - request.bodyAt >= *length) {
-            text.resize(request.bodyAt + *length);
+        const BodyFraming body = bodyFraming(text);
+        if (body.kind == BodyFraming::Kind::Coded) return refused(501);
+        if (body.kind == BodyFraming::Kind::Malformed) return refused(400);
+        if (bodyAt > most || body.length > most - bodyAt) return refused(413);
+        if (text.size() - bodyAt >= body.length) {
+            text.resize(bodyAt + body.length);
             return request;
         }
     }

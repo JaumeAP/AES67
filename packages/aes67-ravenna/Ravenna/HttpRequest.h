@@ -32,9 +32,21 @@ std::optional<std::string> headerValue(const std::string& text, const std::strin
 /// over any limit.
 std::optional<size_t> digitsOnly(const std::string& text);
 
+/// How the headers of a message say where its body ends (RFC 9112 sec 6.3).
+struct BodyFraming {
+    enum class Kind {
+        NotStated,  ///< A request has no body then, and an answer ends with the connection.
+        Length,     ///< `length` bytes.
+        Malformed,  ///< A length that is no number, or two that differ.
+        Coded,      ///< A transfer coding, which nothing here reads.
+    };
+    Kind kind{Kind::NotStated};
+    size_t length{0};
+};
+BodyFraming bodyFraming(const std::string& text);
+
 struct ReceivedRequest {
     std::string text;   ///< Up to the end of its body. Empty when nothing came.
-    size_t bodyAt{0};   ///< Where the body begins, when it is whole.
     int refusal{0};     ///< 0 when it is whole, or else the status to answer.
 };
 

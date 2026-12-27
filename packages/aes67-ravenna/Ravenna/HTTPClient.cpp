@@ -25,14 +25,28 @@ std::string toLower(std::string text) {
 
 namespace {
 
-/// How long an answer is, head and body, as far as it says so itself.
+using Framing = Ravenna::BodyFraming::Kind;
+
+/// Why the body of an answer will not be read, or nothing when it will.
+std::string refusalOf(const std::string& raw, const Ravenna::BodyFraming& framing) {
+    if (framing.kind == Framing::Coded) {
+        return "the answer is in a transfer coding this will not read: " +
+               *Ravenna::headerValue(raw, "Transfer-Encoding");
+    }
+    if (framing.kind == Framing::Malformed || framing.length > HTTPClient::kMaxBodyBytes) {
+        return "the answer declares a body this will not read: " +
+               *Ravenna::headerValue(raw, "Content-Length");
+    }
+    return {};
+}
+
+/// How much of an answer to read, head and body, as far as it says so itself.
 size_t statedLength(const std::string& raw) {
     const size_t bodyAt = Ravenna::endOfHeaders(raw);
     if (bodyAt == std::string::npos) return std::string::npos;
-    const auto stated = Ravenna::headerValue(raw, "Content-Length");
-    const auto length = stated ? Ravenna::digitsOnly(*stated) : std::nullopt;
-    if (!length || *length > HTTPClient::kMaxBodyBytes) return std::string::npos;
-    return bodyAt + *length;
+    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(raw);
+    if (!refusalOf(raw, framing).empty()) return bodyAt;
+    return framing.kind == Framing::Length ? bodyAt + framing.length : std::string::npos;
 }
 
 } // namespace
@@ -50,8 +64,11 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     const int fd = connectTo(host_, port_, timeoutMs_, deadline, response.error);
     if (fd < 0) return response;
 
+    // 1.0, because a server must not answer that in a transfer coding (RFC 9112
+    // sec 6.1), and nothing else of 1.1 is wanted on a connection for one
+    // request.
     std::ostringstream request;
-    request << method << " " << path << " HTTP/1.1\r\n"
+    request << method << " " << path << " HTTP/1.0\r\n"
             << "Host: " << host_ << ":" << port_ << "\r\n"
             << "User-Agent: AES67macOSDriver\r\n";
     if (!accept_.empty()) request << "Accept: " << accept_ << "\r\n";
@@ -113,21 +130,21 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     }
     response.status = static_cast<int>(*status);
 
-    if (const auto stated = Ravenna::headerValue(raw, "Content-Length")) {
-        const auto length = Ravenna::digitsOnly(*stated);
-        if (!length || *length > kMaxBodyBytes) {
-            response.status = 0;
-            response.error = "the answer declares a body this will not read: " + *stated;
-            return response;
-        }
-        if (response.body.size() < *length) {
+    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(raw);
+    response.error = refusalOf(raw, framing);
+    if (!response.error.empty()) {
+        response.status = 0;
+        return response;
+    }
+    if (framing.kind == Framing::Length) {
+        if (response.body.size() < framing.length) {
             // Closed before the end (RFC 9112 sec 8): part of a description can
             // still read as one.
             response.status = 0;
             response.error = "the answer from " + host_ + " broke off";
             return response;
         }
-        response.body.resize(*length);
+        response.body.resize(framing.length);
     }
 
     if (response.body.size() > kMaxBodyBytes) {

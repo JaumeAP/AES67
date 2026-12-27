@@ -52,6 +52,22 @@ TEST_CASE("A header is a line of its own, written in any case") {
     CHECK_FALSE(headerValue("", "Content-Length").has_value());
 }
 
+TEST_CASE("Where a body ends is said in one way or not at all") {
+    // RFC 9112 sec 6.3.
+    using Kind = BodyFraming::Kind;
+    const auto framing = [](const std::string& headers) {
+        return bodyFraming("PATCH /x HTTP/1.1\r\n" + headers + "\r\n{}");
+    };
+    CHECK(framing("").kind == Kind::NotStated);
+    CHECK(framing("Content-Length: 2\r\n").kind == Kind::Length);
+    CHECK(framing("Content-Length: 2\r\n").length == 2);
+    CHECK(framing("Content-Length: 2\r\ncontent-length: 2\r\n").length == 2);
+    CHECK(framing("Content-Length: 2\r\nContent-Length: 3\r\n").kind == Kind::Malformed);
+    CHECK(framing("Content-Length: 2\r\nContent-Length: x\r\n").kind == Kind::Malformed);
+    CHECK(framing("Content-Length: two\r\n").kind == Kind::Malformed);
+    CHECK(framing("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Coded);
+}
+
 TEST_CASE("A number is digits and nothing else") {
     CHECK(digitsOnly("0") == size_t{0});
     CHECK(digitsOnly("0030") == size_t{30});

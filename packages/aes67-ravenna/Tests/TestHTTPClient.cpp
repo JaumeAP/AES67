@@ -118,7 +118,7 @@ TEST_CASE("A GET reaches the server and its body comes back") {
     CHECK(response.body == "v=0\r\ns=Studio\r\n");
 
     const std::string request = server.request();
-    CHECK(request.find("GET /session.sdp HTTP/1.1\r\n") == 0);
+    CHECK(request.find("GET /session.sdp HTTP/1.0\r\n") == 0);
     CHECK(request.find("Accept: application/sdp\r\n") != std::string::npos);
     CHECK(request.find("Host: 127.0.0.1:") != std::string::npos);
 }
@@ -156,7 +156,7 @@ TEST_CASE("A POST carries its body, its type and its length") {
     CHECK(response.error.empty());
 
     const std::string request = server.request();
-    CHECK(request.find("POST /x-nmos/registration/v1.3/resource HTTP/1.1\r\n") == 0);
+    CHECK(request.find("POST /x-nmos/registration/v1.3/resource HTTP/1.0\r\n") == 0);
     CHECK(request.find("Content-Type: application/json\r\n") != std::string::npos);
     CHECK(request.find("Content-Length: " + std::to_string(payload.size()) + "\r\n") !=
           std::string::npos);
@@ -221,6 +221,28 @@ TEST_CASE("A length that is not a number is refused") {
     const HTTPResponse response = client.get("/");
     CHECK(response.status == 0);
     CHECK_FALSE(response.error.empty());
+}
+
+TEST_CASE("A body that does not say where it ends is refused, and why is said") {
+    // RFC 9112 sec 6.1: the first is no answer to HTTP/1.0. Sec 6.3: the second
+    // is none to anything.
+    std::string answer;
+    std::string said;
+    SUBCASE("a transfer coding") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nv=0\r\n\r\n0\r\n\r\n";
+        said = "transfer coding this will not read: chunked";
+    }
+    SUBCASE("two lengths") {
+        answer = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 4\r\n\r\nv=0\r\n";
+        said = "declares a body this will not read";
+    }
+    CAPTURE(answer);
+    FakeServer server(answer);
+    REQUIRE(server.start());
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    const HTTPResponse response = client.get("/");
+    CHECK(response.status == 0);
+    CHECK(response.error.find(said) != std::string::npos);
 }
 
 TEST_CASE("An answer that breaks off is an error, not a short one") {
