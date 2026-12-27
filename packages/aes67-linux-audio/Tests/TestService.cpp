@@ -70,6 +70,7 @@ struct Bench {
     FakeClock* clock{nullptr};
     ClockStatus clockStatus{ClockState::Locked, kGrandmaster, 0, ""};
     std::string address{"127.0.0.1"};
+    unsigned index{7};
     Settings settings;
 
     Bench() {
@@ -94,7 +95,7 @@ struct Bench {
                     clock = made.get();
                     return made;
                 },
-                [this](const std::string&) { return address; }};
+                [this](const std::string&) { return NetworkPlace{address, index}; }};
     }
 
     /// Whether a second of a channel is the tone of one of the microphones.
@@ -171,6 +172,23 @@ TEST_CASE("A sender waits for the clock, and then goes on without it") {
     CHECK(within(5.0, tick, [&] { return service.status().senders[0].packets > before + 500; }));
     CHECK(stateOf(service.status().senders, "One") == "sending");
     CHECK(service.status().clock.state == ClockState::Holdover);
+}
+
+TEST_CASE("A sender whose packets the network does not take says so and counts none") {
+    // Nobody may send to the broadcast address without asking for it, so every
+    // send fails, as on an interface that is gone.
+    Bench bench;
+    bench.settings.senders = {sender("Dead", "255.255.255.255", {0}),
+                              sender("Good", "239.255.80.18", {1})};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    REQUIRE(within(5.0, tick, [&] { return service.status().senders[0].refused > 100; }));
+    const StreamStatus dead = service.status().senders[0];
+    CHECK(dead.state == "failed");
+    CHECK(dead.error.find("127.0.0.1") != std::string::npos);
+    CHECK(dead.packets == 0);
+    CHECK(service.status().senders[1].state == "sending");
+    CHECK(service.status().senders[1].refused == 0);
 }
 
 TEST_CASE("The description names the grandmaster, and is another when that is another") {
@@ -411,7 +429,23 @@ TEST_CASE("An interface without an address is waited for") {
         return stateOf(service.status().senders, "One") == "sending";
     }));
     // Gone for a moment, as with a cable: the streams stay.
+    REQUIRE(within(5.0, tick, [&] { return service.status().senders[0].packets > 1000; }));
     bench.address.clear();
     tick();
     CHECK(stateOf(service.status().senders, "One") == "sending");
+    bench.address = "127.0.0.1";
+    tick();
+    CHECK(service.status().senders[0].packets > 1000);
+}
+
+TEST_CASE("An adapter that is put back is another interface, whatever its address") {
+    Bench bench;
+    bench.settings.senders = {sender("One", "239.255.80.19", {0})};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    REQUIRE(within(5.0, tick, [&] { return service.status().senders[0].packets > 1000; }));
+    bench.index = 8;
+    tick();
+    CHECK(service.status().senders[0].packets < 1000);
+    CHECK(within(5.0, tick, [&] { return service.status().senders[0].packets > 100; }));
 }

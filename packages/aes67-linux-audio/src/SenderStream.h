@@ -67,6 +67,8 @@ private:
     Clock::time_point nextStart_{};
     std::unique_ptr<CaptureStream> capture_;
     std::unique_ptr<RTPTransmitter> transmitter_;
+    StatisticsSnapshot counted_;  ///< by the transmitter, as of the last tick
+    bool dead_{false};            ///< nothing it sent since has gone out
     std::unique_ptr<SAPAnnouncer> announcer_;
 };
 

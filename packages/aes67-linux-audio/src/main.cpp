@@ -14,6 +14,8 @@
 #include "StatusReport.h"
 #include "SystemStreamClock.h"
 
+#include <net/if.h>
+
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -33,6 +35,10 @@ std::unique_ptr<StreamClock> makeClock(const Settings& settings) {
     config.interfaceName = settings.interfaceName;
     config.domain = static_cast<uint8_t>(settings.clock.domain);
     return std::make_unique<PtpStreamClock>(config);
+}
+
+NetworkPlace placeOf(const std::string& interfaceName) {
+    return {NetworkUtils::getInterfaceIP(interfaceName), if_nametoindex(interfaceName.c_str())};
 }
 
 /// The signals this program answers to, blocked in every thread, so that they
@@ -78,7 +84,7 @@ int run(const std::string& path, Settings settings) {
     StatusPage page;
     openPage(page, port);
     Service service(std::move(settings), {makeAlsaPlayback, makeAlsaCapture, makeClock,
-                                          NetworkUtils::getInterfaceIP});
+                                          placeOf});
     StatusLog log;
     while (true) {
         service.tick(Service::Clock::now());

@@ -67,6 +67,8 @@ void SenderStream::stop() {
     announcer_.reset();
     transmitter_.reset();
     capture_.reset();
+    counted_ = {};
+    dead_ = false;
     announcement_.clear();
 }
 
@@ -131,6 +133,13 @@ void SenderStream::tick(Clock::time_point now) {
         start(clock);
         return;
     }
+    const StatisticsSnapshot counted = transmitter_->getStatistics();
+    if (counted.bytesSent != counted_.bytesSent) {
+        dead_ = false;
+    } else if (counted.malformedPackets != counted_.malformedPackets) {
+        dead_ = true;
+    }
+    counted_ = counted;
     if (clock.grandmaster != session_.ptpMasterMAC) announce(clock.grandmaster);
 }
 
@@ -148,7 +157,8 @@ StreamStatus SenderStream::status() const {
         if (error_.empty()) status.error = "the clock is not locked";
         return status;
     }
-    status.state = "sending";
+    status.state = dead_ ? "failed" : "sending";
+    if (dead_) status.error = "the network takes none of its packets from " + interfaceIP_;
     const StatisticsSnapshot counted = transmitter_->getStatistics();
     const size_t packetBytes =
         frames * settings_.channels.size() * PacketBudget::bytesPerSample(settings_.encoding);

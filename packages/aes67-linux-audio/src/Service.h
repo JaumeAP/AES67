@@ -30,13 +30,22 @@
 
 namespace AES67::LinuxAudio {
 
+/// What sockets are bound to. An adapter that is taken out and put back may
+/// have the same address and is another interface all the same: its index is
+/// new, and what was opened on the old one sends nothing any more.
+struct NetworkPlace {
+    std::string address;  ///< IPv4, empty while it has none
+    unsigned index{0};
+
+    bool operator==(const NetworkPlace&) const = default;
+};
+
 /// What the service does not make itself, so that a test can bring its own.
 struct ServiceParts {
     std::function<std::unique_ptr<PlaybackCard>(const CardSettings&)> playback;
     std::function<std::unique_ptr<CaptureCard>(const CardSettings&)> capture;
     std::function<std::unique_ptr<StreamClock>(const Settings&)> clock;
-    /// The IPv4 address of an interface, empty while it has none.
-    std::function<std::string(const std::string&)> addressOf;
+    std::function<NetworkPlace(const std::string&)> placeOf;  ///< of an interface
 };
 
 struct ServiceStatus {
@@ -76,7 +85,7 @@ private:
 
     Settings settings_;
     ServiceParts parts_;
-    std::string address_;
+    NetworkPlace place_;
 
     // In this order: what comes later uses what comes before.
     std::unique_ptr<Rings> playbackRings_;

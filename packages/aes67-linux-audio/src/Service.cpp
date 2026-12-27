@@ -70,13 +70,13 @@ void Service::matchReceivers() {
                     [](const auto& one) { return one.describedBy == DescribedBy::Session; });
     if (bySession && !book_) {
         book_ = std::make_unique<SessionBook>();
-        if (!book_->open(address_)) {
-            std::cerr << "cannot listen for announcements (SAP) on " << address_ << '\n';
+        if (!book_->open(place_.address)) {
+            std::cerr << "cannot listen for announcements (SAP) on " << place_.address << '\n';
         }
     }
     for (const auto& settings : missingAfterRemoving(receivers_, settings_.receivers)) {
         receivers_.push_back(std::make_unique<ReceiverStream>(
-            settings, *settings_.playback, *playback_, *playbackRings_, address_,
+            settings, *settings_.playback, *playback_, *playbackRings_, place_.address,
             [this]() -> const std::vector<SDPSession>& {
                 return book_ ? book_->sessions() : kNothingAnnounced;
             }));
@@ -99,7 +99,8 @@ void Service::matchSenders() {
     // There are enough rings: the configuration has no more channels than that.
     for (const auto& settings : missingAfterRemoving(senders_, settings_.senders)) {
         senders_.push_back(std::make_unique<SenderStream>(
-            settings, freeRings(settings.channels.size()), *capture_, *captureRings_, address_,
+            settings, freeRings(settings.channels.size()), *capture_, *captureRings_,
+            place_.address,
             settings_.clock.domain, *clock_));
     }
 }
@@ -109,11 +110,11 @@ void Service::tick(Clock::time_point now) {
     if (capture_) capture_->tick(now);
 
     // An address that goes is waited for: the streams stay as they are, and
-    // join again when it is back. Another one is another place to be.
-    const std::string address = parts_.addressOf(settings_.interfaceName);
-    if (!address.empty() && address != address_) {
+    // join again when it is back. Another place is another matter.
+    NetworkPlace place = parts_.placeOf(settings_.interfaceName);
+    if (!place.address.empty() && place != place_) {
         stopNetwork();
-        address_ = address;
+        place_ = std::move(place);
         startNetwork();
     }
     if (!clock_) return;
@@ -129,7 +130,7 @@ bool Service::apply(Settings settings) {
     settings_ = std::move(settings);
     if (!onlyStreams) {
         openCards();
-        address_.clear();  // the next tick() starts the rest
+        place_ = {};  // the next tick() starts the rest
         return true;
     }
     if (clock_) {
@@ -142,7 +143,7 @@ bool Service::apply(Settings settings) {
 ServiceStatus Service::status() const {
     ServiceStatus status;
     status.interfaceName = settings_.interfaceName;
-    status.address = address_;
+    status.address = place_.address;
     if (clock_) {
         status.clock = clock_->status();
     } else {
