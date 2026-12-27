@@ -389,3 +389,12 @@ now when the subtraction overflows.
   `version1Sync` are not.
 - Half of `TestPTPDelayExchange.cpp` is about whom the master defers to and wants
   a suite of its own.
+- `PTPPeerObserver.cpp:144`, `Discovery/RTCPMonitor.cpp:153` and
+  `Discovery/MDNSBrowser.cpp:249` end their thread too when a wait fails, with
+  `running_` left true. All the loops want the `poll()` form of `SelectWait.h`
+  and one shared pause after a failure; then `addReadable()` and the `fd_set`
+  form can go. Its comments still say "stop, do not spin" of a failure.
+- `TestSelectWait.cpp` has no case for an interrupted wait nor for an error of
+  `poll()` itself.
+- `Tests/CMakeLists.txt`: "handed to it the same way", above `TestPTPSlave`,
+  means `TestPTPMasterBoxInterop`, and another target now stands between them.
