@@ -69,6 +69,9 @@ public:
 class PTPClock {
 public:
     explicit PTPClock(int domain);
+    /// A clock over an interface that is set up already, with no network
+    /// interface to look for.
+    PTPClock(int domain, std::unique_ptr<PTPDInterface> ptpdInterface);
     ~PTPClock();
 
     // Prevent copy/move

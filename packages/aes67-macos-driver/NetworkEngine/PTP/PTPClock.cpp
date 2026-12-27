@@ -135,6 +135,14 @@ PTPClock::PTPClock(int domain)
     }
 }
 
+PTPClock::PTPClock(int domain, std::unique_ptr<PTPDInterface> ptpdInterface)
+    : domain_(domain)
+    , ptpdInterface_(std::move(ptpdInterface))
+    , pll_(std::make_unique<PhaseLockedLoop>(1.0, 0.707))
+    , localClock_(std::make_unique<LocalClock>())
+{
+}
+
 PTPClock::~PTPClock() {
     stop();
 }
@@ -168,35 +176,14 @@ void PTPClock::stop() {
 }
 
 uint64_t PTPClock::getTime() const {
-    // Get local time
-    uint64_t localTime = localClock_->getTime();
-
-    // Apply PTP offset if we have a valid PTPD interface and it's locked
-    if (ptpdInterface_) {
-        const auto& state = ptpdInterface_->getState();
-        if (state.isLocked.load()) {
-            // Use the PLL to get a more accurate time correlation
-            // In a real implementation, we'd also pass sample count information
-            // For now, we'll just use the offset from the PLL
-
-            // Update the PLL with current timing information
-            // In a real implementation, this would happen regularly, not on every call
-            // uint64_t remoteTime = localTime + state.masterOffsetNs.load();
-            // pll_->update(localTime, remoteTime, sampleCount, sampleRate);
-
-            int64_t offset = state.masterOffsetNs.load();
-            return localTime + offset;
-        }
-    }
-
-    return localTime;
+    return getLockedTime().value_or(localClock_->getTime());
 }
 
 std::optional<uint64_t> PTPClock::getLockedTime() const {
     if (!ptpdInterface_) return std::nullopt;
     const auto& state = ptpdInterface_->getState();
     if (!state.isLocked.load()) return std::nullopt;
-    return localClock_->getTime() + static_cast<uint64_t>(state.masterOffsetNs.load());
+    return localClock_->getTime() - static_cast<uint64_t>(state.masterOffsetNs.load());
 }
 
 uint64_t PTPClock::getTimeMicroseconds() const {
@@ -598,10 +585,7 @@ uint64_t PTPClockManager::getTimeForDomain(int domain) {
 
     auto it = clocks_.find(domain);
     if (it != clocks_.end()) {
-        // Return PTP clock time if locked
-        if (it->second->isLocked()) {
-            return it->second->getTime();
-        }
+        if (const auto locked = it->second->getLockedTime()) return *locked;
     }
 
     // Fallback to local clock if PTP not available or not locked

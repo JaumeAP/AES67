@@ -18,7 +18,7 @@ namespace AES67 {
 class PTPSlave;
 
 struct PTPState {
-    std::atomic<int64_t> masterOffsetNs;   // The difference: PTP Time - Local Time
+    std::atomic<int64_t> masterOffsetNs;   // offsetFromMaster: Local Time - PTP Time
     std::atomic<double> frequencyDrift;    // Parts per billion drift
     std::atomic<bool> isLocked;            // Whether the PTP clock is synchronized
     std::atomic<int> clockClass;           // PTP clock class
