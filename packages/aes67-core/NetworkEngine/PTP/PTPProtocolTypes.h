@@ -217,7 +217,20 @@ struct PTPAnnounceData {
         dataset.portIdentity[8] = static_cast<uint8_t>((port.portNumber >> 8) & 0xFF);
         dataset.portIdentity[9] = static_cast<uint8_t>(port.portNumber & 0xFF);
     }
+
+    PTPPortIdentity sourcePort() const {
+        PTPPortIdentity port;
+        for (size_t i = 0; i < port.clockIdentity.id.size(); ++i)
+            port.clockIdentity.id[i] = dataset.portIdentity[i];
+        port.portNumber = static_cast<uint16_t>((dataset.portIdentity[8] << 8) |
+                                                dataset.portIdentity[9]);
+        return port;
+    }
 };
+
+// The advertised intervals a port obeys, in log2 seconds: 1/32 s to 32 s.
+constexpr int8_t kPtpMinUsableLogInterval = -5;
+constexpr int8_t kPtpMaxUsableLogInterval = 5;
 
 // ============================================================================
 // PTP Slave Configuration
@@ -256,8 +269,8 @@ struct PTPSlaveConfig {
     // Anything outside is treated as unusable rather than obeyed, so a
     // misconfigured master cannot make this slave send 128 Delay_Req a
     // second or go quiet for an hour.
-    int8_t minLogInterval = -5;
-    int8_t maxLogInterval = 5;
+    int8_t minLogInterval = kPtpMinUsableLogInterval;
+    int8_t maxLogInterval = kPtpMaxUsableLogInterval;
 
     // Which profile's traffic to accept, by majorSdoId (the top nibble of
     // octet 0): 0 is the default profile AES67 uses, 1 is 802.1AS.

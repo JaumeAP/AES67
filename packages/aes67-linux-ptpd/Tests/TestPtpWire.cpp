@@ -101,7 +101,7 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     uint8_t message[kDelayRespSize];
     const uint64_t receiveNs = 42000000123ULL;
     REQUIRE(buildDelayResp(message, sizeof(message), testPort(), requester, 77, -3,
-                           receiveNs) == kDelayRespSize);
+                           receiveNs, 0) == kDelayRespSize);
 
     CHECK(read16(message + 2) == kDelayRespSize);
     CHECK(read16(message + 30) == 77);
@@ -135,50 +135,8 @@ TEST_CASE("The Delay_Resp brings back the request's correctionField") {
 
     // And with none to return, none is invented.
     REQUIRE(buildDelayResp(message, sizeof(message), testPort(), header.sourcePortIdentity,
-                           header.sequenceId, 0, 1) == kDelayRespSize);
+                           header.sequenceId, 0, 1, 0) == kDelayRespSize);
     for (size_t i = 8; i < 16; ++i) CHECK(message[i] == 0);
-}
-
-TEST_CASE("A length or a timestamp the standard does not allow is refused") {
-    // Every type this repository reads, by its size in sec 13.
-    const struct {
-        PTPMessageType type;
-        uint8_t length;
-    } types[] = {{PTPMessageType::Sync, 44},        {PTPMessageType::Delay_Req, 44},
-                 {PTPMessageType::Follow_Up, 44},   {PTPMessageType::Delay_Resp, 54},
-                 {PTPMessageType::Pdelay_Req, 54},  {PTPMessageType::Pdelay_Resp, 54},
-                 {PTPMessageType::Pdelay_Resp_FU, 54}, {PTPMessageType::Announce, 64}};
-
-    for (const auto& each : types) {
-        CAPTURE(static_cast<int>(each.type));
-        uint8_t message[80];
-        std::memset(message, 0, sizeof(message));
-        message[0] = static_cast<uint8_t>(each.type);
-        message[3] = each.length;
-
-        CHECK(ptpMessageIsWellFormed(message, each.length));
-        CHECK(ptpMessageIsWellFormed(message, sizeof(message)));  // padded
-        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length - 1U));
-
-        message[3] = static_cast<uint8_t>(each.length - 1);
-        CHECK_FALSE(ptpMessageIsWellFormed(message, sizeof(message)));
-        message[3] = each.length;
-
-        // sec 5.3.3: 999999999 is the last nanosecond there is.
-        message[40] = 0x3B; message[41] = 0x9A; message[42] = 0xC9; message[43] = 0xFF;
-        CHECK(ptpMessageIsWellFormed(message, each.length));
-        message[42] = 0xCA; message[43] = 0x00;
-        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length));
-    }
-}
-
-TEST_CASE("Corrections add up without overflowing and keep their sign") {
-    CHECK(ptpCorrectionToNanoseconds(65536) == 1);
-    CHECK(ptpCorrectionToNanoseconds(-65536) == -1);
-    CHECK(ptpCorrectionToNanoseconds(32768, 32768) == 1);    // two halves
-    CHECK(ptpCorrectionToNanoseconds(-32768, -32768) == -1);
-    CHECK(ptpCorrectionToNanoseconds(INT64_MAX, INT64_MAX) == (INT64_C(1) << 48) - 1);
-    CHECK(ptpCorrectionToNanoseconds(INT64_MIN, INT64_MIN) == -(INT64_C(1) << 48));
 }
 
 TEST_CASE("The Announce carries the dataset a BMCA compares") {

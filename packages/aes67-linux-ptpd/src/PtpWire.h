@@ -105,6 +105,6 @@ size_t buildFollowUp(uint8_t* out, size_t capacity, const PortContext& port,
 size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
                       const PTPPortIdentity& requester, uint16_t sequenceId,
                       int8_t logMinDelayReqInterval, uint64_t receiveTimeNs,
-                      int64_t requestCorrectionField = 0);
+                      int64_t requestCorrectionField);
 
 }  // namespace AES67::LinuxPtpd
