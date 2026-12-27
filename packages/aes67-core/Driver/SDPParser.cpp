@@ -211,11 +211,11 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
     if (!malformed.empty()) return refuse(malformed);
 
     // Only incl names a source; excl lists who is not to be heard. Asked here,
-    // because a filter can come before the address it has to be about.
+    // because a filter can come before the address it has to be about. The last
+    // one counts: the media's stand after the session's, and over them.
     for (const SDPSourceFilter& filter : session.sourceFilters) {
         if (filter.exclude || !filter.appliesTo(session.connectionAddress)) continue;
         session.sourceAddress = filter.sources.front();
-        break;
     }
 
     const auto errors = session.getValidationErrors();
