@@ -42,14 +42,16 @@ endif()
 set(AES67_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver"
     CACHE PATH "Directory holding the aes67-macos-driver package")
 option(BUILD_TESTS "Build the tests" ON)
+# A function for its scope, so that what is switched off is off in there only.
+function(add_network_library)
+    foreach(unwanted BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS BUILD_PTP_DAEMON)
+        set(${unwanted} OFF)
+    endforeach()
+    add_subdirectory(${AES67_DRIVER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/aes67-driver
+                     EXCLUDE_FROM_ALL)
+endfunction()
 if(NOT TARGET aes67_net_portable)
-    block()
-        foreach(unwanted BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS BUILD_PTP_DAEMON)
-            set(${unwanted} OFF)
-        endforeach()
-        add_subdirectory(${AES67_DRIVER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/aes67-driver
-                         EXCLUDE_FROM_ALL)
-    endblock()
+    add_network_library()
 endif()
 
 find_package(Threads REQUIRED)
