@@ -122,7 +122,8 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
         } else if (step.action == PlayoutCursor::Action::Play) {
             const RingGuard::Step write = guard.next(ring, length);
             ring += write.silence + (write.drop ? 0 : length);
-            REQUIRE(ring <= capacity);
+            // Not a REQUIRE for each packet: there are a hundred million.
+            if (ring > capacity) FAIL("the ring holds " << ring << " of " << capacity);
             if (settled && write.drop) outcome.dropped += length;
             if (settled && (write.underrun || write.overrun)) outcome.recoveries.push_back(due);
         }
