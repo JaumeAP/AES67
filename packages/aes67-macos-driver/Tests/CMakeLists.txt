@@ -622,9 +622,10 @@ target_link_libraries(TestPTPLoopback PRIVATE aes67_net)
 target_link_libraries(TestPTPLoopback PRIVATE doctest_headers)
 target_compile_features(TestPTPLoopback PRIVATE cxx_std_17)
 
-# Test: the delay exchange and the master's answers, against messages this
-# suite writes itself. Sockets on lo0, but every bound is far above what the
-# scheduler adds, so it is not a `timing` suite and the gate runs it.
+# Test: what a running slave and master do as time goes by, against messages
+# this suite writes itself. Sockets on lo0, threads and the wall clock, so it
+# is a `timing` suite; the delay arithmetic, which needs none of them, is in
+# TestPTPMasterBoxInterop.
 add_executable(TestPTPDelayExchange
     TestPTPDelayExchange.cpp
     ../Driver/AudioThreadPriority.cpp
@@ -956,7 +957,7 @@ set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
-set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;network" TIMEOUT 60)
+set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.
 set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)

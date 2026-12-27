@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <array>
@@ -127,8 +128,25 @@ public:
     /// slave without a network — see Tests/TestPTPMasterBoxInterop.cpp, which
     /// drives it with the bytes the AES67-MasterBox emits. Nothing inside the
     /// driver calls it.
+    ///
+    /// The filters behind it belong to the receive thread and no mutex guards
+    /// them. On a slave that has not been started there is no such thread. On
+    /// one that has, the caller stands in for it: no datagram may reach the
+    /// sockets and no Announce may time out while this runs.
     void deliverMessage(const uint8_t* data, size_t len, uint64_t receiveTimeNs,
                         bool onEventSocket);
+
+    /// 34 octets of header and 10 of originTimestamp.
+    using DelayReqMessage = std::array<uint8_t, 44>;
+
+    /// Records a Delay_Req that leaves at `t3Ns` and returns it ready to send:
+    /// from here on its Delay_Resp is waited for. Nothing while there is no
+    /// complete Sync of the parent to measure the answer with.
+    ///
+    /// The request thread sends what this returns. With deliverMessage() it
+    /// replays a whole delay exchange on a slave that has not been started,
+    /// with the times the caller chooses.
+    std::optional<DelayReqMessage> beginDelayReq(uint64_t t3Ns);
 
     // Update diagnostics structure (thread-safe)
     void updateDiagnostics(PTPDiagnostics& diag) const;

@@ -2,16 +2,17 @@
 // TestPTPDelayExchange.cpp
 // AES67 macOS Driver
 //
-// The half of IEEE 1588-2008 that needs a socket: what this slave makes of a
-// Delay_Resp, which it only accepts for a Delay_Req it really sent, and what
-// this master puts in one.
+// The half of IEEE 1588-2008 that needs a socket, a thread or the passing of
+// time: the requests a running slave really sends, the masters it gives up,
+// and what this driver's own master answers and defers to. What a slave
+// computes from the messages needs none of that and is in
+// TestPTPMasterBoxInterop.
 //
 // TestPTPLoopback runs our master against our slave, so a mistake both share
 // passes there, and both clocks being the same one its delay is noise. Here
 // the other end is this file: it writes the messages, so the path between the
 // two is whatever a case says it is -- 100 ms, a hundred times what the
-// scheduler can add, which is why no case here depends on the machine being
-// quiet.
+// scheduler usually adds.
 //
 // lo0 and high ports, one pair per case, so nothing meets anything.
 //
@@ -176,67 +177,13 @@ PTPMasterConfig masterOn(uint16_t port) {
 
 }  // namespace
 
-TEST_CASE("The Delay_Resp's correctionField comes off the path delay") {
-    // sec 11.3.2. The request spent `residence` inside a transparent clock,
-    // which wrote it in the correctionField: t4 is that much later and the
-    // cable is no longer for it. A negative one is a correction as well.
-    uint16_t port = 10431;
-    for (const int64_t residence : {400 * kMs, -60 * kMs}) {
-        CAPTURE(residence);
-        PTPSlave slave(slaveOn(port));
-        port = static_cast<uint16_t>(port + 2);
-        REQUIRE(slave.start());
-        const uint64_t t3 = untilFirstDelayReq(slave);
-        const uint64_t t4 = t3 + static_cast<uint64_t>(kPathNs + residence);
-        deliverGeneral(slave,
-                       corrected(delayResp(kParent, 1, t4, slave.getPortIdentity()), residence));
-
-        const int64_t delay = slave.getMeanPathDelayNs();
-        CAPTURE(delay);
-        CHECK(std::llabs(delay - kPathNs) < kNoiseNs);
-        slave.stop();
-    }
-}
-
-TEST_CASE("The delay is measured once per answer and the offset follows every Sync") {
-    PTPSlave slave(slaveOn(10441));
+TEST_CASE("The request that goes out is the one whose answer is taken") {
+    // Socket and all: a real Delay_Req, and t3 taken from this machine's clock
+    // as it leaves. The arithmetic itself is TestPTPMasterBoxInterop's.
+    PTPSlave slave(slaveOn(10431));
     REQUIRE(slave.start());
     const uint64_t t3 = untilFirstDelayReq(slave);
     deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
-    const int64_t delay = slave.getMeanPathDelayNs();
-    REQUIRE(std::llabs(delay - kPathNs) < kNoiseNs);
-
-    // The master moves by a millisecond, and nothing has been asked since.
-    // Eight Syncs, which is all the offset filter remembers.
-    const uint64_t t1 = systemNs();
-    for (uint16_t i = 0; i < 8; ++i) {
-        const uint64_t at = t1 + i * 125ULL * kMs;
-        deliverSyncPair(slave, kParent, static_cast<uint16_t>(2 + i), at,
-                        at + static_cast<uint64_t>(delay + kMs));
-    }
-    CHECK(slave.getOffsetNs() == kMs);
-    CHECK(slave.getMeanPathDelayNs() == delay);
-    slave.stop();
-}
-
-TEST_CASE("Only the parent's Delay_Resp is an answer") {
-    // The Delay_Req is multicast: another master hears it too and answers
-    // with the same sequence and the same requester.
-    PTPSlave slave(slaveOn(10443));
-    REQUIRE(slave.start());
-    const uint64_t t3 = untilFirstDelayReq(slave);
-    deliverGeneral(slave, delayResp(kStranger, 1, t3 + 900 * kMs, slave.getPortIdentity()));
-    CHECK(slave.getMeanPathDelayNs() == 0);
-
-    // Nor is one that is wrong about its own length or time.
-    const Message good = delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity());
-    deliverGeneral(slave, withLength(good, 53));
-    deliverGeneral(slave, withLength(good, 55));
-    deliverGeneral(slave, withNanoseconds(good, 1000000000U));
-    CHECK(slave.getMeanPathDelayNs() == 0);
-
-    // None of them used up the request.
-    deliverGeneral(slave, good);
     CHECK(std::llabs(slave.getMeanPathDelayNs() - kPathNs) < kNoiseNs);
     slave.stop();
 }

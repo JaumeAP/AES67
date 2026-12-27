@@ -103,6 +103,16 @@ PTPDiagnostics diagnosticsOf(const PTPSlave& slave) {
     return diag;
 }
 
+/// Follows the box and asks for its first delay (sequence 1), with one Sync
+/// that took `masterToSlaveNs` by the two clocks. Returns when it asked, t3.
+uint64_t askedOver(PTPSlave& slave, uint64_t masterToSlaveNs) {
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
+    deliverSyncPair(slave, kBoxClockId, 1, 1000000000ULL, 1000000000ULL + masterToSlaveNs);
+    constexpr uint64_t kT3 = 1500000000ULL;
+    REQUIRE(slave.beginDelayReq(kT3).has_value());
+    return kT3;
+}
+
 } // namespace
 
 TEST_CASE("The box's Announce is taken, and its interval with it") {
@@ -460,6 +470,114 @@ TEST_CASE("A two-step pair adds both corrections, whatever their sign") {
     deliverEvent(slave, corrected(sync(kBoxClockId, 7), -4000), 1000005000ULL);
     deliverGeneral(slave, corrected(followUp(kBoxClockId, 7, 1000000000ULL), 1000));
     CHECK(slave.getOffsetNs() == 5000 + 3000);
+}
+
+TEST_CASE("Without a complete Sync of the parent there is no Delay_Req") {
+    PTPSlave slave(boxFacingConfig());
+    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
+    deliverEvent(slave, sync(kBoxClockId, 1), 1000005000ULL);
+    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+    deliverGeneral(slave, followUp(kBoxClockId, 1, 1000000000ULL));
+    const auto request = slave.beginDelayReq(1);
+    REQUIRE(request.has_value());
+
+    // From this port, and with the sequence its answer has to carry.
+    CHECK(Message(request->begin(), request->end()) == delayReq(ClockId{}, 1));
+
+    // The Sync of a parent that has been replaced is nobody's.
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
+    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+}
+
+TEST_CASE("The Delay_Resp's correctionField comes off the path delay") {
+    // sec 11.3.2. The request spent `residence` inside a transparent clock,
+    // which wrote it in the correctionField: t4 is that much later and the
+    // cable is no longer for it. A negative one is a correction as well.
+    for (const int64_t residence : {int64_t{400000}, int64_t{-600}}) {
+        CAPTURE(residence);
+        PTPSlave slave(boxFacingConfig());
+        const uint64_t t3 = askedOver(slave, 1000);
+        const uint64_t t4 = t3 + static_cast<uint64_t>(1000 + residence);
+        deliverGeneral(slave, corrected(delayResp(kBoxClockId, 1, t4, slave.getPortIdentity()),
+                                        residence));
+        CHECK(slave.getMeanPathDelayNs() == 1000);
+    }
+}
+
+TEST_CASE("The delay is the mean of the two ways, however far the master is") {
+    // One way 3000, the other -1000: a master 2000 behind, over 1000.
+    PTPSlave slave(boxFacingConfig());
+    const uint64_t t3 = askedOver(slave, 3000);
+    deliverGeneral(slave, delayResp(kBoxClockId, 1, t3 - 1000, slave.getPortIdentity()));
+    CHECK(slave.getMeanPathDelayNs() == 1000);
+
+    // A request answered centuries after the Sync before it: each way fits in
+    // 64 bits and their sum does not.
+    constexpr uint64_t kCenturies = 6000000000000000000ULL;
+    PTPSlave far(boxFacingConfig());
+    deliverMaster(far, announce(kBoxClockId, kClockClassFree));
+    deliverSyncPair(far, kBoxClockId, 1, 1000000000ULL, 1000000000ULL + kCenturies);
+    REQUIRE(far.beginDelayReq(2000000000ULL).has_value());
+    deliverGeneral(far, delayResp(kBoxClockId, 1, 2000000000ULL + kCenturies,
+                                  far.getPortIdentity()));
+    CHECK(far.getMeanPathDelayNs() == static_cast<int64_t>(kCenturies));
+}
+
+TEST_CASE("The delay is measured once per answer and the offset follows every Sync") {
+    PTPSlave slave(boxFacingConfig());
+    const uint64_t t3 = askedOver(slave, 1000);
+    const Message answer = delayResp(kBoxClockId, 1, t3 + 1000, slave.getPortIdentity());
+    deliverGeneral(slave, answer);
+    REQUIRE(slave.getMeanPathDelayNs() == 1000);
+
+    // The master moves by 500, and nothing has been asked since. Eight Syncs,
+    // which is all the offset filter remembers.
+    for (uint16_t i = 2; i < 10; ++i) {
+        const uint64_t t1 = i * 1000000000ULL;
+        deliverSyncPair(slave, kBoxClockId, i, t1, t1 + 1500);
+    }
+    CHECK(slave.getOffsetNs() == 500);
+    CHECK(slave.getMeanPathDelayNs() == 1000);
+
+    // The same answer again, with another time in it, answers nothing.
+    deliverGeneral(slave, delayResp(kBoxClockId, 1, t3 + 9000, slave.getPortIdentity()));
+    CHECK(slave.getMeanPathDelayNs() == 1000);
+}
+
+TEST_CASE("The answer is measured with the Sync before the request") {
+    // sec 11.3.2. One that arrives between the request and its answer, from a
+    // master that has moved, does not enter the delay.
+    PTPSlave slave(boxFacingConfig());
+    const uint64_t t3 = askedOver(slave, 1000);
+    deliverSyncPair(slave, kBoxClockId, 2, 9000000000ULL, 9000007000ULL);
+    deliverGeneral(slave, delayResp(kBoxClockId, 1, t3 + 1000, slave.getPortIdentity()));
+    CHECK(slave.getMeanPathDelayNs() == 1000);
+}
+
+TEST_CASE("Only the parent's Delay_Resp is an answer") {
+    // The Delay_Req is multicast: another master hears it too and answers
+    // with the same sequence and the same requester.
+    PTPSlave slave(boxFacingConfig());
+    const uint64_t t3 = askedOver(slave, 1000);
+    deliverGeneral(slave, delayResp(kOtherClockId, 1, t3 + 900000, slave.getPortIdentity()));
+    CHECK(slave.getMeanPathDelayNs() == 0);
+
+    // Nor is one that is wrong about its own length or time, or that answers
+    // another request or another port.
+    const Message good = delayResp(kBoxClockId, 1, t3 + 1000, slave.getPortIdentity());
+    deliverGeneral(slave, withLength(good, 53));
+    deliverGeneral(slave, withLength(good, 55));
+    deliverGeneral(slave, withNanoseconds(good, 1000000000U));
+    deliverGeneral(slave, delayResp(kBoxClockId, 2, t3 + 1000, slave.getPortIdentity()));
+    PTPPortIdentity another = slave.getPortIdentity();
+    ++another.portNumber;
+    deliverGeneral(slave, delayResp(kBoxClockId, 1, t3 + 1000, another));
+    CHECK(slave.getMeanPathDelayNs() == 0);
+
+    // None of them used up the request.
+    deliverGeneral(slave, good);
+    CHECK(slave.getMeanPathDelayNs() == 1000);
 }
 
 TEST_CASE("A message that is wrong about its length or its time is dropped") {

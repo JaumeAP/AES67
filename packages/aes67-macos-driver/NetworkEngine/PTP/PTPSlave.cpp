@@ -1243,12 +1243,8 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
 // Delay Request Transmission
 // ============================================================================
 
-bool PTPSlave::sendDelayReq() {
-    if (eventSocket_ < 0) return false;
-
-    // Build Delay_Req message (44 bytes: 34 header + 10 timestamp)
-    uint8_t msg[44];
-    std::memset(msg, 0, sizeof(msg));
+std::optional<PTPSlave::DelayReqMessage> PTPSlave::beginDelayReq(uint64_t t3Ns) {
+    DelayReqMessage msg{};
 
     // Header
     msg[0] = static_cast<uint8_t>(PTPMessageType::Delay_Req); // transportSpecific=0 | messageType
@@ -1275,6 +1271,37 @@ bool PTPSlave::sendDelayReq() {
 
     // Origin timestamp (bytes 34-43) = 0 (we use t3 from our send time)
 
+    // The whole exchange is recorded in one step and before the request is on
+    // the wire: a reset falls before it, and there is no Sync to measure
+    // with, or after it, and the answer is no longer waited for.
+    std::lock_guard<std::mutex> lock(exchangeMutex_);
+    if (!lastSync_.valid) return std::nullopt;
+
+    // PRE-increment, so delayReqSequenceId_ holds the id actually
+    // SENT: handleDelayResp matches the answer against this member,
+    // and with post-increment it held sent+1, so every well-formed
+    // Delay_Resp was rejected on sequence mismatch and path delay
+    // stayed 0 forever -- against any master, not just ours
+    // (2026-08-31, found by the PTP loopback test: 21 Delay_Resp
+    // received, 0 accepted). Starting at 1 rather than 0 is
+    // immaterial: PTP sequence ids are opaque and wrap.
+    const uint16_t seqId = ++delayReqSequenceId_;
+
+    // Sequence ID (bytes 30-31)
+    msg[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF);
+    msg[31] = static_cast<uint8_t>(seqId & 0xFF);
+
+    // The Sync this request comes after, which is the one its answer is
+    // measured with (IEEE 1588-2008 sec 11.3.2).
+    delayReqSync_ = lastSync_;
+    waitingForDelayResp_ = true;
+    t3_delayReqSendTimeNs_ = t3Ns;
+    return msg;
+}
+
+bool PTPSlave::sendDelayReq() {
+    if (eventSocket_ < 0) return false;
+
     // Send to multicast
     struct sockaddr_in dest;
     std::memset(&dest, 0, sizeof(dest));
@@ -1282,37 +1309,11 @@ bool PTPSlave::sendDelayReq() {
     dest.sin_addr.s_addr = inet_addr(kPTPPrimaryMulticast);
     dest.sin_port = htons(config_.eventPort);
 
-    // The whole exchange is recorded in one step and before the request is on
-    // the wire: a reset falls before it, and there is no Sync to measure
-    // with, or after it, and the answer is no longer waited for.
-    {
-        std::lock_guard<std::mutex> lock(exchangeMutex_);
-        if (!lastSync_.valid) return false;
+    // t3 right before sending: only the forty-four bytes are still to write.
+    const std::optional<DelayReqMessage> msg = beginDelayReq(getSystemTimeNs());
+    if (!msg.has_value()) return false;
 
-        // PRE-increment, so delayReqSequenceId_ holds the id actually
-        // SENT: handleDelayResp matches the answer against this member,
-        // and with post-increment it held sent+1, so every well-formed
-        // Delay_Resp was rejected on sequence mismatch and path delay
-        // stayed 0 forever -- against any master, not just ours
-        // (2026-08-31, found by the PTP loopback test: 21 Delay_Resp
-        // received, 0 accepted). Starting at 1 rather than 0 is
-        // immaterial: PTP sequence ids are opaque and wrap.
-        const uint16_t seqId = ++delayReqSequenceId_;
-
-        // Sequence ID (bytes 30-31)
-        msg[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF);
-        msg[31] = static_cast<uint8_t>(seqId & 0xFF);
-
-        // The Sync this request comes after, which is the one its answer is
-        // measured with (IEEE 1588-2008 sec 11.3.2).
-        delayReqSync_ = lastSync_;
-        waitingForDelayResp_ = true;
-
-        // Record t3 right before sending
-        t3_delayReqSendTimeNs_ = getSystemTimeNs();
-    }
-
-    ssize_t sent = sendto(eventSocket_, msg, sizeof(msg), 0,
+    ssize_t sent = sendto(eventSocket_, msg->data(), msg->size(), 0,
                           reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest));
     if (sent < 0) {
         std::cerr << "[PTPSlave] Failed to send Delay_Req: "
