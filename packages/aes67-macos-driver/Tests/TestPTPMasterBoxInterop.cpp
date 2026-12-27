@@ -38,6 +38,7 @@
 #include "doctest.h"
 
 #include "support/PtpFixture.h"
+#include "support/PtpMessages.h"
 
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
@@ -50,6 +51,7 @@
 #include <vector>
 
 using namespace AES67;
+using namespace AES67::Testing;
 
 namespace {
 
@@ -63,113 +65,6 @@ constexpr std::array<uint8_t, 8> kOtherClockId{0x00, 0x1D, 0xC1, 0xFF,
 
 constexpr uint8_t kClockClassLocked = 13;    // src/main.cpp
 constexpr uint8_t kClockClassFree = 248;
-constexpr uint8_t kAccuracyUnknown = 0xFE;   // what the box leaves it at
-constexpr uint16_t kVarianceUnknown = 0xFFFF;
-constexpr uint8_t kTimeSourceInternal = 0xA0;
-
-/// The common header, exactly as PTPBase::initPTPMessage writes it.
-std::vector<uint8_t> commonHeader(uint8_t messageType, uint16_t size, uint8_t control,
-                                  uint16_t sequenceId,
-                                  const std::array<uint8_t, 8>& clockId,
-                                  uint8_t domain = 0, uint8_t majorSdoId = 0) {
-    std::vector<uint8_t> buf(size, 0);
-    buf[0] = static_cast<uint8_t>((majorSdoId << 4) | messageType);
-    buf[1] = 2;                                        // versionPTP
-    buf[2] = static_cast<uint8_t>((size >> 8) & 0xFF);
-    buf[3] = static_cast<uint8_t>(size & 0xFF);
-    buf[4] = domain;
-    for (size_t i = 0; i < clockId.size(); ++i) buf[20 + i] = clockId[i];
-    buf[28] = 0;                                       // portNumber 1
-    buf[29] = 1;
-    buf[30] = static_cast<uint8_t>((sequenceId >> 8) & 0xFF);
-    buf[31] = static_cast<uint8_t>(sequenceId & 0xFF);
-    buf[32] = control;
-    buf[33] = 0x7F;                                    // overwritten per message
-    return buf;
-}
-
-/// PTPBase::timespecToBuffer: six bytes of seconds, four of nanoseconds,
-/// from byte 34.
-void writeTimestamp(std::vector<uint8_t>& buf, uint64_t nanoseconds) {
-    const uint64_t seconds = nanoseconds / 1000000000ULL;
-    const uint32_t nanos = static_cast<uint32_t>(nanoseconds % 1000000000ULL);
-    buf[34] = static_cast<uint8_t>((seconds >> 40) & 0xFF);
-    buf[35] = static_cast<uint8_t>((seconds >> 32) & 0xFF);
-    buf[36] = static_cast<uint8_t>((seconds >> 24) & 0xFF);
-    buf[37] = static_cast<uint8_t>((seconds >> 16) & 0xFF);
-    buf[38] = static_cast<uint8_t>((seconds >> 8) & 0xFF);
-    buf[39] = static_cast<uint8_t>(seconds & 0xFF);
-    buf[40] = static_cast<uint8_t>((nanos >> 24) & 0xFF);
-    buf[41] = static_cast<uint8_t>((nanos >> 16) & 0xFF);
-    buf[42] = static_cast<uint8_t>((nanos >> 8) & 0xFF);
-    buf[43] = static_cast<uint8_t>(nanos & 0xFF);
-}
-
-/// PTPBase::announceMessage.
-std::vector<uint8_t> announce(const std::array<uint8_t, 8>& clockId, uint8_t clockClass,
-                              uint8_t priority1 = 128, uint8_t priority2 = 128,
-                              int8_t logAnnounceInterval = 0,
-                              uint8_t accuracy = kAccuracyUnknown,
-                              uint16_t variance = kVarianceUnknown,
-                              uint16_t sequenceId = 1, uint8_t majorSdoId = 0) {
-    std::vector<uint8_t> buf = commonHeader(11, 64, 5, sequenceId, clockId, 0, majorSdoId);
-    // flagField octet 1: PTPTimescale set, currentUtcOffsetValid clear -- the
-    // box has frequency and an edge per second but no traceable absolute
-    // time, and says so.
-    buf[7] = 0x08;
-    buf[33] = static_cast<uint8_t>(logAnnounceInterval);
-    buf[44] = 0;                                       // currentUtcOffset 37
-    buf[45] = 37;
-    buf[47] = priority1;
-    buf[48] = clockClass;
-    buf[49] = accuracy;
-    buf[50] = static_cast<uint8_t>((variance >> 8) & 0xFF);
-    buf[51] = static_cast<uint8_t>(variance & 0xFF);
-    buf[52] = priority2;
-    for (size_t i = 0; i < clockId.size(); ++i) buf[53 + i] = clockId[i];
-    buf[63] = kTimeSourceInternal;
-    return buf;
-}
-
-/// PTPBase::syncMessage. Two-step: the flag is set and the timestamp in the
-/// Sync itself stays zero, the real t1 arriving in the Follow_Up.
-std::vector<uint8_t> sync(const std::array<uint8_t, 8>& clockId, uint16_t sequenceId,
-                          int8_t logSyncInterval = -3, bool twoStep = true) {
-    std::vector<uint8_t> buf = commonHeader(0, 44, 0, sequenceId, clockId);
-    buf[6] = twoStep ? 2 : 0;
-    buf[33] = static_cast<uint8_t>(logSyncInterval);
-    return buf;
-}
-
-/// PTPBase::followUpMessage.
-std::vector<uint8_t> followUp(const std::array<uint8_t, 8>& clockId, uint16_t sequenceId,
-                              uint64_t t1Ns, int8_t logSyncInterval = -3) {
-    std::vector<uint8_t> buf = commonHeader(8, 44, 2, sequenceId, clockId);
-    buf[33] = static_cast<uint8_t>(logSyncInterval);
-    writeTimestamp(buf, t1Ns);
-    return buf;
-}
-
-/// PTPBase::delayResponseMessage. logMinDelayReqInterval is 0 there, which
-/// is one Delay_Req per second.
-std::vector<uint8_t> delayResp(const std::array<uint8_t, 8>& clockId, uint16_t sequenceId,
-                               uint64_t t4Ns, const PTPPortIdentity& requesting) {
-    std::vector<uint8_t> buf = commonHeader(9, 54, 3, sequenceId, clockId);
-    buf[33] = 0;
-    writeTimestamp(buf, t4Ns);
-    for (int i = 0; i < 8; ++i) buf[44 + i] = requesting.clockIdentity.id[i];
-    buf[52] = static_cast<uint8_t>((requesting.portNumber >> 8) & 0xFF);
-    buf[53] = static_cast<uint8_t>(requesting.portNumber & 0xFF);
-    return buf;
-}
-
-void deliverGeneral(PTPSlave& slave, const std::vector<uint8_t>& msg) {
-    slave.deliverMessage(msg.data(), msg.size(), 0, false);
-}
-
-void deliverEvent(PTPSlave& slave, const std::vector<uint8_t>& msg, uint64_t receiveTimeNs) {
-    slave.deliverMessage(msg.data(), msg.size(), receiveTimeNs, true);
-}
 
 PTPSlaveConfig boxFacingConfig() {
     PTPSlaveConfig config;
@@ -178,15 +73,10 @@ PTPSlaveConfig boxFacingConfig() {
     return config;
 }
 
-/// One line of the fixture t41-ptp's host build generates: the message it
-/// sent, and whether it went out on the event socket.
-using AES67::Testing::EmittedMessage;
-using AES67::Testing::firstNamed;
-
 /// Missing is not fatal here: this suite checks a subset and says so when
 /// there is nothing to check against.
 std::vector<EmittedMessage> generatedFixture() {
-    return AES67::Testing::readEmittedFixture(T41_FIXTURE_PATH);
+    return readEmittedFixture(T41_FIXTURE_PATH);
 }
 
 std::array<uint8_t, 8> clockIdentityOf(const std::vector<uint8_t>& message) {
@@ -211,60 +101,6 @@ PTPDiagnostics diagnosticsOf(const PTPSlave& slave) {
     PTPDiagnostics diag;
     slave.updateDiagnostics(diag);
     return diag;
-}
-
-/// The same message sent by another port of the same clock.
-std::vector<uint8_t> fromPort(std::vector<uint8_t> message, uint8_t portNumber) {
-    message[29] = portNumber;
-    return message;
-}
-
-/// The same Announce relayed by a boundary clock: another sender, the same
-/// grandmaster, `steps` away.
-std::vector<uint8_t> relayedBy(std::vector<uint8_t> message,
-                               const std::array<uint8_t, 8>& relay, uint8_t steps) {
-    for (size_t i = 0; i < relay.size(); ++i) message[20 + i] = relay[i];
-    message[62] = steps;
-    return message;
-}
-
-/// correctionField, bytes 8 to 15, in whole nanoseconds.
-std::vector<uint8_t> corrected(std::vector<uint8_t> message, int64_t nanoseconds) {
-    uint64_t bits = static_cast<uint64_t>(nanoseconds * 65536);
-    for (size_t i = 0; i < 8; ++i) {
-        message[15 - i] = static_cast<uint8_t>(bits & 0xFF);
-        bits >>= 8;
-    }
-    return message;
-}
-
-/// One Sync and its Follow_Up from one port.
-void deliverSyncPair(PTPSlave& slave, const std::array<uint8_t, 8>& clockId,
-                     uint16_t sequenceId, uint64_t t1Ns, uint64_t t2Ns,
-                     uint8_t portNumber = 1) {
-    deliverEvent(slave, fromPort(sync(clockId, sequenceId), portNumber), t2Ns);
-    deliverGeneral(slave, fromPort(followUp(clockId, sequenceId, t1Ns), portNumber));
-}
-
-/// The three ways a message can be wrong about itself, and one in which it
-/// is not: octets after messageLength are padding.
-std::vector<uint8_t> withLength(std::vector<uint8_t> message, size_t length) {
-    message[2] = static_cast<uint8_t>((length >> 8) & 0xFF);
-    message[3] = static_cast<uint8_t>(length & 0xFF);
-    return message;
-}
-
-std::vector<uint8_t> withNanoseconds(std::vector<uint8_t> message, uint32_t nanoseconds) {
-    message[40] = static_cast<uint8_t>((nanoseconds >> 24) & 0xFF);
-    message[41] = static_cast<uint8_t>((nanoseconds >> 16) & 0xFF);
-    message[42] = static_cast<uint8_t>((nanoseconds >> 8) & 0xFF);
-    message[43] = static_cast<uint8_t>(nanoseconds & 0xFF);
-    return message;
-}
-
-std::vector<uint8_t> padded(std::vector<uint8_t> message) {
-    message.insert(message.end(), 6, 0xEE);
-    return message;
 }
 
 } // namespace
@@ -451,20 +287,39 @@ TEST_CASE("A new master's offset is not averaged with the last one's") {
 TEST_CASE("The parent is known by its newest Announce, better or worse") {
     PTPSlave slave(boxFacingConfig());
     deliverGeneral(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
     REQUIRE(slave.getClockClass() == 6);
 
-    // The box loses its reference and says so. It is still the parent.
+    // The box loses its reference and says so. Alone, it is still the parent.
     deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
     CHECK(slave.getClockClass() == kClockClassFree);
     CHECK(slave.getClockAccuracy() == kAccuracyUnknown);
     CHECK(diagnosticsOf(slave).clockClass == kClockClassFree);
     const std::string box = slave.getGrandmasterID();
 
-    // And the clock that lost to it a moment ago wins with its next Announce.
+    // It gets it back, and another clock loses to it.
+    deliverGeneral(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
     deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
+    CHECK(slave.getGrandmasterID() == box);
+
+    // The next time the other one is already known, and is taken at once.
+    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
     CHECK(slave.getClockClass() == kClockClassLocked);
     CHECK(slave.getGrandmasterID() != box);
+}
+
+TEST_CASE("Another grandmaster behind the same parent is another clock") {
+    // The relay stays, what it relays changes: nothing measured against the
+    // first grandmaster says anything about the second.
+    constexpr ClockId kRelay{0x10, 0, 0, 0xFF, 0xFE, 0, 0, 1};
+    PTPSlave slave(boxFacingConfig());
+    deliverGeneral(slave, relayedBy(announce(kBoxClockId, kClockClassLocked), kRelay, 1));
+    deliverSyncPair(slave, kRelay, 1, 1000000000ULL, 1000008000ULL);
+    REQUIRE(slave.getOffsetNs() == 8000);
+
+    deliverGeneral(slave, relayedBy(announce(kOtherClockId, kClockClassLocked), kRelay, 1));
+    CHECK(slave.getOffsetNs() == 0);
+    deliverSyncPair(slave, kRelay, 2, 2000000000ULL, 2000002000ULL);
+    CHECK(slave.getOffsetNs() == 2000);
 }
 
 TEST_CASE("Stale news of the same grandmaster does not win by its quality") {

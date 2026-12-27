@@ -75,12 +75,6 @@ namespace {
     constexpr size_t kAnnounceStepsRemovedOffset = 61;
     constexpr size_t kAnnounceTimeSourceOffset = 63;
 
-    // Minimum message sizes
-    constexpr size_t kMinSyncSize = 44;
-    constexpr size_t kMinFollowUpSize = 44;
-    constexpr size_t kMinDelayRespSize = 54;
-    constexpr size_t kMinAnnounceSize = 64;
-
     // PTP version
     constexpr uint8_t kPTPVersion = 2;
 
@@ -149,17 +143,15 @@ bool PTPSlave::start() {
         return false;
     }
 
-    // Reset state
-    hasMaster_ = false;
-    locked_.store(false, std::memory_order_release);
-    waitingForFollowUp_ = false;
-    waitingForDelayResp_ = false;
-    consecutiveGoodMeasurements_ = 0;
-    offsetHistoryCount_ = 0;
-    offsetHistoryIndex_ = 0;
-    delayHistoryCount_ = 0;
-    delayHistoryIndex_ = 0;
-    lastDriftCalcTimeNs_ = 0;
+    // Reset state. The path delay goes whatever measured it: the interface may
+    // be on another link by now.
+    {
+        std::lock_guard<std::mutex> lock(masterMutex_);
+        foreignMasters_.clear();
+        hasMaster_ = false;
+        resetParentState();
+    }
+    resetPathDelay();
     syncCount_.store(0, std::memory_order_relaxed);
     followUpCount_.store(0, std::memory_order_relaxed);
     delayReqSentCount_.store(0, std::memory_order_relaxed);
@@ -476,10 +468,9 @@ void PTPSlave::receiveThread() {
             break;
         }
         // ret == 0, nothing arrived, goes on to the Announce timeout below:
-        // select() has cleared the set, so neither socket is read. It used to
-        // start the loop again, and a master that went silent on a segment
-        // with no other PTP traffic was never lost -- the one case the
-        // receipt timeout is for (IEEE 1588-2008 sec 9.2.6.11).
+        // select() has cleared the set, so neither socket is read, and a
+        // segment gone silent is the case the receipt timeout is for
+        // (IEEE 1588-2008 sec 9.2.6.11).
 
         // Check event socket (Sync; Delay_Resp is tolerated here too --
         // it belongs on the general socket per Table 15, and that is
@@ -532,28 +523,7 @@ void PTPSlave::receiveThread() {
         // Check for announce timeout (master lost)
         {
             std::lock_guard<std::mutex> lock(masterMutex_);
-            if (hasMaster_) {
-                auto now = std::chrono::steady_clock::now();
-                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    now - currentMaster_.lastReceived).count();
-                // Timed against the interval the master announces, not the
-                // one configured here: a grandmaster sending Announce every
-                // 2 s was declared lost after 3 s.
-                int announceIntervalMs = config_.announceIntervalMs;
-                if (config_.followAdvertisedIntervals) {
-                    const int advertised = advertisedAnnounceIntervalMs_.load(
-                        std::memory_order_relaxed);
-                    if (advertised > 0) announceIntervalMs = advertised;
-                }
-                int timeoutMs = announceIntervalMs * config_.announceTimeoutMultiplier;
-                if (elapsed > timeoutMs) {
-                    std::cerr << "[PTPSlave] Announce timeout — master lost after "
-                              << elapsed << "ms" << '\n';
-                    hasMaster_ = false;
-                    locked_.store(false, std::memory_order_release);
-                    consecutiveGoodMeasurements_ = 0;
-                }
-            }
+            selectParent(std::chrono::steady_clock::now());
         }
     }
 }
@@ -594,18 +564,21 @@ void PTPSlave::delayReqThread() {
 
         // The advertised rate wins over the configured one once a
         // Delay_Resp has carried it; the configured value is what this slave
-        // uses until then, and if the master advertises nothing usable.
-        int intervalMs = config_.delayReqIntervalMs;
-        if (config_.followAdvertisedIntervals) {
+        // uses until then, and if the master advertises nothing usable. Asked
+        // again on every turn of the wait: it is the parent's, and a new
+        // parent must not wait out the interval of the last one.
+        const auto intervalMs = [this] {
             const int advertised =
-                advertisedDelayReqIntervalMs_.load(std::memory_order_relaxed);
-            if (advertised > 0) intervalMs = advertised;
-        }
-        auto sleepTime = std::chrono::milliseconds(intervalMs);
-        auto deadline = std::chrono::steady_clock::now() + sleepTime;
+                config_.followAdvertisedIntervals
+                    ? advertisedDelayReqIntervalMs_.load(std::memory_order_relaxed)
+                    : 0;
+            return std::chrono::milliseconds(advertised > 0 ? advertised
+                                                            : config_.delayReqIntervalMs);
+        };
+        const auto waitStart = std::chrono::steady_clock::now();
 
         while (running_.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
+               std::chrono::steady_clock::now() - waitStart < intervalMs()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }
@@ -715,7 +688,7 @@ bool PTPSlave::sendPdelayReq() {
         t1_pdelayReqSendTimeNs_ = t1;
         t4_pdelayRespReceiveTimeNs_ = 0;
         t2_pdelayRequestReceipt_ = PTPTimestamp();
-        pdelayCorrectionNs_ = 0;
+        pdelayRespCorrectionField_ = 0;
         waitingForPdelayResp_ = true;
         waitingForPdelayFollowUp_ = false;
     }
@@ -770,21 +743,17 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     return true;
 }
 
-void PTPSlave::handlePdelayReq(const PTPHeader& header, const uint8_t* data,
-                               size_t len, uint64_t receiveTimeNs) {
-    (void)data;
+void PTPSlave::handlePdelayReq(const PTPHeader& header, uint64_t receiveTimeNs) {
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
     if (!config_.respondToPdelayReq) return;
-    if (len < kMinPdelayReqSize) return;
     // Our own request coming back through multicast loopback is not a peer.
     if (header.sourcePortIdentity == selfPortId_) return;
     sendPdelayResp(header, receiveTimeNs);
 }
 
 void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
-                                size_t len, uint64_t receiveTimeNs) {
+                                uint64_t receiveTimeNs) {
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
-    if (len < kMinPdelayRespSize) return;
 
     PTPPortIdentity requestingPort;
     parsePortIdentity(data, kRequestingPortOffset, requestingPort);
@@ -799,7 +768,7 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
 
         if (!parseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
         t4_pdelayRespReceiveTimeNs_ = receiveTimeNs;
-        pdelayCorrectionNs_ += header.correctionField >> 16;
+        pdelayRespCorrectionField_ = header.correctionField;
         waitingForPdelayResp_ = false;
         waitingForPdelayFollowUp_ = isTwoStep;
         complete = !isTwoStep;
@@ -808,13 +777,11 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
 
     // One-step responder: it folded its turnaround into the correction field,
     // so there is nothing left to wait for and t3 - t2 is zero.
-    if (complete) completePdelay(0);
+    if (complete) completePdelay(0, 0);
 }
 
-void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header,
-                                        const uint8_t* data, size_t len) {
+void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* data) {
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
-    if (len < kMinPdelayRespSize) return;
 
     PTPPortIdentity requestingPort;
     parsePortIdentity(data, kRequestingPortOffset, requestingPort);
@@ -830,18 +797,17 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header,
         if (!parseTimestamp(data, kTimestampOffset, t3)) return;
         t3MinusT2 = static_cast<int64_t>(t3.toNanoseconds())
                     - static_cast<int64_t>(t2_pdelayRequestReceipt_.toNanoseconds());
-        pdelayCorrectionNs_ += header.correctionField >> 16;
         waitingForPdelayFollowUp_ = false;
     }
     pdelayRespFollowUpCount_.fetch_add(1, std::memory_order_relaxed);
-    completePdelay(t3MinusT2);
+    completePdelay(t3MinusT2, header.correctionField);
 }
 
 // meanLinkDelay = ((t4 - t1) - (t3 - t2) - corrections) / 2, IEEE 1588-2008
 // sec 11.4.2. It goes through the same filter and the same published path
 // delay as the end-to-end measurement, so the offset arithmetic downstream
 // does not care which mechanism produced it.
-void PTPSlave::completePdelay(int64_t t3MinusT2Ns) {
+void PTPSlave::completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection) {
     int64_t t1Ns = 0;
     int64_t t4Ns = 0;
     int64_t correctionNs = 0;
@@ -852,7 +818,8 @@ void PTPSlave::completePdelay(int64_t t3MinusT2Ns) {
         }
         t1Ns = static_cast<int64_t>(t1_pdelayReqSendTimeNs_);
         t4Ns = static_cast<int64_t>(t4_pdelayRespReceiveTimeNs_);
-        correctionNs = pdelayCorrectionNs_;
+        correctionNs = ptpCorrectionToNanoseconds(pdelayRespCorrectionField_,
+                                                  followUpCorrection);
     }
 
     const int64_t linkDelay =
@@ -962,29 +929,30 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
 
     // A messageLength that is not this type's or not this datagram's, or a
     // timestamp with a billion nanoseconds or more (sec 13.3.2.4 and 5.3.3).
-    // The handlers only ever asked whether the datagram was long enough.
+    // Past this the handlers read every field of their type without asking
+    // for the length again.
     if (!ptpMessageIsWellFormed(data, len)) return;
 
     // Which socket a message is allowed on is IEEE 1588-2008 Table 15: event
     // messages carry a timestamp and belong on 319, general ones on 320.
     switch (header.getMessageType()) {
         case PTPMessageType::Sync:
-            if (onEventSocket) handleSync(header, data, len, receiveTimeNs);
+            if (onEventSocket) handleSync(header, data, receiveTimeNs);
             break;
         case PTPMessageType::Pdelay_Req:
-            if (onEventSocket) handlePdelayReq(header, data, len, receiveTimeNs);
+            if (onEventSocket) handlePdelayReq(header, receiveTimeNs);
             break;
         case PTPMessageType::Pdelay_Resp:
-            if (onEventSocket) handlePdelayResp(header, data, len, receiveTimeNs);
+            if (onEventSocket) handlePdelayResp(header, data, receiveTimeNs);
             break;
         case PTPMessageType::Follow_Up:
-            if (!onEventSocket) handleFollowUp(header, data, len);
+            if (!onEventSocket) handleFollowUp(header, data);
             break;
         case PTPMessageType::Announce:
-            if (!onEventSocket) handleAnnounce(header, data, len);
+            if (!onEventSocket) handleAnnounce(header, data);
             break;
         case PTPMessageType::Pdelay_Resp_FU:
-            if (!onEventSocket) handlePdelayRespFollowUp(header, data, len);
+            if (!onEventSocket) handlePdelayRespFollowUp(header, data);
             break;
         case PTPMessageType::Delay_Resp:
             // A general message (Table 15, port 320), taken on either: it was
@@ -992,7 +960,7 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
             // standards-compliant grandmaster's answer was silently dropped
             // and the slave could never measure path delay. Found by the PTP
             // loopback test: master sent 21 Delay_Resp, slave counted 0.
-            handleDelayResp(header, data, len);
+            handleDelayResp(header, data);
             break;
         default:
             break;
@@ -1010,44 +978,111 @@ void PTPSlave::deliverMessage(const uint8_t* data, size_t len, uint64_t receiveT
 // one boundary clock are two different masters. With no master chosen yet
 // there is no parent, and so nothing to synchronise to.
 bool PTPSlave::isFromParent(const PTPPortIdentity& sender) const {
-    PTPAnnounceData asAnnounced{};
-    asAnnounced.setSourcePort(sender);
     std::lock_guard<std::mutex> lock(masterMutex_);
-    return hasMaster_ && sameSource(asAnnounced.dataset, currentMaster_.dataset);
+    return hasMaster_ && currentMaster_.sourcePort() == sender;
+}
+
+// Each master by the interval it announces itself (IEEE 1588-2008
+// sec 9.2.6.11), and by the configured one when that is not usable.
+std::chrono::milliseconds PTPSlave::announceReceiptTimeout(int8_t logAnnounceInterval) const {
+    int intervalMs = config_.announceIntervalMs;
+    if (config_.followAdvertisedIntervals) {
+        const int advertised = logIntervalToMs(logAnnounceInterval);
+        if (advertised > 0) intervalMs = advertised;
+    }
+    return std::chrono::milliseconds(static_cast<int64_t>(intervalMs) *
+                                     config_.announceTimeoutMultiplier);
+}
+
+void PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
+    const std::optional<PTPAnnounceData> best = foreignMasters_.best(now);
+    if (!best.has_value()) {
+        if (!hasMaster_) return;
+        std::cerr << "[PTPSlave] Announce timeout — master lost after "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(
+                         now - currentMaster_.lastReceived).count()
+                  << "ms" << '\n';
+        hasMaster_ = false;
+        resetParentState();
+        return;
+    }
+
+    // Another grandmaster behind the same parent counts too: the parent
+    // relays another clock from then on.
+    const PTPClockIdentity grandmaster = best->grandmasterId();
+    if (!hasMaster_ || !sameSource(best->dataset, currentMaster_.dataset) ||
+        grandmaster != grandmasterIdentity_) {
+        std::cout << "[PTPSlave] " << (hasMaster_ ? "Switching to" : "Accepted") << " master: "
+                  << grandmaster.toString()
+                  << " class=" << static_cast<int>(best->dataset.clockClass)
+                  << " accuracy=0x" << std::hex << static_cast<int>(best->dataset.clockAccuracy)
+                  << std::dec << '\n';
+        resetParentState();
+    }
+
+    currentMaster_ = *best;
+    grandmasterIdentity_ = grandmaster;
+    hasMaster_ = true;
+    clockClass_.store(best->dataset.clockClass, std::memory_order_release);
+    clockAccuracy_.store(best->dataset.clockAccuracy, std::memory_order_release);
+    if (config_.followAdvertisedIntervals) {
+        advertisedAnnounceIntervalMs_.store(logIntervalToMs(best->logAnnounceInterval),
+                                            std::memory_order_relaxed);
+    }
 }
 
 // Everything below was measured against one master's clock and, for the
 // end-to-end delay, over the way to that master. Averaging it with the next
 // one's, or finishing its half-done exchange with the next one's answer,
 // gives a number that belongs to neither.
-void PTPSlave::resetMeasurements() {
+//
+// Under masterMutex_ from the decision to the last of it, so that the request
+// thread never sees a parent together with a Sync from before it.
+void PTPSlave::resetParentState() {
     {
-        std::lock_guard<std::mutex> lock(syncMutex_);
+        std::scoped_lock lock(syncMutex_, delayMutex_);
         waitingForFollowUp_ = false;
         lastSync_ = SyncExchange{};
-    }
-    {
-        std::lock_guard<std::mutex> lock(delayMutex_);
         waitingForDelayResp_ = false;
         delayReqSync_ = SyncExchange{};
     }
     advertisedDelayReqIntervalMs_.store(0, std::memory_order_relaxed);
+    advertisedAnnounceIntervalMs_.store(0, std::memory_order_relaxed);
+    advertisedSyncIntervalMs_.store(0, std::memory_order_relaxed);
     offsetHistoryCount_ = 0;
     offsetHistoryIndex_ = 0;
+    offsetNs_.store(0, std::memory_order_release);
     lastDriftCalcTimeNs_ = 0;
+    frequencyDriftPpb_.store(0.0, std::memory_order_release);
+    consecutiveGoodMeasurements_ = 0;
+    locked_.store(false, std::memory_order_release);
     // Peer delay is the exception: it is the link to the neighbour, whichever
     // master is behind it.
-    if (config_.delayMechanism == DelayMechanism::EndToEnd) {
-        delayHistoryCount_ = 0;
-        delayHistoryIndex_ = 0;
-        pathDelayNs_.store(0, std::memory_order_release);
-    }
+    if (config_.delayMechanism == DelayMechanism::EndToEnd) resetPathDelay();
 }
 
-void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data, size_t len,
-                           uint64_t receiveTimeNs) {
-    if (len < kMinSyncSize) return;
+void PTPSlave::resetPathDelay() {
+    delayHistoryCount_ = 0;
+    delayHistoryIndex_ = 0;
+    pathDelayNs_.store(0, std::memory_order_release);
+}
 
+// t1 is the origin timestamp plus the correctionField of the Sync and, in
+// two-step, of the Follow_Up (IEEE 1588-2008 sec 11.2): the sub-nanosecond
+// part of the departure and whatever transparent clocks measured on the way.
+bool PTPSlave::completeSync(const uint8_t* data, int64_t followUpCorrection) {
+    PTPTimestamp origin;
+    if (!parseTimestamp(data, kTimestampOffset, origin)) return false;
+    if (origin.isZero()) return false;
+    lastSync_.t1Ns = static_cast<int64_t>(origin.toNanoseconds()) +
+                     ptpCorrectionToNanoseconds(syncCorrectionField_, followUpCorrection);
+    lastSync_.t2Ns = static_cast<int64_t>(t2_receiveTimeNs_);
+    lastSync_.valid = true;
+    return true;
+}
+
+void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data,
+                          uint64_t receiveTimeNs) {
     bool isTwoStep = (header.flagField & kFlagTwoStep) != 0;
 
     // AES67 grandmasters are two-step, and this slave is configured to
@@ -1077,39 +1112,22 @@ void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data, size_t l
         // Store t2 (our receive timestamp)
         t2_receiveTimeNs_ = receiveTimeNs;
         lastSyncSequenceId_ = header.sequenceId;
-        lastSyncSource_ = header.sourcePortIdentity;
         advertisedSyncIntervalMs_.store(logIntervalToMs(header.logMessageInterval),
                                         std::memory_order_relaxed);
         syncCorrectionField_ = header.correctionField;
 
-        if (isTwoStep) {
-            // Two-step: wait for Follow_Up with the precise t1
-            waitingForFollowUp_ = true;
-            // Parse origin timestamp from Sync (informational only in two-step)
-            parseTimestamp(data, kTimestampOffset, syncOriginTimestamp_);
-        } else {
-            // One-step: origin timestamp in Sync IS t1, once its
-            // correctionField is added to it (IEEE 1588-2008 sec 11.2). The
-            // field carries the sub-nanosecond part of the departure and
-            // whatever a transparent clock measured, here as in two-step.
-            waitingForFollowUp_ = false;
-            PTPTimestamp origin;
-            if (!parseTimestamp(data, kTimestampOffset, origin)) return;
-            if (origin.isZero()) return;
-            lastSync_.t1Ns = static_cast<int64_t>(origin.toNanoseconds()) +
-                             ptpCorrectionToNanoseconds(syncCorrectionField_);
-            lastSync_.t2Ns = static_cast<int64_t>(t2_receiveTimeNs_);
-            lastSync_.source = lastSyncSource_;
-            lastSync_.valid = true;
-            computeNow = true; // with existing delay, outside the lock
+        // Two-step: wait for Follow_Up with the precise t1.
+        // One-step: origin timestamp in Sync IS t1.
+        waitingForFollowUp_ = isTwoStep;
+        if (!isTwoStep) {
+            computeNow = completeSync(data, 0); // with existing delay, outside the lock
         }
     }
 
     if (computeNow) calculateOffset();
 }
 
-void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data, size_t len) {
-    if (len < kMinFollowUpSize) return;
+void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data) {
     if (!isFromParent(header.sourcePortIdentity)) return;
 
     followUpCount_.fetch_add(1, std::memory_order_relaxed);
@@ -1122,34 +1140,19 @@ void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data, size
     {
         std::lock_guard<std::mutex> lock(syncMutex_);
 
-        // Follow_Up must match the Sync we're waiting for: its sequence and
-        // its sender, since every master counts its own from anywhere.
+        // Follow_Up must match the Sync we're waiting for. The sequence is
+        // enough: both come from the parent, and a new parent clears the wait.
         if (!waitingForFollowUp_) return;
         if (header.sequenceId != lastSyncSequenceId_) return;
-        if (!(header.sourcePortIdentity == lastSyncSource_)) return;
-
-        // Parse the precise origin timestamp (t1)
-        PTPTimestamp origin;
-        if (!parseTimestamp(data, kTimestampOffset, origin)) return;
         waitingForFollowUp_ = false;
-        if (origin.isZero()) return;
-
-        // Follow_Up correction and Sync correction, both added to t1
-        // Both are in nanoseconds * 2^16 fixed point
-        lastSync_.t1Ns = static_cast<int64_t>(origin.toNanoseconds()) +
-                         ptpCorrectionToNanoseconds(syncCorrectionField_,
-                                                    header.correctionField);
-        lastSync_.t2Ns = static_cast<int64_t>(t2_receiveTimeNs_);
-        lastSync_.source = lastSyncSource_;
-        lastSync_.valid = true;
+        if (!completeSync(data, header.correctionField)) return;
     }
 
     // Now we have t1 and t2 — compute offset (using existing path delay)
     calculateOffset();
 }
 
-void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data, size_t len) {
-    if (len < kMinDelayRespSize) return;
+void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
     // Every master on the segment hears a multicast Delay_Req and may answer
     // it, with the same sequence and the same requester. Only the parent's
     // t4 is on the clock t1 came from.
@@ -1169,13 +1172,9 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data, siz
         }
     }
 
-    // delayMutex_ is scoped to the parse-and-record block. Until the delay
-    // was computed here, calculateOffsetAndDelay() re-acquired it, and the
-    // guard at function scope with only a comment claiming "we release delay
-    // first" was a deadlock: std::mutex is non-recursive, so the first real
-    // Delay_Resp stopped the PTP receive thread forever, and stop()'s join()
-    // with it (2026-08-31 audit, confirmed twice over). Nothing below takes
-    // it any more; keep the scope as it is, so that nothing can.
+    // delayMutex_ is scoped to the parse-and-record block, as syncMutex_ is in
+    // the other handlers: std::mutex is non-recursive, and one taken again
+    // further down stops the receive thread, and stop()'s join() with it.
     int64_t t3Ns = 0;
     int64_t t4Ns = 0;
     SyncExchange sync;
@@ -1198,9 +1197,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data, siz
         if (received.isZero()) return;
 
         // The correctionField is time the request spent inside transparent
-        // clocks, so it comes off the path (IEEE 1588-2008 sec 11.3.2). It
-        // was added: a millisecond of residence, instead of vanishing, came
-        // out as a millisecond more of path delay.
+        // clocks, so it comes off the path (IEEE 1588-2008 sec 11.3.2).
         t4Ns = static_cast<int64_t>(received.toNanoseconds()) -
                ptpCorrectionToNanoseconds(header.correctionField);
         t3Ns = static_cast<int64_t>(t3_delayReqSendTimeNs_);
@@ -1208,15 +1205,10 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data, siz
     }
 
     // The delay is measured here and only here, once per answer, from this
-    // exchange and the Sync before it. Every Sync used to measure it again
-    // from its own t1 and t2 and the t3 and t4 of the last answer: when the
-    // master moved, half the move went into the delay and only the other half
-    // into the offset, until the next answer arrived.
+    // exchange and the Sync before it (IEEE 1588-2008 sec 11.3.2). A later
+    // Sync's t1 and t2 with this t3 and t4 would put half of any move of the
+    // master into the delay.
     //
-    // The sender once more: a parent change on the way between the request
-    // being built and being recorded leaves the old parent's Sync here.
-    if (!sync.valid || !(sync.source == header.sourcePortIdentity)) return;
-
     // (a + b) / 2 without forming a + b, which can pass 64 bits when a wrong
     // master is centuries away. Same rounding for two of the same sign.
     const int64_t masterToSlave = sync.t2Ns - sync.t1Ns;
@@ -1225,20 +1217,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data, siz
                            (masterToSlave % 2 + slaveToMaster % 2) / 2);
 }
 
-// The dataset comparison of IEEE 1588-2008 section 9.3.2.3, in the order the
-// standard sets: priority1, then clockClass, then clockAccuracy, then
-// offsetScaledLogVariance, then priority2, and clockIdentity last as the
-// tie-break that always decides.
-//
-// Only the first, second and fifth of those were compared before, which left
-// two masters differing solely in accuracy or variance indistinguishable --
-// and, with everything equal, made the choice depend on which announce
-// happened to arrive first. Identity last is what makes it stable: every
-// slave on the segment reaches the same answer, whatever order they heard
-// them in.
-void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data, size_t len) {
-    if (len < kMinAnnounceSize) return;
-
+void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
     announceCount_.fetch_add(1, std::memory_order_relaxed);
 
     // Parse announce data
@@ -1261,65 +1240,11 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data, size
     announce.logAnnounceInterval = header.logMessageInterval;
     announce.lastReceived = std::chrono::steady_clock::now();
 
-    bool parentChanged = false;
-    {
-        std::lock_guard<std::mutex> lock(masterMutex_);
-
-        const bool fromParent =
-            hasMaster_ && sameSource(announce.dataset, currentMaster_.dataset);
-
-        if (!hasMaster_) {
-            // Accept this master (simplified BMCA — first announce wins for slave-only)
-            parentChanged = true;
-            std::cout << "[PTPSlave] Accepted master: "
-                      << announcedGrandmaster.toString()
-                      << " class=" << static_cast<int>(announce.dataset.clockClass)
-                      << " accuracy=0x" << std::hex << static_cast<int>(announce.dataset.clockAccuracy)
-                      << std::dec << '\n';
-        } else if (!fromParent) {
-            // Anybody else has to be better, and changes nothing when it is
-            // not. Another path to the same grandmaster included: it used to
-            // renew the timeout, so a parent that had gone silent was held
-            // on to for as long as its grandmaster was heard elsewhere.
-            if (!isBetterMaster(announce.dataset, currentMaster_.dataset)) return;
-            parentChanged = true;
-            std::cout << "[PTPSlave] Switching to better master: "
-                      << announcedGrandmaster.toString() << '\n';
-        }
-
-        // The parent's own Announce always gets here, better or worse than
-        // its last one: what counts is the most recent message of each port
-        // (IEEE 1588-2008 sec 9.3.2). It is not compared with its own past,
-        // which it lost to whenever it got worse -- a grandmaster without its
-        // reference was then remembered at its old clockClass, and no better
-        // clock could ever win against it.
-        const bool grandmasterChanged = announcedGrandmaster != grandmasterIdentity_;
-        currentMaster_ = announce;
-        grandmasterIdentity_ = announcedGrandmaster;
-        hasMaster_ = true;
-        clockClass_.store(announce.dataset.clockClass, std::memory_order_release);
-        clockAccuracy_.store(announce.dataset.clockAccuracy, std::memory_order_release);
-
-        // The announced interval is the parent's timeout, so it is only the
-        // parent's to say.
-        if (config_.followAdvertisedIntervals) {
-            const int advertised = logIntervalToMs(header.logMessageInterval);
-            if (advertised > 0 || parentChanged) {
-                advertisedAnnounceIntervalMs_.store(advertised,
-                                                    std::memory_order_relaxed);
-            }
-        }
-
-        if (parentChanged || grandmasterChanged) {
-            // Reset lock on master change
-            locked_.store(false, std::memory_order_release);
-            consecutiveGoodMeasurements_ = 0;
-        }
-    }
-
-    // Outside masterMutex_: it takes the other two, and none of the three is
-    // ever held while taking another.
-    if (parentChanged) resetMeasurements();
+    // Simplified BMCA: one Announce is enough to be a candidate, and with no
+    // parent yet the first one heard is taken.
+    std::lock_guard<std::mutex> lock(masterMutex_);
+    foreignMasters_.record(announce, announceReceiptTimeout(announce.logAnnounceInterval));
+    selectParent(announce.lastReceived);
 }
 
 // ============================================================================
@@ -1332,28 +1257,6 @@ bool PTPSlave::sendDelayReq() {
     // Build Delay_Req message (44 bytes: 34 header + 10 timestamp)
     uint8_t msg[44];
     std::memset(msg, 0, sizeof(msg));
-
-    // The Sync this request comes after, which is the one its answer is
-    // measured with (IEEE 1588-2008 sec 11.3.2).
-    SyncExchange precedingSync;
-    {
-        std::lock_guard<std::mutex> lock(syncMutex_);
-        precedingSync = lastSync_;
-    }
-
-    uint16_t seqId;
-    {
-        std::lock_guard<std::mutex> lock(delayMutex_);
-        // PRE-increment, so delayReqSequenceId_ holds the id actually
-        // SENT: handleDelayResp matches the answer against this member,
-        // and with post-increment it held sent+1, so every well-formed
-        // Delay_Resp was rejected on sequence mismatch and path delay
-        // stayed 0 forever -- against any master, not just ours
-        // (2026-08-31, found by the PTP loopback test: 21 Delay_Resp
-        // received, 0 accepted). Starting at 1 rather than 0 is
-        // immaterial: PTP sequence ids are opaque and wrap.
-        seqId = ++delayReqSequenceId_;
-    }
 
     // Header
     msg[0] = static_cast<uint8_t>(PTPMessageType::Delay_Req); // transportSpecific=0 | messageType
@@ -1372,10 +1275,6 @@ bool PTPSlave::sendDelayReq() {
     msg[28] = static_cast<uint8_t>((selfPortId_.portNumber >> 8) & 0xFF);
     msg[29] = static_cast<uint8_t>(selfPortId_.portNumber & 0xFF);
 
-    // Sequence ID (bytes 30-31)
-    msg[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF);
-    msg[31] = static_cast<uint8_t>(seqId & 0xFF);
-
     // Control field = 1 for Delay_Req
     msg[32] = 1;
 
@@ -1384,9 +1283,6 @@ bool PTPSlave::sendDelayReq() {
 
     // Origin timestamp (bytes 34-43) = 0 (we use t3 from our send time)
 
-    // Record t3 right before sending
-    uint64_t t3 = getSystemTimeNs();
-
     // Send to multicast
     struct sockaddr_in dest;
     std::memset(&dest, 0, sizeof(dest));
@@ -1394,19 +1290,44 @@ bool PTPSlave::sendDelayReq() {
     dest.sin_addr.s_addr = inet_addr(kPTPPrimaryMulticast);
     dest.sin_port = htons(config_.eventPort);
 
+    // The whole exchange is recorded in one step and before the request is on
+    // the wire: a reset falls before it, and there is no Sync to measure
+    // with, or after it, and the answer is no longer waited for.
+    {
+        std::scoped_lock lock(syncMutex_, delayMutex_);
+        if (!lastSync_.valid) return false;
+
+        // PRE-increment, so delayReqSequenceId_ holds the id actually
+        // SENT: handleDelayResp matches the answer against this member,
+        // and with post-increment it held sent+1, so every well-formed
+        // Delay_Resp was rejected on sequence mismatch and path delay
+        // stayed 0 forever -- against any master, not just ours
+        // (2026-08-31, found by the PTP loopback test: 21 Delay_Resp
+        // received, 0 accepted). Starting at 1 rather than 0 is
+        // immaterial: PTP sequence ids are opaque and wrap.
+        const uint16_t seqId = ++delayReqSequenceId_;
+
+        // Sequence ID (bytes 30-31)
+        msg[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF);
+        msg[31] = static_cast<uint8_t>(seqId & 0xFF);
+
+        // The Sync this request comes after, which is the one its answer is
+        // measured with (IEEE 1588-2008 sec 11.3.2).
+        delayReqSync_ = lastSync_;
+        waitingForDelayResp_ = true;
+
+        // Record t3 right before sending
+        t3_delayReqSendTimeNs_ = getSystemTimeNs();
+    }
+
     ssize_t sent = sendto(eventSocket_, msg, sizeof(msg), 0,
                           reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest));
     if (sent < 0) {
         std::cerr << "[PTPSlave] Failed to send Delay_Req: "
                   << strerror(errno) << '\n';
-        return false;
-    }
-
-    {
         std::lock_guard<std::mutex> lock(delayMutex_);
-        t3_delayReqSendTimeNs_ = t3;
-        delayReqSync_ = precedingSync;
-        waitingForDelayResp_ = true;
+        waitingForDelayResp_ = false;
+        return false;
     }
 
     delayReqSentCount_.fetch_add(1, std::memory_order_relaxed);

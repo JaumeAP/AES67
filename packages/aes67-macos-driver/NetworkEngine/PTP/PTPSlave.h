@@ -29,6 +29,7 @@
 // engine's configuration are plain data and live in the core:
 // NetworkEngine/PTP/PTPProtocolTypes.h. What is left here is the state machine
 // that owns the sockets and threads.
+#include "NetworkEngine/PTP/PTPForeignMasterTable.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
 namespace AES67 {
@@ -153,17 +154,31 @@ private:
     /// Whether `sender` is the port of the master this slave has chosen. No
     /// master chosen, no sender qualifies. Takes and releases masterMutex_.
     bool isFromParent(const PTPPortIdentity& sender) const;
-    /// Forgets everything measured against the previous parent. Takes
-    /// syncMutex_ and delayMutex_ in turn, so call it holding neither; the
-    /// filter state is the receive thread's own.
-    void resetMeasurements();
+    /// How long a master that announces this interval may stay silent.
+    std::chrono::milliseconds announceReceiptTimeout(int8_t logAnnounceInterval) const;
+    /// Follows the best master alive at `now`, or none. Call it holding
+    /// masterMutex_, after every Announce and whenever one may have expired.
+    void selectParent(std::chrono::steady_clock::time_point now);
+    /// Forgets everything that belongs to one parent: exchanges in flight,
+    /// advertised intervals, filters, offset, drift and lock. Called when the
+    /// parent is lost or replaced and by start(). Call it holding masterMutex_
+    /// and neither syncMutex_ nor delayMutex_, which it takes: masterMutex_
+    /// comes first wherever they are held together. The filter state is the
+    /// receive thread's own.
+    void resetParentState();
+    /// Forgets the path delay and its history, whichever mechanism measured it.
+    void resetPathDelay();
 
-    // Message handling
-    void handleSync(const PTPHeader& header, const uint8_t* data, size_t len,
+    // Message handling. dispatchMessage() has checked the length by then.
+    void handleSync(const PTPHeader& header, const uint8_t* data,
                     uint64_t receiveTimeNs);
-    void handleFollowUp(const PTPHeader& header, const uint8_t* data, size_t len);
-    void handleDelayResp(const PTPHeader& header, const uint8_t* data, size_t len);
-    void handleAnnounce(const PTPHeader& header, const uint8_t* data, size_t len);
+    void handleFollowUp(const PTPHeader& header, const uint8_t* data);
+    void handleDelayResp(const PTPHeader& header, const uint8_t* data);
+    void handleAnnounce(const PTPHeader& header, const uint8_t* data);
+    /// Records lastSync_ from the message that carries t1, a one-step Sync or
+    /// a Follow_Up. False when its timestamp is unusable. Call it holding
+    /// syncMutex_.
+    bool completeSync(const uint8_t* data, int64_t followUpCorrection);
 
     // Delay_Req transmission
     bool sendDelayReq();
@@ -171,15 +186,13 @@ private:
     // Peer delay (IEEE 1588-2008 sec 11.4).
     bool sendPdelayReq();
     bool sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs);
-    void handlePdelayReq(const PTPHeader& header, const uint8_t* data, size_t len,
-                         uint64_t receiveTimeNs);
-    void handlePdelayResp(const PTPHeader& header, const uint8_t* data, size_t len,
+    void handlePdelayReq(const PTPHeader& header, uint64_t receiveTimeNs);
+    void handlePdelayResp(const PTPHeader& header, const uint8_t* data,
                           uint64_t receiveTimeNs);
-    void handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* data,
-                                  size_t len);
-    // linkDelay = ((t4 - t1) - (t3 - t2)) / 2, filtered and published as the
-    // path delay the offset arithmetic uses.
-    void completePdelay(int64_t t3MinusT2Ns);
+    void handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* data);
+    // linkDelay = ((t4 - t1) - (t3 - t2) - corrections) / 2, filtered and
+    // published as the path delay the offset arithmetic uses.
+    void completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection);
     void storeFilteredPathDelay(int64_t delayNs);
 
     // Offset of the last complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
@@ -219,23 +232,21 @@ private:
     // whatever the allocation did.
     PTPAnnounceData currentMaster_{};
     bool hasMaster_{false};
+    PTPForeignMasterTable foreignMasters_;   // currentMaster_ is its best
 
     // Sync state: waiting for Follow_Up with matching sequenceId
     mutable std::mutex syncMutex_;
     uint16_t lastSyncSequenceId_{0};
-    PTPPortIdentity lastSyncSource_;      // Who sent it: its Follow_Up has to match
     uint64_t t2_receiveTimeNs_{0};        // Our receive time of Sync message
     bool waitingForFollowUp_{false};
-    PTPTimestamp syncOriginTimestamp_;     // One-step: origin from Sync itself
     int64_t syncCorrectionField_{0};      // Correction from Sync message
 
     // A Sync whose t1 and t2 are both known, t1 with the corrections already
     // added. Kept as one value so that a t2 is never paired with the t1 of
-    // another Sync, which is what happened between a Sync and its Follow_Up.
+    // another Sync.
     struct SyncExchange {
         int64_t t1Ns{0};
         int64_t t2Ns{0};
-        PTPPortIdentity source;
         bool valid{false};
     };
     SyncExchange lastSync_;               // guarded by syncMutex_
@@ -300,7 +311,7 @@ private:
     uint64_t t1_pdelayReqSendTimeNs_{0};
     uint64_t t4_pdelayRespReceiveTimeNs_{0};
     PTPTimestamp t2_pdelayRequestReceipt_;
-    int64_t pdelayCorrectionNs_{0};
+    int64_t pdelayRespCorrectionField_{0};
     bool waitingForPdelayResp_{false};
     bool waitingForPdelayFollowUp_{false};
 

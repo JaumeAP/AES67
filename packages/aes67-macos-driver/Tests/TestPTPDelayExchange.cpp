@@ -18,6 +18,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "support/PtpMessages.h"
+
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPMaster.h"
@@ -30,12 +32,13 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <thread>
-#include <vector>
 
 using namespace AES67;
+using namespace AES67::Testing;
 
 namespace {
 
@@ -43,65 +46,15 @@ constexpr int64_t kMs = 1000000;
 constexpr int64_t kPathNs = 100 * kMs;
 constexpr int64_t kNoiseNs = 25 * kMs;
 
-/// The last octet of a clock identity tells the clocks of this file apart.
-constexpr uint8_t kParent = 0x01;
-constexpr uint8_t kStranger = 0x02;
+constexpr ClockId kParent{0x02, 0, 0, 0, 0, 0, 0, 1};
+constexpr ClockId kStranger{0x02, 0, 0, 0, 0, 0, 0, 2};
+constexpr ClockId kGrandmaster{0x02, 0, 0, 0, 0, 0, 0, 9};
 
-using Message = std::vector<uint8_t>;
-
-Message header(PTPMessageType type, size_t size, uint8_t clock, uint16_t sequenceId) {
-    Message m(size, 0);
-    m[0] = static_cast<uint8_t>(type);
-    m[1] = 2;
-    m[3] = static_cast<uint8_t>(size);
-    m[20] = 0x02;
-    m[27] = clock;
-    m[29] = 1;
-    m[30] = static_cast<uint8_t>(sequenceId >> 8);
-    m[31] = static_cast<uint8_t>(sequenceId & 0xFF);
-    return m;
-}
-
-void putTime(Message& m, int64_t nanoseconds) {
-    const uint64_t seconds = static_cast<uint64_t>(nanoseconds) / 1000000000ULL;
-    const uint64_t rest = static_cast<uint64_t>(nanoseconds) % 1000000000ULL;
-    for (size_t i = 0; i < 6; ++i) m[39 - i] = static_cast<uint8_t>((seconds >> (8 * i)) & 0xFF);
-    for (size_t i = 0; i < 4; ++i) m[43 - i] = static_cast<uint8_t>((rest >> (8 * i)) & 0xFF);
-}
-
-void putCorrection(Message& m, int64_t nanoseconds) {
-    const uint64_t bits = static_cast<uint64_t>(nanoseconds * 65536);
-    for (size_t i = 0; i < 8; ++i) m[15 - i] = static_cast<uint8_t>((bits >> (8 * i)) & 0xFF);
-}
-
-Message announce(uint8_t clock, uint8_t priority1, uint8_t clockClass, uint8_t accuracy = 0xFE,
-                 uint8_t grandmaster = 0, uint8_t steps = 0) {
-    Message m = header(PTPMessageType::Announce, 64, clock, 1);
-    m[47] = priority1;
-    m[48] = clockClass;
-    m[49] = accuracy;
-    m[52] = 128;
-    m[53] = 0x02;
-    m[60] = grandmaster != 0 ? grandmaster : clock;
-    m[62] = steps;
-    return m;
-}
-
-Message delayResp(uint8_t clock, uint16_t sequenceId, int64_t t4Ns, int64_t correctionNs,
-                  const PTPPortIdentity& requester) {
-    Message m = header(PTPMessageType::Delay_Resp, 54, clock, sequenceId);
-    putTime(m, t4Ns);
-    putCorrection(m, correctionNs);
-    for (size_t i = 0; i < 8; ++i) m[44 + i] = requester.clockIdentity.id[i];
-    m[52] = static_cast<uint8_t>(requester.portNumber >> 8);
-    m[53] = static_cast<uint8_t>(requester.portNumber & 0xFF);
-    return m;
-}
-
-int64_t systemNs() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
+/// This machine's clock, as the nanoseconds a message carries.
+uint64_t systemNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count());
 }
 
 template <typename Predicate>
@@ -115,18 +68,15 @@ bool waitFor(Predicate&& done, int milliseconds) {
     return done();
 }
 
-void general(PTPSlave& slave, const Message& m) {
-    slave.deliverMessage(m.data(), m.size(), 0, false);
-}
-
-/// One two-step Sync of `clock` that left at t1 and arrived at t2.
-void syncPair(PTPSlave& slave, uint8_t clock, uint16_t sequenceId, int64_t t1Ns, int64_t t2Ns) {
-    Message sync = header(PTPMessageType::Sync, 44, clock, sequenceId);
-    sync[6] = 0x02;
-    slave.deliverMessage(sync.data(), sync.size(), static_cast<uint64_t>(t2Ns), true);
-    Message followUp = header(PTPMessageType::Follow_Up, 44, clock, sequenceId);
-    putTime(followUp, t1Ns);
-    general(slave, followUp);
+/// Hands the slave the parent's Announce every 20 ms for a while.
+void keepAnnouncing(PTPSlave& slave, int milliseconds) {
+    waitFor(
+        [&] {
+            deliverGeneral(slave, announce(kParent, 6));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        },
+        milliseconds);
 }
 
 int delayReqsSent(const PTPSlave& slave) {
@@ -149,10 +99,10 @@ PTPSlaveConfig slaveOn(uint16_t port) {
 /// Follows kParent over a path of kPathNs, up to the moment its first
 /// Delay_Req (sequence 1) has gone out. Returns when that was, to a
 /// millisecond or so.
-int64_t untilFirstDelayReq(PTPSlave& slave) {
-    general(slave, announce(kParent, 128, 6));
-    const int64_t t1 = systemNs();
-    syncPair(slave, kParent, 1, t1, t1 + kPathNs);
+uint64_t untilFirstDelayReq(PTPSlave& slave) {
+    deliverGeneral(slave, announce(kParent, 6));
+    const uint64_t t1 = systemNs();
+    deliverSyncPair(slave, kParent, 1, t1, t1 + kPathNs);
     REQUIRE(waitFor([&] { return delayReqsSent(slave) >= 1; }, 5000));
     return systemNs();
 }
@@ -235,9 +185,10 @@ TEST_CASE("The Delay_Resp's correctionField comes off the path delay") {
         PTPSlave slave(slaveOn(port));
         port = static_cast<uint16_t>(port + 2);
         REQUIRE(slave.start());
-        const int64_t t3 = untilFirstDelayReq(slave);
-        general(slave, delayResp(kParent, 1, t3 + kPathNs + residence, residence,
-                                 slave.getPortIdentity()));
+        const uint64_t t3 = untilFirstDelayReq(slave);
+        const uint64_t t4 = t3 + static_cast<uint64_t>(kPathNs + residence);
+        deliverGeneral(slave,
+                       corrected(delayResp(kParent, 1, t4, slave.getPortIdentity()), residence));
 
         const int64_t delay = slave.getMeanPathDelayNs();
         CAPTURE(delay);
@@ -249,17 +200,18 @@ TEST_CASE("The Delay_Resp's correctionField comes off the path delay") {
 TEST_CASE("The delay is measured once per answer and the offset follows every Sync") {
     PTPSlave slave(slaveOn(10441));
     REQUIRE(slave.start());
-    const int64_t t3 = untilFirstDelayReq(slave);
-    general(slave, delayResp(kParent, 1, t3 + kPathNs, 0, slave.getPortIdentity()));
+    const uint64_t t3 = untilFirstDelayReq(slave);
+    deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
     const int64_t delay = slave.getMeanPathDelayNs();
     REQUIRE(std::llabs(delay - kPathNs) < kNoiseNs);
 
     // The master moves by a millisecond, and nothing has been asked since.
     // Eight Syncs, which is all the offset filter remembers.
-    const int64_t t1 = systemNs();
+    const uint64_t t1 = systemNs();
     for (uint16_t i = 0; i < 8; ++i) {
-        const int64_t at = t1 + i * 125 * kMs;
-        syncPair(slave, kParent, static_cast<uint16_t>(2 + i), at, at + delay + kMs);
+        const uint64_t at = t1 + i * 125ULL * kMs;
+        deliverSyncPair(slave, kParent, static_cast<uint16_t>(2 + i), at,
+                        at + static_cast<uint64_t>(delay + kMs));
     }
     CHECK(slave.getOffsetNs() == kMs);
     CHECK(slave.getMeanPathDelayNs() == delay);
@@ -271,46 +223,45 @@ TEST_CASE("Only the parent's Delay_Resp is an answer") {
     // with the same sequence and the same requester.
     PTPSlave slave(slaveOn(10443));
     REQUIRE(slave.start());
-    const int64_t t3 = untilFirstDelayReq(slave);
-    general(slave, delayResp(kStranger, 1, t3 + 900 * kMs, 0, slave.getPortIdentity()));
+    const uint64_t t3 = untilFirstDelayReq(slave);
+    deliverGeneral(slave, delayResp(kStranger, 1, t3 + 900 * kMs, slave.getPortIdentity()));
     CHECK(slave.getMeanPathDelayNs() == 0);
 
     // Nor is one that is wrong about its own length or time.
-    const Message good = delayResp(kParent, 1, t3 + kPathNs, 0, slave.getPortIdentity());
-    Message tooShort = good;
-    tooShort[3] = 53;
-    general(slave, tooShort);
-    Message tooLong = good;
-    tooLong[3] = 55;
-    general(slave, tooLong);
-    Message noSuchTime = good;
-    noSuchTime[40] = 0x3B; noSuchTime[41] = 0x9A; noSuchTime[42] = 0xCA; noSuchTime[43] = 0x00;
-    general(slave, noSuchTime);
+    const Message good = delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity());
+    deliverGeneral(slave, withLength(good, 53));
+    deliverGeneral(slave, withLength(good, 55));
+    deliverGeneral(slave, withNanoseconds(good, 1000000000U));
     CHECK(slave.getMeanPathDelayNs() == 0);
 
     // None of them used up the request.
-    general(slave, good);
+    deliverGeneral(slave, good);
     CHECK(std::llabs(slave.getMeanPathDelayNs() - kPathNs) < kNoiseNs);
     slave.stop();
 }
 
 TEST_CASE("Another path to the same grandmaster does not keep a silent parent") {
-    // Both relay grandmaster 9. The parent speaks once; the other, three
-    // steps away, goes on. Its Announce used to renew the parent's timeout.
+    // Both relay one grandmaster. The parent speaks once; the other, three
+    // steps away, goes on, and only the parent's own Announce renews the
+    // parent's timeout (sec 9.2.6.11).
+    const Message near =
+        relayedBy(announce(kGrandmaster, 6, 128, 128, 0, 0x21), kParent, 1);
+    const Message far =
+        relayedBy(announce(kGrandmaster, 6, 128, 128, 0, 0x31), kStranger, 3);
     PTPSlaveConfig config = slaveOn(10445);
     config.announceIntervalMs = 100;  // three of them: 300 ms
     PTPSlave slave(config);
     Station station(config.eventPort);
     REQUIRE(slave.start());
 
-    general(slave, announce(kParent, 128, 6, 0x21, 9, 1));
-    general(slave, announce(kStranger, 128, 6, 0x31, 9, 3));
+    deliverGeneral(slave, near);
+    deliverGeneral(slave, far);
     CHECK(slave.getClockAccuracy() == 0x21);
 
     // What says the parent was given up is that the other one is taken.
     const bool taken = waitFor(
         [&] {
-            station.send(announce(kStranger, 128, 6, 0x31, 9, 3), false);
+            station.send(far, false);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             return slave.getClockAccuracy() == 0x31;
         },
@@ -330,12 +281,74 @@ TEST_CASE("A parent that goes silent is lost with nothing else on the segment") 
     // While it announces it is kept, well past the timeout.
     const auto speaksUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
     while (std::chrono::steady_clock::now() < speaksUntil) {
-        general(slave, announce(kParent, 128, 6));
+        deliverGeneral(slave, announce(kParent, 6));
         CHECK_FALSE(slave.getGrandmasterID().empty());
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
     CHECK(waitFor([&] { return slave.getGrandmasterID().empty(); }, 3000));
+    slave.stop();
+}
+
+TEST_CASE("The same parent back after a timeout starts from nothing") {
+    PTPSlaveConfig config = slaveOn(10455);
+    config.announceIntervalMs = 200;  // three of them: 600 ms
+    PTPSlave slave(config);
+    REQUIRE(slave.start());
+
+    // A delay, an offset and a drift, which takes two Syncs half a second
+    // apart, all different from zero.
+    const uint64_t t3 = untilFirstDelayReq(slave);
+    deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
+    keepAnnouncing(slave, 700);
+    uint64_t t1 = systemNs();
+    deliverSyncPair(slave, kParent, 2, t1, t1 + 3 * kPathNs);
+    REQUIRE(slave.getMeanPathDelayNs() != 0);
+    REQUIRE(slave.getOffsetNs() != 0);
+    REQUIRE(slave.getFrequencyDriftPpb() > 0.0);
+
+    // Lost, and nothing of it is reported any more.
+    REQUIRE(waitFor([&] { return slave.getGrandmasterID().empty(); }, 3000));
+    CHECK(slave.getMeanPathDelayNs() == 0);
+    CHECK(slave.getOffsetNs() == 0);
+    CHECK(std::abs(slave.getFrequencyDriftPpb()) < 1e-9);
+
+    // Back, and no Delay_Req goes out until it has sent a whole Sync: the
+    // last one of before is not a Sync to measure with.
+    const int sent = delayReqsSent(slave);
+    keepAnnouncing(slave, 1000);
+    CHECK(delayReqsSent(slave) == sent);
+
+    t1 = systemNs();
+    deliverSyncPair(slave, kParent, 3, t1, t1 + kPathNs);
+    CHECK(slave.getOffsetNs() == kPathNs);
+    CHECK(std::abs(slave.getFrequencyDriftPpb()) < 1e-9);
+    CHECK(waitFor([&] {
+        deliverGeneral(slave, announce(kParent, 6));
+        return delayReqsSent(slave) > sent;
+    }, 3000));
+    slave.stop();
+}
+
+TEST_CASE("A new parent does not wait out the last one's Delay_Req interval") {
+    PTPSlaveConfig config = slaveOn(10457);
+    config.followAdvertisedIntervals = true;
+    PTPSlave slave(config);
+    REQUIRE(slave.start());
+
+    // The parent asks for a Delay_Req every 32 s.
+    const uint64_t t3 = untilFirstDelayReq(slave);
+    deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity(), 5));
+    REQUIRE(slave.getAdvertisedDelayReqIntervalMs() == 32000);
+    // Long enough for the wait to be the 32 s one whichever way it is timed.
+    keepAnnouncing(slave, 1000);
+    const int sent = delayReqsSent(slave);
+
+    // A better one takes over and asks for nothing yet.
+    deliverGeneral(slave, announce(kStranger, 6, 10));
+    const uint64_t t1 = systemNs();
+    deliverSyncPair(slave, kStranger, 1, t1, t1 + kPathNs);
+    CHECK(waitFor([&] { return delayReqsSent(slave) > sent; }, 2000));
     slave.stop();
 }
 
@@ -348,29 +361,22 @@ TEST_CASE("The master returns the request's correctionField") {
     REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
 
     // First the ones that must not be answered at all.
-    Message request = header(PTPMessageType::Delay_Req, 44, kStranger, 40);
-    Message bad = request;
-    bad[3] = 43;
-    station.send(bad, true);
-    bad = request;
-    bad[3] = 45;
-    station.send(bad, true);
-    bad = request;
-    bad[40] = 0xFF;
-    station.send(bad, true);
+    const Message bad = delayReq(kStranger, 40);
+    station.send(withLength(bad, 43), true);
+    station.send(withLength(bad, 45), true);
+    station.send(withNanoseconds(bad, 0xFF000000U), true);
 
     // Then a good one, padded: octets after messageLength are legal. -2.5 ns.
-    request[31] = 41;
+    Message request = delayReq(kStranger, 41);
     for (size_t i = 8; i < 13; ++i) request[i] = 0xFF;
     request[13] = 0xFD;
     request[14] = 0x80;
-    request.insert(request.end(), 6, 0xEE);
-    station.send(request, true);
+    station.send(padded(request), true);
 
     const Message response = station.nextDelayResp(5000);
     REQUIRE(response.size() == 54);
     CHECK(response[31] == 41);
-    CHECK(response[51] == kStranger);
+    CHECK(response[51] == kStranger[7]);
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
     master.stop();
@@ -386,11 +392,9 @@ TEST_CASE("The master's competitor is known by its newest Announce") {
     REQUIRE(master.start());
 
     // One Announce that is not one, first in the queue and so first read.
-    Message broken = announce(kParent, 1, 6);
-    broken[3] = 63;
-    station.send(broken, false);
-    station.send(announce(kParent, 128, 6), false);
-    station.send(announce(kParent, 128, 250), false);
+    station.send(withLength(announce(kParent, 6, 1), 63), false);
+    station.send(announce(kParent, 6), false);
+    station.send(announce(kParent, 250), false);
     REQUIRE(waitFor([&] { return master.foreignAnnounceCount() >= 2; }, 5000));
     REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 1000));
     CHECK(master.foreignAnnounceCount() == 2);
@@ -410,18 +414,42 @@ TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     Station station(port);
     REQUIRE(master.start());
 
-    station.send(announce(kParent, 10, 6), false);
+    station.send(announce(kParent, 6, 10, 128, -3), false);
     REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 5000));
     CHECK(master.currentCompetitor()->dataset.priority1 == 10);
 
     const bool replaced = waitFor(
         [&] {
-            station.send(announce(kStranger, 20, 6), false);
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            station.send(announce(kStranger, 6, 20, 128, -3), false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             const auto competitor = master.currentCompetitor();
             return competitor.has_value() && competitor->dataset.priority1 == 20;
         },
         4000);
     CHECK(replaced);
+    // The other one was better than us all along, so the segment was never
+    // ours to take: not one Announce of this port went out.
+    CHECK(master.announceSentCount() == 0);
+    master.stop();
+}
+
+TEST_CASE("A competitor is timed by the interval it announces") {
+    // Four of our intervals between two of its messages, and three are our
+    // receipt timeout: timed by ours it would come and go with each of them.
+    const uint16_t port = 10459;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+
+    for (int i = 0; i < 5; ++i) {
+        station.send(announce(kParent, 6, 10, 128, -1), false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        CHECK(master.currentCompetitor().has_value());
+    }
+    CHECK(master.announceSentCount() == 0);
+
+    // And gone, after three of its own, it does not hold the segment.
+    CHECK(waitFor([&] { return master.isActive(); }, 5000));
     master.stop();
 }

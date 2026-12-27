@@ -19,6 +19,7 @@
 #pragma once
 
 #include "NetworkEngine/PTP/PTPClockSource.h"
+#include "NetworkEngine/PTP/PTPForeignMasterTable.h"
 #include "PTPSlave.h"   // PTPMessageType, PTPTimestamp, PTPClockIdentity,
                         // PTPPortIdentity, PTPHeader, PTPAnnounceData
 
@@ -56,7 +57,8 @@ public:
     PTPMasterRole role() const { return role_.load(std::memory_order_acquire); }
     bool isActive() const { return role() == PTPMasterRole::Master; }
 
-    /// The foreign competitor currently causing us to stay Passive, if any.
+    /// The best foreign clock alive on the segment, if any: the one that
+    /// keeps us Passive when it is better than ours.
     std::optional<PTPAnnounceData> currentCompetitor() const;
 
     int announceSentCount() const { return announceSentCount_.load(std::memory_order_relaxed); }
@@ -73,7 +75,10 @@ private:
     // Ticks the BMCA decision and, while Master, sends Announce/Sync/Follow_Up.
     void transmitThread();
 
-    void handleForeignAnnounce(const PTPHeader& header, const uint8_t* data, size_t len);
+    // `data` is a well-formed Announce: receiveThread() has checked it.
+    void handleForeignAnnounce(const PTPHeader& header, const uint8_t* data);
+    /// How long a competitor that announces this interval may stay silent.
+    std::chrono::nanoseconds announceReceiptTimeout(int8_t logAnnounceInterval) const;
     // Answers a slave's Delay_Req with a Delay_Resp carrying t4 — the
     // master half of the delay exchange (2026-08-31; until then the
     // master never listened on the event port at all, so no slave could
@@ -83,7 +88,7 @@ private:
 
     /// Our own Announce dataset, built from config_ + clockSource_ — what we
     /// advertise as grandmaster if we're Master, and what evaluateBMCA()
-    /// compares against currentCompetitor_.
+    /// compares against currentCompetitor().
     PTPAnnounceData ourAnnounceData() const;
 
     bool sendAnnounce();
@@ -119,8 +124,7 @@ private:
     std::chrono::steady_clock::time_point startTime_;
 
     mutable std::mutex competitorMutex_;
-    std::optional<PTPAnnounceData> competitor_;
-    std::chrono::steady_clock::time_point competitorLastSeen_;
+    PTPForeignMasterTable foreignMasters_;   // guarded by competitorMutex_
 
     uint16_t announceSequenceId_ = 0;
     uint16_t syncSequenceId_ = 0;
