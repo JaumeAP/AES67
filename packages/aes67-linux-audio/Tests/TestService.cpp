@@ -234,6 +234,54 @@ TEST_CASE("A stream that cannot be played leaves the others alone") {
     CHECK(plays);
 }
 
+TEST_CASE("A stream that does not go with what the card made of its period is refused") {
+    Bench bench;
+    auto fast = sender("Fast", "239.255.80.12", {0, 1});
+    fast.rate = 192000;
+    const DescriptionFile file(fast);
+    bench.settings.playback->period = 128;
+    bench.settings.playback->buffer = 0;
+    bench.settings.receivers = {receiver("Back", file.path, {{0, 0}})};
+    bench.speakers->period.store(256);
+    bench.speakers->present.store(false);
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    // The card is not there yet, so what was asked for is all there is to go by.
+    CHECK(within(5.0, tick, [&] {
+        return stateOf(service.status().receivers, "Back") == "silent";
+    }));
+    bench.speakers->present.store(true);
+    REQUIRE(within(5.0, tick, [&] { return service.status().playback->running; }));
+    CHECK(within(2.0, tick, [&] {
+        return stateOf(service.status().receivers, "Back") == "failed";
+    }));
+    CHECK(service.status().receivers[0].error.find("a card period of 256") != std::string::npos);
+}
+
+TEST_CASE("After a change of channels the two of a stream are still together") {
+    Bench bench;
+    const auto stereo = sender("Stereo", "239.255.80.13", {0, 0});
+    const DescriptionFile file(stereo);
+    bench.settings.senders = {stereo};
+    bench.settings.receivers = {receiver("Back", file.path, {{0, 0}, {1, 1}})};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    const bool plays = within(15.0, tick, [&] { return bench.plays(0, 0) && bench.plays(1, 0); });
+    if (noMulticast(service)) return;
+    REQUIRE(plays);
+
+    Settings next = bench.settings;
+    next.receivers = {receiver("Back", file.path, {{0, 1}, {1, 2}})};
+    CHECK_FALSE(service.apply(next));
+    bench.speakers->playedSamples.store(0);
+    REQUIRE(within(15.0, tick, [&] { return bench.plays(1, 0) && bench.plays(2, 0); }));
+    const auto left = bench.speakers->lastPlayed(1, kChannels, 4800);
+    const auto right = bench.speakers->lastPlayed(2, kChannels, 4800);
+    // One card's channel sent twice: the same samples, or a shifted sine.
+    const bool same = left == right;
+    CHECK(same);
+}
+
 TEST_CASE("A card that is not there is waited for, and one that goes is opened again") {
     Bench bench;
     const auto mono = sender("Mono", "239.255.80.6", {0});

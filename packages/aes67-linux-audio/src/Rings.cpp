@@ -19,6 +19,10 @@ std::unique_ptr<Rings> makeRings(size_t frames) {
     return makeRingsOf(frames, std::make_index_sequence<std::tuple_size_v<Rings>>{});
 }
 
+void emptyRings(Rings& rings, const std::vector<size_t>& channels) {
+    for (const size_t channel : channels) rings[channel].reset();
+}
+
 size_t leastWaiting(const Rings& rings, const std::vector<size_t>& channels) {
     size_t least = kRingFrames;
     for (const size_t channel : channels) least = std::min(least, rings[channel].available());

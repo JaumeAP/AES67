@@ -70,6 +70,9 @@ void ReceiverStream::start(Clock::time_point now) {
 
     std::vector<size_t> channels;
     for (const ChannelRoute& route : settings_.routes) channels.push_back(route.deviceChannel);
+    // No two receivers share a channel, and the last one that had these was
+    // taken from the audio thread before this one was made.
+    emptyRings(rings_, channels);
     playback_ = std::make_unique<PlaybackStream>(rings_, channels, session_->sampleRate, frames);
     if (!engine_.add(*playback_)) {
         playback_.reset();

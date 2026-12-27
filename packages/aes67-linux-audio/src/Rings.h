@@ -25,6 +25,12 @@ inline constexpr size_t kRingFrames = 16384;
 
 std::unique_ptr<Rings> makeRings(size_t frames = kRingFrames);
 
+/// Empties these rings, which outlive the streams that use them: what the last
+/// one left behind would keep the channels of the next apart. While nobody
+/// writes to them or reads them, so before a stream is given to anybody and
+/// after the last one has been taken from everybody.
+void emptyRings(Rings& rings, const std::vector<size_t>& channels);
+
 /// The frames that every one of these rings has.
 size_t leastWaiting(const Rings& rings, const std::vector<size_t>& channels);
 
