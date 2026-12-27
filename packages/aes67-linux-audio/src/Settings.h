@@ -61,11 +61,11 @@ struct Settings {
     std::vector<ReceiverSettings> receivers;
     std::vector<SenderSettings> senders;
 
-    /// Whether going from one to the other touches streams only.
+    /// Whether going from one to the other touches streams only, if any. The
+    /// status page is on its own and does not count.
     bool sameButForStreams(const Settings& other) const {
         return interfaceName == other.interfaceName && clock == other.clock &&
-               statusPort == other.statusPort && playback == other.playback &&
-               capture == other.capture;
+               playback == other.playback && capture == other.capture;
     }
 };
 

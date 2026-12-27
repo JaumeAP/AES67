@@ -171,8 +171,10 @@ TEST_CASE("A change of streams alone is told from any other") {
     const auto one = parseSettings(with("", ""), error);
     const auto streams = parseSettings(with("\"delay_ms\": 5", "\"delay_ms\": 6"), error);
     const auto card = parseSettings(with("\"period\": 128", "\"period\": 256"), error);
-    REQUIRE((one && streams && card));
+    const auto page = parseSettings(with("9080", "9081"), error);
+    REQUIRE((one && streams && card && page));
     CHECK(one->sameButForStreams(*streams));
+    CHECK(one->sameButForStreams(*page));  // no audio depends on it
     CHECK_FALSE(one->sameButForStreams(*card));
 }
 

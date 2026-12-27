@@ -30,6 +30,12 @@ void StatusPage::stop() {
     server_.stop();
 }
 
+bool StatusPage::goTo(uint16_t port, std::string& error) {
+    if (port == this->port()) return true;
+    stop();
+    return port == 0 || start(port, error);
+}
+
 void StatusPage::show(std::string json) {
     const std::lock_guard<std::mutex> lock(mutex_);
     json_ = std::move(json);

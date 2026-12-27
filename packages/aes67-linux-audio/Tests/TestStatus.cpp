@@ -101,6 +101,23 @@ TEST_CASE("The page answers GET /status and nothing else") {
               .rfind("HTTP/1.1 405", 0) == 0);
 }
 
+TEST_CASE("A page goes to the port it is given, also when it could not at first") {
+    StatusPage other;
+    std::string error;
+    REQUIRE_MESSAGE(other.start(0, error), error);
+    const uint16_t port = other.port();
+    StatusPage page;
+    CHECK_FALSE(page.goTo(port, error));
+    CHECK(page.port() == 0);
+    other.stop();
+    REQUIRE_MESSAGE(page.goTo(port, error), error);
+    CHECK(page.port() == port);
+    CHECK(page.goTo(port, error));  // stays
+    CHECK(ask(port, "GET / HTTP/1.1\r\n\r\n").rfind("HTTP/1.1 404", 0) == 0);
+    CHECK(page.goTo(0, error));
+    CHECK(page.port() == 0);
+}
+
 TEST_CASE("The journal has a line for what changed and none for what did not") {
     StatusLog log;
     ServiceStatus status = example();

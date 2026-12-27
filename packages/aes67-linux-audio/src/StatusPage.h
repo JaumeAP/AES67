@@ -30,7 +30,12 @@ public:
     /// Port 0 takes any that is free, for a test; see port().
     bool start(uint16_t port, std::string& error);
     void stop();
-    uint16_t port() const { return server_.port(); }
+
+    /// Goes over to this port, 0 for no page, and stays where it is when that
+    /// is there. One that could not be had is tried again by asking again.
+    bool goTo(uint16_t port, std::string& error);
+
+    uint16_t port() const { return server_.port(); }  ///< 0 while there is none
 
     /// What the next request is answered with.
     void show(std::string json);
