@@ -15,6 +15,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 
 #include <array>
@@ -194,6 +195,23 @@ TEST_CASE("A body without a trailing newline still parses") {
 
     CHECK(announced.sessionName == "Last Line");
     CHECK(announced.port == 5008);
+}
+
+TEST_CASE("NULs after the description are not part of it") {
+    // A writer that sends the terminator of its string along with it, right
+    // after a last line that has no newline of its own.
+    const std::string body =
+        "v=0\r\no=- 1 1 IN IP4 192.168.1.50\r\ns=Terminated\r\nc=IN IP4 239.1.1.9/32\r\n"
+        "t=0 0\r\nm=audio 5008 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8";
+    for (const size_t count : {size_t{1}, size_t{3}}) {
+        CAPTURE(count);
+        const SAPAnnouncement announced = parse(buildSAP(body + std::string(count, '\0')));
+        CHECK(announced.sessionDescription == body);
+        CHECK(SDPParser::parseString(announced.sessionDescription).has_value());
+        CHECK(announced.port == 5008);
+    }
+    // Nothing but NULs is nothing.
+    CHECK(parse(buildSAP(std::string(12, '\0'))).sessionDescription.empty());
 }
 
 TEST_CASE("A multicast connection address keeps the address and drops the TTL") {

@@ -444,6 +444,10 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
         }
     }
 
+    // Some writers send the terminator of their string along with it. It would
+    // be read as part of the last line.
+    while (payloadLen > 0 && data[payloadStart + payloadLen - 1] == '\0') --payloadLen;
+
     // The payload should be an SDP description
     std::string sdpContent(data + payloadStart, payloadLen);
 
