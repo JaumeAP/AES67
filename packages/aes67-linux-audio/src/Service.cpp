@@ -1,7 +1,6 @@
 #include "Service.h"
 
 #include <algorithm>
-#include <iostream>
 #include <utility>
 
 namespace AES67::LinuxAudio {
@@ -68,12 +67,7 @@ void Service::matchReceivers() {
     const bool bySession =
         std::any_of(settings_.receivers.begin(), settings_.receivers.end(),
                     [](const auto& one) { return one.describedBy == DescribedBy::Session; });
-    if (bySession && !book_) {
-        book_ = std::make_unique<SessionBook>();
-        if (!book_->open(place_.address)) {
-            std::cerr << "cannot listen for announcements (SAP) on " << place_.address << '\n';
-        }
-    }
+    if (bySession && !book_) book_ = std::make_unique<SessionBook>(place_.address);
     for (const auto& settings : missingAfterRemoving(receivers_, settings_.receivers)) {
         receivers_.push_back(std::make_unique<ReceiverStream>(
             settings, *settings_.playback, *playback_, *playbackRings_, place_.address,
@@ -119,7 +113,7 @@ void Service::tick(Clock::time_point now) {
     }
     if (!clock_) return;
     clock_->tick();
-    if (book_) book_->tick();
+    if (book_) book_->tick(now);
     for (const auto& receiver : receivers_) receiver->tick(now);
     for (const auto& sender : senders_) sender->tick(now);
 }
@@ -151,7 +145,16 @@ ServiceStatus Service::status() const {
     }
     if (playback_) status.playback = playback_->status();
     if (capture_) status.capture = capture_->status();
-    for (const auto& receiver : receivers_) status.receivers.push_back(receiver->status());
+    const std::string deaf = book_ ? book_->error() : "";
+    for (const auto& receiver : receivers_) {
+        StreamStatus one = receiver->status();
+        // Why no session is found, which the receiver cannot know.
+        if (!deaf.empty() && one.state == "waiting" &&
+            receiver->settings().describedBy == DescribedBy::Session) {
+            one.error = deaf;
+        }
+        status.receivers.push_back(std::move(one));
+    }
     for (const auto& sender : senders_) status.senders.push_back(sender->status());
     return status;
 }

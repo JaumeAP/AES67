@@ -12,6 +12,9 @@
 #include "Service.h"
 #include "support/FakeParts.h"
 
+#include <netinet/in.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <cmath>
@@ -222,6 +225,67 @@ TEST_CASE("The description names the grandmaster, and is another when that is an
     CHECK(second->ptpMasterMAC == "AA-BB-CC-FF-FE-00-00-01");
     CHECK(second->sessionID == first->sessionID);           // RFC 4566 sec 5.2: the same
     CHECK(second->sessionVersion > first->sessionVersion);  // session, changed
+}
+
+TEST_CASE("A sender that could not be announced is announced later") {
+    const std::unique_ptr<Rings> rings = makeRings();
+    CaptureEngine engine(std::make_unique<FakeCapture>(CardSettings{},
+                                                       std::make_shared<FakeDevice>()));
+    FakeClock clock({ClockState::Locked, kGrandmaster, 0, ""});
+    SenderStream stream(sender("Late", "239.255.80.20", {0}), {0}, engine, *rings, "127.0.0.1", 0,
+                        clock);
+    auto now = SenderStream::Clock::now();
+
+    // One more file may be opened, which is the socket it sends with.
+    rlimit limit{};
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+    const int next = ::dup(0);
+    REQUIRE(next >= 0);
+    ::close(next);
+    rlimit low = limit;
+    low.rlim_cur = static_cast<rlim_t>(next) + 1;
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &low) == 0);
+    stream.tick(now);
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
+    CHECK(stream.status().state == "sending");
+    CHECK(stream.status().error.find("cannot announce it over SAP on 127.0.0.1") !=
+          std::string::npos);
+
+    stream.tick(now);  // not before its time
+    CHECK_FALSE(stream.status().error.empty());
+    now += std::chrono::seconds(6);
+    stream.tick(now);
+    CHECK(stream.status().error.empty());
+    CHECK(stream.status().state == "sending");
+}
+
+TEST_CASE("A receiver says that announcements cannot be heard, until they can") {
+    // Whoever has the port and does not share it.
+    const int holder = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(holder >= 0);
+    sockaddr_in port{};
+    port.sin_family = AF_INET;
+    port.sin_port = htons(9875);
+    port.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (::bind(holder, reinterpret_cast<const sockaddr*>(&port), sizeof(port)) != 0) {
+        ::close(holder);
+        MESSAGE("something on this host listens for SAP already; nothing was checked");
+        return;
+    }
+    Bench bench;
+    ReceiverSettings waiting = receiver("Waits", "Studio A", {{0, 0}});
+    waiting.describedBy = DescribedBy::Session;
+    bench.settings.receivers = {waiting};
+    Service service(bench.settings, bench.parts());
+    auto now = Service::Clock::now();
+    service.tick(now);
+    CHECK(stateOf(service.status().receivers, "Waits") == "waiting");
+    CHECK(service.status().receivers[0].error ==
+          "cannot listen for announcements (SAP) on 127.0.0.1");
+    ::close(holder);
+    now += SessionBook::kRetryEvery;
+    service.tick(now);
+    CHECK(service.status().receivers[0].error == "no session \"Studio A\" announced yet");
 }
 
 TEST_CASE("Nobody's name is put in for a grandmaster that is not known") {

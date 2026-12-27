@@ -49,9 +49,10 @@ public:
     const std::string& announcement() const { return announcement_; }
 
 private:
-    void start(const ClockStatus& clock);
+    void start(const ClockStatus& clock, Clock::time_point now);
     void stop();
-    void announce(const std::string& grandmaster);
+    void announce(const std::string& grandmaster, Clock::time_point now);
+    void startAnnouncer(Clock::time_point now);
 
     SenderSettings settings_;
     std::vector<size_t> ringNumbers_;
@@ -69,7 +70,8 @@ private:
     std::unique_ptr<RTPTransmitter> transmitter_;
     StatisticsSnapshot counted_;  ///< by the transmitter, as of the last tick
     bool dead_{false};            ///< nothing it sent since has gone out
-    std::unique_ptr<SAPAnnouncer> announcer_;
+    std::unique_ptr<SAPAnnouncer> announcer_;  ///< null when it did not start
+    Clock::time_point nextAnnouncer_{};
 };
 
 }  // namespace AES67::LinuxAudio

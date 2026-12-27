@@ -12,25 +12,43 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 
+#include <chrono>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace AES67::LinuxAudio {
 
 class SessionBook {
 public:
-    /// Listens on the interface with this address. False when it cannot.
-    bool open(const std::string& interfaceIP);
+    using Clock = std::chrono::steady_clock;
 
-    /// Reads what is new since the last time.
-    void tick();
+    /// How long it waits before it tries again to listen. The listener says
+    /// what went wrong in the log every time.
+    static constexpr std::chrono::seconds kRetryEvery{10};
+
+    /// Listens on the interface with this address, from the first tick() on.
+    explicit SessionBook(std::string interfaceIP) : interfaceIP_(std::move(interfaceIP)) {}
+
+    /// Listens, if it does not yet, and reads what is new since the last time.
+    void tick(Clock::time_point now);
+
+    /// Takes these for all there is. An announcement counts only when it came
+    /// from the host it names as its origin.
+    void read(const std::vector<SAPAnnouncement>& heard);
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }
 
+    /// Why nothing is heard, empty while it listens.
+    std::string error() const;
+
 private:
-    SAPListener listener_;
+    std::string interfaceIP_;
+    std::unique_ptr<SAPListener> listener_;  ///< null while it cannot listen
+    Clock::time_point nextTry_{};
     std::map<std::string, std::optional<SDPSession>> read_;
     std::vector<SDPSession> sessions_;
 };

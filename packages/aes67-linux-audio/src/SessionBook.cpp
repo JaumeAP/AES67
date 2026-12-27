@@ -1,25 +1,40 @@
 #include "SessionBook.h"
 
-#include <utility>
+#include "NetworkEngine/SinkFollow.h"
 
 namespace AES67::LinuxAudio {
 
-bool SessionBook::open(const std::string& interfaceIP) {
-    return listener_.initialize(interfaceIP) && listener_.start();
+void SessionBook::tick(Clock::time_point now) {
+    if (!listener_ && now >= nextTry_) {
+        nextTry_ = now + kRetryEvery;
+        // A new one each time: one that failed is of no more use.
+        auto listener = std::make_unique<SAPListener>();
+        if (listener->initialize(interfaceIP_) && listener->start()) listener_ = std::move(listener);
+    }
+    if (listener_) read(listener_->getDiscoveredStreams());
 }
 
-void SessionBook::tick() {
+void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     std::map<std::string, std::optional<SDPSession>> now;
     sessions_.clear();
-    for (const SAPAnnouncement& heard : listener_.getDiscoveredStreams()) {
-        const std::string& text = heard.sessionDescription;
-        if (now.count(text) != 0) continue;
-        const auto known = read_.find(text);
-        auto session = known != read_.end() ? known->second : SDPParser::parseString(text);
+    for (const SAPAnnouncement& one : heard) {
+        // The same text may come from two hosts, and only one is its origin.
+        const std::string& text = one.sessionDescription;
+        auto known = now.find(text);
+        if (known == now.end()) {
+            const auto before = read_.find(text);
+            known = now.emplace(text, before != read_.end() ? before->second
+                                                            : SDPParser::parseString(text))
+                        .first;
+        }
+        const std::optional<SDPSession>& session = known->second;
         if (session) sessions_.push_back(*session);
-        now.emplace(text, std::move(session));
     }
     read_ = std::move(now);
+}
+
+std::string SessionBook::error() const {
+    return listener_ ? "" : "cannot listen for announcements (SAP) on " + interfaceIP_;
 }
 
 }  // namespace AES67::LinuxAudio
