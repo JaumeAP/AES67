@@ -906,18 +906,17 @@ TEST_CASE("A connection address without a TTL keeps the default one") {
     CHECK(parsed->ttl == 32);
 }
 
-TEST_CASE("A TTL that is not a number falls back to 32 rather than failing") {
-    const std::string sdp =
-        "v=0\r\n"
-        "s=Studio A\r\n"
-        "c=IN IP4 239.69.83.171/none\r\n"
-        "m=audio 5004 RTP/AVP 96\r\n"
-        "a=rtpmap:96 L24/48000/8\r\n";
-
-    const auto parsed = SDPParser::parseString(sdp);
-    REQUIRE(parsed.has_value());
-    CHECK(parsed->connectionAddress == "239.69.83.171");
-    CHECK(parsed->ttl == 32);
+TEST_CASE("A TTL that is not a number is refused") {
+    // RFC 4566 sec 5.7 and its grammar: what follows the slash is a number.
+    for (const std::string suffix : {"none", "abc", ""}) {
+        CAPTURE(suffix);
+        CHECK_FALSE(SDPParser::parseString(
+            "v=0\r\n"
+            "s=Studio A\r\n"
+            "c=IN IP4 239.69.83.171/" + suffix + "\r\n"
+            "m=audio 5004 RTP/AVP 96\r\n"
+            "a=rtpmap:96 L24/48000/8\r\n").has_value());
+    }
 }
 
 } // namespace Tests

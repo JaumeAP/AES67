@@ -38,7 +38,9 @@ add_library(aes67_core
     Shared/Config.cpp
     Shared/NonBlockingLogger.cpp
     Shared/ErrorRecoveryManager.cpp
+    Driver/SDPFields.cpp
     Driver/SDPParser.cpp
+    Driver/SDPWriter.cpp
     NetworkEngine/PTP/PTPProtocolTypes.cpp
     NetworkEngine/StreamChannelMapper.cpp
     NetworkEngine/StreamConfig.cpp
@@ -122,7 +124,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser NonBlockingLogger Types RTPHeader PacketBudget PacketPacer PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})

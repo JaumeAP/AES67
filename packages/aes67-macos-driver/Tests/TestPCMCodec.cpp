@@ -11,9 +11,11 @@
 
 #include "NetworkEngine/RTP/PCMCodec.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 using namespace AES67;
@@ -23,12 +25,26 @@ using namespace AES67;
 namespace {
 
 // Expected big-endian bytes for a float encoded to L16, computed the same
-// way the spec says: clamp, * (2^15 - 1), truncate toward zero.
+// way the spec says: clamp, * (2^15 - 1), round to nearest.
 void expectL16(float v, uint8_t& hi, uint8_t& lo) {
     float c = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
-    int16_t s = static_cast<int16_t>(c * 32767.0f);
+    int16_t s = static_cast<int16_t>(std::round(c * 32767.0f));
     hi = (s >> 8) & 0xFF;
     lo = s & 0xFF;
+}
+
+int l16Code(float v) {
+    uint8_t b[2];
+    encodeL16BE(&v, 1, b);
+    return static_cast<int16_t>((b[0] << 8) | b[1]);
+}
+
+int l24Code(float v) {
+    uint8_t b[3];
+    encodeL24BE(&v, 1, b);
+    return static_cast<int32_t>((static_cast<uint32_t>(b[0]) << 24) |
+                                (static_cast<uint32_t>(b[1]) << 16) |
+                                (static_cast<uint32_t>(b[2]) << 8)) >> 8;
 }
 
 } // namespace
@@ -47,6 +63,86 @@ TEST_CASE("L16 Known Vectors") {
     CHECK((out[2] == 0x7F && out[3] == 0xFF));
     CHECK((out[4] == 0x80 && out[5] == 0x01));
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("Encoding rounds to the nearest code, halves away from zero") {
+    // The products below are exact: 32767 times a half is a half, and 0.6 of
+    // a code is nowhere near a tie.
+    CHECK(l16Code(0.5f) == 16384);      // 16383.5
+    CHECK(l16Code(-0.5f) == -16384);
+    CHECK(l24Code(0.5f) == 4194304);    // 4194303.5
+    CHECK(l24Code(-0.5f) == -4194304);
+
+    // No dead zone: truncating gave zero for anything under one whole code,
+    // twice as wide as every other step and centred on silence.
+    CHECK(l16Code(0.6f / 32767.0f) == 1);
+    CHECK(l16Code(-0.6f / 32767.0f) == -1);
+    CHECK(l16Code(0.4f / 32767.0f) == 0);
+    CHECK(l16Code(-0.4f / 32767.0f) == 0);
+    CHECK(l24Code(0.6f / 8388607.0f) == 1);
+    CHECK(l24Code(-0.6f / 8388607.0f) == -1);
+    CHECK(l24Code(0.4f / 8388607.0f) == 0);
+
+    // Never more than half a code out, over the whole range.
+    for (int i = -4000; i <= 4000; ++i) {
+        const float v = static_cast<float>(i) / 4000.0f;
+        CAPTURE(v);
+        CHECK(l16Code(v) == static_cast<int>(std::round(v * 32767.0f)));
+        CHECK(l24Code(v) == static_cast<int>(std::round(v * 8388607.0f)));
+    }
+}
+
+TEST_CASE("A block encodes to the bytes its samples encode to, one by one") {
+    // The encoders' loops are vectorised, and their tails are not: the same
+    // sample has to come out the same from either.
+    const float inf = std::numeric_limits<float>::infinity();
+    std::vector<float> in = {std::numeric_limits<float>::quiet_NaN(), inf, -inf, 1.0f, -1.0f,
+                             1.0000001f, 0.0f, -0.0f, std::numeric_limits<float>::denorm_min()};
+    // Around every tie and either side of it, in both formats: that is where
+    // two ways of rounding part.
+    for (int code = -300; code <= 300; ++code) {
+        for (const float scale : {32767.0f, 8388607.0f}) {
+            const float tie = (static_cast<float>(code) + 0.5f) / scale;
+            in.push_back(tie);
+            in.push_back(std::nextafter(tie, 2.0f));
+            in.push_back(std::nextafter(tie, -2.0f));
+        }
+    }
+    for (int i = -50000; i <= 50000; ++i) in.push_back(static_cast<float>(i) / 49999.0f);
+
+    std::vector<uint8_t> block16(in.size() * 2), block24(in.size() * 3);
+    encodeL16BE(in.data(), in.size(), block16.data());
+    encodeL24BE(in.data(), in.size(), block24.data());
+
+    size_t differing = 0;
+    size_t misrounded = 0;
+    for (size_t i = 0; i < in.size(); ++i) {
+        uint8_t one16[2], one24[3];
+        encodeL16BE(&in[i], 1, one16);
+        encodeL24BE(&in[i], 1, one24);
+        if (!std::equal(one16, one16 + 2, &block16[i * 2])) ++differing;
+        if (!std::equal(one24, one24 + 3, &block24[i * 3])) ++differing;
+
+        if (std::isnan(in[i])) continue;
+        const float level = std::fmin(1.0f, std::fmax(-1.0f, in[i]));
+        if (l16Code(in[i]) != static_cast<int>(std::round(level * 32767.0f))) ++misrounded;
+        if (l24Code(in[i]) != static_cast<int>(std::round(level * 8388607.0f))) ++misrounded;
+    }
+    CHECK(differing == 0);
+    CHECK(misrounded == 0);
+}
+
+TEST_CASE("Full scale, infinity and NaN encode as they always have") {
+    const float inf = std::numeric_limits<float>::infinity();
+    for (const float over : {1.0f, 1.5f, inf}) {
+        CHECK(l16Code(over) == 32767);
+        CHECK(l16Code(-over) == -32767);
+        CHECK(l24Code(over) == 8388607);
+        CHECK(l24Code(-over) == -8388607);
+    }
+    // Not a number is not a level: silence.
+    CHECK(l16Code(std::numeric_limits<float>::quiet_NaN()) == 0);
+    CHECK(l24Code(std::numeric_limits<float>::quiet_NaN()) == 0);
 }
 
 TEST_CASE("L16 Round Trip") {

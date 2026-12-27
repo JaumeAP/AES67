@@ -56,6 +56,7 @@ struct RTCPReporter {
 struct RTCPParseResult {
     std::vector<uint32_t> reporterSSRCs;                 // SR/RR sender SSRCs
     std::vector<std::pair<uint32_t, std::string>> cnames; // (ssrc, cname) from SDES
+    std::vector<uint32_t> leavingSSRCs;                  // SSRCs a BYE says are leaving
     bool valid{false};                                   // structurally sound RTCP
 };
 
@@ -67,7 +68,8 @@ public:
     static constexpr std::chrono::seconds kReporterTimeout{60};
 
     // Parse a (possibly compound) RTCP packet. Extracts the sender SSRC of
-    // every SR/RR and any CNAMEs from SDES. Fully bounds-checked: a truncated
+    // every SR/RR, any CNAMEs from SDES and the SSRCs a BYE says are leaving.
+    // Fully bounds-checked: a truncated
     // or malformed packet yields valid=false and whatever was safely read
     // before the break. Never reads out of bounds.
     static RTCPParseResult parse(const uint8_t* data, size_t len) {
@@ -82,20 +84,35 @@ public:
             const uint16_t lenWords = static_cast<uint16_t>((data[off + 2] << 8) | data[off + 3]);
             const size_t pktBytes = (static_cast<size_t>(lenWords) + 1) * 4;
             if (off + pktBytes > len) { out.valid = sawAny; return out; }
+
+            // The P bit (RFC 3550 §6.4.1): the packet ends in padding, whose
+            // last octet counts it, itself included. The length field covers
+            // it too, so it has to come off before the content is read.
+            size_t contentBytes = pktBytes;
+            if ((b0 & 0x20) != 0) {
+                const size_t padding = data[off + pktBytes - 1];
+                if (padding == 0 || padding % 4 != 0 || padding > pktBytes - 4) {
+                    out.valid = false;
+                    return out;
+                }
+                contentBytes -= padding;
+            }
+            const size_t count = b0 & 0x1F; // RC or SC, by packet type
             sawAny = true;
 
             if (pt == kRTCP_SR || pt == kRTCP_RR) {
                 // Sender/reporter SSRC is bytes 4..7 of the RTCP packet.
-                if (pktBytes >= 8) {
-                    const uint32_t ssrc =
-                        (static_cast<uint32_t>(data[off + 4]) << 24) |
-                        (static_cast<uint32_t>(data[off + 5]) << 16) |
-                        (static_cast<uint32_t>(data[off + 6]) << 8) |
-                        static_cast<uint32_t>(data[off + 7]);
-                    out.reporterSSRCs.push_back(ssrc);
-                }
+                if (contentBytes >= 8) out.reporterSSRCs.push_back(readSSRC(data + off + 4));
             } else if (pt == kRTCP_SDES) {
-                parseSDES(data + off, pktBytes, out);
+                parseSDES(data + off, contentBytes, count, out);
+            } else if (pt == kRTCP_BYE) {
+                // §6.6: SC identifiers, then an optional reason. One that
+                // counts more than it holds is malformed, and dropping the
+                // receivers it does name would be acting on a broken packet.
+                if (4 + count * 4 > contentBytes) { out.valid = false; return out; }
+                for (size_t i = 0; i < count; ++i) {
+                    out.leavingSSRCs.push_back(readSSRC(data + off + 4 + i * 4));
+                }
             }
             off += pktBytes;
         }
@@ -125,6 +142,14 @@ public:
         ++r.packetCount;
     }
 
+    /// Drops a reporter that said it was leaving. Only on the word of the
+    /// address it was heard from: an SSRC is on the wire for anyone to read,
+    /// and RTCP carries nothing that proves who sent it.
+    void remove(uint32_t ssrc, const std::string& sourceIp) {
+        const auto row = rows_.find(ssrc);
+        if (row != rows_.end() && row->second.sourceIp == sourceIp) rows_.erase(row);
+    }
+
     void sweep(std::chrono::steady_clock::time_point now) {
         for (auto it = rows_.begin(); it != rows_.end();) {
             if (now - it->second.lastSeen > kReporterTimeout) it = rows_.erase(it);
@@ -144,16 +169,19 @@ public:
     void clear() { rows_.clear(); }
 
 private:
-    // SDES: after the 4-byte RTCP header, a list of chunks, each = 4-byte SSRC
-    // then TLV items terminated by a type-0 byte, padded to a 4-byte boundary.
-    // We pull CNAME (type 1) only.
-    static void parseSDES(const uint8_t* pkt, size_t pktBytes, RTCPParseResult& out) {
+    static uint32_t readSSRC(const uint8_t* at) {
+        return (static_cast<uint32_t>(at[0]) << 24) | (static_cast<uint32_t>(at[1]) << 16) |
+               (static_cast<uint32_t>(at[2]) << 8) | static_cast<uint32_t>(at[3]);
+    }
+
+    // SDES: after the 4-byte RTCP header, `chunks` chunks (the header's SC,
+    // RFC 3550 §6.5), each = 4-byte SSRC then TLV items terminated by a type-0
+    // byte, padded to a 4-byte boundary. We pull CNAME (type 1) only.
+    static void parseSDES(const uint8_t* pkt, size_t pktBytes, size_t chunks,
+                          RTCPParseResult& out) {
         size_t p = 4; // past the RTCP header
-        while (p + 4 <= pktBytes) {
-            const uint32_t ssrc = (static_cast<uint32_t>(pkt[p]) << 24) |
-                                  (static_cast<uint32_t>(pkt[p + 1]) << 16) |
-                                  (static_cast<uint32_t>(pkt[p + 2]) << 8) |
-                                  static_cast<uint32_t>(pkt[p + 3]);
+        for (size_t chunk = 0; chunk < chunks && p + 4 <= pktBytes; ++chunk) {
+            const uint32_t ssrc = readSSRC(pkt + p);
             p += 4;
             // TLV items until a 0 type byte.
             while (p < pktBytes) {

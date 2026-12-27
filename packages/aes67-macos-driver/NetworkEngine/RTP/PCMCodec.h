@@ -12,10 +12,11 @@
 // platforms; a portable scalar fallback keeps the same results everywhere
 // and is what the tests pin.
 //
-// Semantics are exactly those of the loops these replaced, including the
-// deliberate encode/decode scale asymmetry (encode multiplies by the max
+// The encode/decode scale asymmetry is deliberate (encode multiplies by the max
 // positive code 2^n-1, decode divides by the full-scale 2^n) — pinned by
-// TestPCMCodec so the vDSP and scalar paths must agree bit-for-bit.
+// TestPCMCodec so the vDSP and scalar paths must agree bit-for-bit. Encoding
+// rounds to the nearest code, halves away from zero, and has one path on every
+// platform, so there it cannot be otherwise.
 //
 #pragma once
 

@@ -140,6 +140,17 @@ TEST_CASE("Config From JSON") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("A stream with no meaningful name keeps it through the settings file") {
+    // "s= ", RFC 4566 sec 5.3: one space is a value, and a reader that trimmed
+    // it would hand back a stream that no longer validates.
+    const auto original = StreamConfigManager::createConfig(
+        createTestSDP(" ", 5004, 2, 48000), createTestMapping(2, 0), "");
+    const auto parsed =
+        StreamConfigManager::configFromJSON(StreamConfigManager::configToJSON(original));
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->sdp.sessionName == " ");
+}
+
 TEST_CASE("Multiple Configs JSON") {
     std::cout << "Test: Multiple configs JSON serialization... ";
 

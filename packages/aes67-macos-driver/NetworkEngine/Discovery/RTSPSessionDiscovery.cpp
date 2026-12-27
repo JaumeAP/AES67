@@ -91,7 +91,7 @@ RTSPSessionDiscovery::DescribeResult RTSPSessionDiscovery::describe(const MDNSSe
         return result;
     }
 
-    result.entry.sessionName = parsed->sessionName.empty() ? service.name : parsed->sessionName;
+    result.entry.sessionName = parsed->isNamed() ? parsed->sessionName : service.name;
     result.entry.sourceAddress = service.address;
     result.entry.multicastAddress = parsed->connectionAddress;
     result.entry.port = static_cast<int>(parsed->port);
