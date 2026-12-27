@@ -316,6 +316,55 @@ TEST_CASE("A stream that cannot be played leaves the others alone") {
     CHECK(plays);
 }
 
+TEST_CASE("What can be told from the description to be impossible is refused with the reason") {
+    Bench bench;
+    const auto quick = [] {
+        auto made = sender("Quick", "239.255.80.21", {0});
+        made.ptimeUs = 125;
+        return made;
+    }();
+    const DescriptionFile good(quick);
+    const DescriptionFile elsewhere(quick);
+    const auto sentTo = [&](const std::string& address) {
+        std::string text = SDPParser::generate(describeSender(quick, "127.0.0.1", 0, "", 1));
+        const std::string from = "c=IN IP4 239.255.80.21/32";
+        const auto at = text.rfind(from);  // the media's own, which counts
+        REQUIRE(at != std::string::npos);
+        std::ofstream(elsewhere.path) << text.replace(at, from.size(), "c=IN " + address);
+    };
+    auto patient = receiver("Patient", good.path, {{0, 0}});
+    auto wayward = receiver("Wayward", elsewhere.path, {{0, 1}});
+    std::string expected;
+    SUBCASE("a host's name") {
+        sentTo("IP4 studio.example");
+        expected = "studio.example";
+    }
+    SUBCASE("IPv6") {
+        sentTo("IP6 ff0e::1");
+        expected = "ff0e::1";
+    }
+    // 4096 slots, half of them for the delay, of six frames at 48 kHz each.
+    patient.delayMs = 257;
+    bench.settings.receivers = {patient, wayward};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    CHECK(within(5.0, tick, [&] {
+        const auto status = service.status();
+        return stateOf(status.receivers, "Patient") == "failed" &&
+               stateOf(status.receivers, "Wayward") == "failed";
+    }));
+    const auto status = service.status();
+    CHECK(status.receivers[0].error.find("at most 256") != std::string::npos);
+    CHECK(status.receivers[1].error.find(expected) != std::string::npos);
+
+    Settings next = bench.settings;
+    next.receivers[0].delayMs = 256;
+    service.apply(next);
+    CHECK(within(5.0, tick, [&] {
+        return stateOf(service.status().receivers, "Patient") == "silent";
+    }));
+}
+
 TEST_CASE("A stream that does not go with what the card made of its period is refused") {
     Bench bench;
     auto fast = sender("Fast", "239.255.80.12", {0, 1});

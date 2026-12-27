@@ -78,7 +78,7 @@ where its channels go:
 | `url` | an `http://` or `rtsp://` address that gives the SDP |
 | `name` | for the log and the status |
 | `channels` | `{"3": 1, "4": 2}`: on the card's channel 3 the stream's 1, on 4 its 2 |
-| `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly |
+| `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly; up to 1000, and less with short packets, 256 with 0.125 ms |
 
 A sender is announced over SAP (RFC 2974) under its name:
 

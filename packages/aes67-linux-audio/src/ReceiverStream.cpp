@@ -1,5 +1,6 @@
 #include "ReceiverStream.h"
 
+#include "Driver/SDPFields.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 
 #include <algorithm>
@@ -16,8 +17,15 @@ uint32_t packetFrames(const SDPSession& session) {
 
 /// The receiver holds the delay in slots of one packet each, 256 of them
 /// unless told otherwise, and needs as many again for what arrives early.
+constexpr size_t kMostSlots = 4096;
+
 size_t jitterSlots(uint32_t delayFrames, uint32_t frames) {
-    return std::clamp<size_t>(2 * static_cast<size_t>(delayFrames) / frames, 256, 4096);
+    return std::clamp<size_t>(2 * static_cast<size_t>(delayFrames) / frames, 256, kMostSlots);
+}
+
+/// The longest delay there are slots for.
+uint64_t mostDelayMs(uint32_t frames, uint32_t rate) {
+    return kMostSlots / 2 * uint64_t{frames} * 1000 / rate;
 }
 
 }  // namespace
@@ -45,6 +53,10 @@ void ReceiverStream::stop() {
 }
 
 std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) const {
+    if (!SDPFields::isIPv4Literal(session.connectionAddress)) {
+        return "it is sent to \"" + session.connectionAddress +
+               "\", and only IPv4 addresses are received on";
+    }
     if (session.encoding != "L16" && session.encoding != "L24") {
         return "its samples are " + session.encoding + ", and only L16 and L24 are played";
     }
@@ -53,6 +65,10 @@ std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) con
         return "its sampling rate or packet time is not one to play: " +
                std::to_string(session.sampleRate) + " Hz, " + std::to_string(session.ptimeUs) +
                " us";
+    }
+    if (const uint64_t most = mostDelayMs(frames, session.sampleRate); settings_.delayMs > most) {
+        return "\"delay_ms\" can be at most " + std::to_string(most) + " with its packets of " +
+               std::to_string(frames) + " frames";
     }
     for (const ChannelRoute& route : settings_.routes) {
         if (route.streamChannel >= session.numChannels) {
