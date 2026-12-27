@@ -150,6 +150,14 @@ private:
     void parseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id);
     void parsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid);
 
+    /// Whether `sender` is the port of the master this slave has chosen. No
+    /// master chosen, no sender qualifies. Takes and releases masterMutex_.
+    bool isFromParent(const PTPPortIdentity& sender) const;
+    /// Forgets everything measured against the previous parent. Takes
+    /// syncMutex_ and delayMutex_ in turn, so call it holding neither; the
+    /// filter state is the receive thread's own.
+    void resetMeasurements();
+
     // Message handling
     void handleSync(const PTPHeader& header, const uint8_t* data, size_t len,
                     uint64_t receiveTimeNs);
@@ -174,8 +182,8 @@ private:
     void completePdelay(int64_t t3MinusT2Ns);
     void storeFilteredPathDelay(int64_t delayNs);
 
-    // Offset/delay calculation
-    void calculateOffsetAndDelay();
+    // Offset of the last complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
+    void calculateOffset();
 
     // Get current system time in nanoseconds
     static uint64_t getSystemTimeNs();
@@ -215,22 +223,29 @@ private:
     // Sync state: waiting for Follow_Up with matching sequenceId
     mutable std::mutex syncMutex_;
     uint16_t lastSyncSequenceId_{0};
+    PTPPortIdentity lastSyncSource_;      // Who sent it: its Follow_Up has to match
     uint64_t t2_receiveTimeNs_{0};        // Our receive time of Sync message
     bool waitingForFollowUp_{false};
     PTPTimestamp syncOriginTimestamp_;     // One-step: origin from Sync itself
     int64_t syncCorrectionField_{0};      // Correction from Sync message
 
-    // Follow_Up provides t1 (precise origin timestamp)
-    PTPTimestamp t1_syncOriginTimestamp_;
+    // A Sync whose t1 and t2 are both known, t1 with the corrections already
+    // added. Kept as one value so that a t2 is never paired with the t1 of
+    // another Sync, which is what happened between a Sync and its Follow_Up.
+    struct SyncExchange {
+        int64_t t1Ns{0};
+        int64_t t2Ns{0};
+        PTPPortIdentity source;
+        bool valid{false};
+    };
+    SyncExchange lastSync_;               // guarded by syncMutex_
 
     // Delay_Req state
     mutable std::mutex delayMutex_;
     uint16_t delayReqSequenceId_{0};
     uint64_t t3_delayReqSendTimeNs_{0};   // Our send time of Delay_Req
     bool waitingForDelayResp_{false};
-
-    // Delay_Resp provides t4
-    PTPTimestamp t4_delayRespReceiveTimestamp_;
+    SyncExchange delayReqSync_;           // The Sync that preceded that Delay_Req
 
     // Computed values (atomics for lock-free reading from other threads)
     std::atomic<int64_t> offsetNs_{0};

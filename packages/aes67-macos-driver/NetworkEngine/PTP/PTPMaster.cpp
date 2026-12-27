@@ -319,10 +319,19 @@ void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* da
     // just "the last one heard": with more than one foreign master on the
     // segment, always compare against the best of them, not whichever
     // happened to arrive most recently.
-    if (!competitor_.has_value() || isBetterMaster(announce.dataset, competitor_->dataset)) {
+    //
+    // The competitor's own newest Announce replaces what it said before, even
+    // when it is worse (IEEE 1588-2008 sec 9.3.2: the comparison is of the
+    // most recent message of each port). It used to be compared with its own
+    // past and lose, so a competitor that had lost its reference kept this
+    // port Passive at the quality it no longer had. And only it, or whoever
+    // beats it, renews the time: with anybody's Announce doing so, a
+    // competitor that had left the segment was kept alive by a worse clock.
+    if (!competitor_.has_value() || sameSource(announce.dataset, competitor_->dataset) ||
+        isBetterMaster(announce.dataset, competitor_->dataset)) {
         competitor_ = announce;
+        competitorLastSeen_ = announce.lastReceived;
     }
-    competitorLastSeen_ = announce.lastReceived;
 }
 
 // ============================================================================
@@ -343,7 +352,10 @@ void PTPMaster::receiveThread() {
             ssize_t received = recv(sock, buf, sizeof(buf), 0);
             if (received <= 0) continue; // timeout or error — loop re-checks running_
 
-            if (static_cast<size_t>(received) < 34) continue; // shorter than a PTP header
+            // Too short for a header or for its type, a messageLength that is
+            // not this datagram's, or a timestamp with a billion nanoseconds
+            // or more: dropped before anything is read out of it.
+            if (!ptpMessageIsWellFormed(buf, static_cast<size_t>(received))) continue;
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 
@@ -351,6 +363,7 @@ void PTPMaster::receiveThread() {
             header.transportAndType = buf[0];
             header.versionPTP = buf[1];
             header.domainNumber = buf[4];
+            header.correctionField = ptpReadCorrectionField(buf);
             header.logMessageInterval = static_cast<int8_t>(buf[33]);
             for (size_t i = 0; i < 8; ++i) header.sourcePortIdentity.clockIdentity.id[i] = buf[20 + i];
             header.sourcePortIdentity.portNumber = static_cast<uint16_t>((buf[28] << 8) | buf[29]);
@@ -575,6 +588,10 @@ void PTPMaster::handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uin
     msg[1] = kPTPVersion;
     msg[2] = 0; msg[3] = static_cast<uint8_t>(kDelayRespMessageSize);
     msg[4] = static_cast<uint8_t>(config_.domain);
+    // The request's correctionField goes back in the answer (IEEE 1588-2008
+    // sec 11.3.2): it holds the residence time the transparent clocks added
+    // on the way here, and the slave has nowhere else to learn it from.
+    ptpWriteCorrectionField(msg, header.correctionField);
     for (int i = 0; i < 8; ++i) msg[20 + i] = selfPortId_.clockIdentity.id[i];
     msg[28] = static_cast<uint8_t>((selfPortId_.portNumber >> 8) & 0xFF);
     msg[29] = static_cast<uint8_t>(selfPortId_.portNumber & 0xFF);

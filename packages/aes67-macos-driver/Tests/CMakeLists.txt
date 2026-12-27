@@ -622,6 +622,23 @@ target_link_libraries(TestPTPLoopback PRIVATE aes67_net)
 target_link_libraries(TestPTPLoopback PRIVATE doctest_headers)
 target_compile_features(TestPTPLoopback PRIVATE cxx_std_17)
 
+# Test: the delay exchange and the master's answers, against messages this
+# suite writes itself. Sockets on lo0, but every bound is far above what the
+# scheduler adds, so it is not a `timing` suite and the gate runs it.
+add_executable(TestPTPDelayExchange
+    TestPTPDelayExchange.cpp
+    ../Driver/AudioThreadPriority.cpp
+)
+
+target_include_directories(TestPTPDelayExchange PRIVATE
+    ${PROJECT_SOURCE_DIR}
+)
+
+target_link_libraries(TestPTPDelayExchange PRIVATE aes67_net)
+
+target_link_libraries(TestPTPDelayExchange PRIVATE doctest_headers)
+target_compile_features(TestPTPDelayExchange PRIVATE cxx_std_17)
+
 add_executable(TestPTPService
     TestPTPService.cpp
     ../NetworkEngine/PTP/PTPDInterface.cpp
@@ -850,6 +867,7 @@ add_test(NAME AudioClockDevices COMMAND TestAudioClockDevices)
 add_test(NAME NodeAdvertiser COMMAND TestNodeAdvertiser)
 add_test(NAME AES67DeviceOffline COMMAND TestAES67DeviceOffline)
 add_test(NAME PTPLoopback COMMAND TestPTPLoopback)
+add_test(NAME PTPDelayExchange COMMAND TestPTPDelayExchange)
 add_test(NAME PTPService COMMAND TestPTPService)
 add_test(NAME MDNSBrowser COMMAND TestMDNSBrowser)
 add_test(NAME RTSPServer COMMAND TestRTSPServer)
@@ -938,6 +956,7 @@ set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
+set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.
 set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)
