@@ -12,10 +12,10 @@
 // without going past.
 //
 // Slow on purpose. Every movement of the ratio is a movement of the pitch, and
-// what is measured jumps by a packet or a card's period at a time: two
-// filters of a second each in front and a natural frequency of 0.02 rad/s leave a few ppm of
-// it. It starts five times quicker, to find the drift before the level has gone
-// far, and slows down as 2 / t.
+// what is measured jumps by a packet or a card's period at a time: two filters
+// of a second each in front and a natural frequency of 0.02 rad/s leave a few
+// ppm of it. It starts five times quicker, to find the drift before the level
+// has gone far, and slows down as 2 / t.
 //
 #pragma once
 
@@ -27,8 +27,9 @@ public:
     /// is to come back from a step.
     static constexpr double kMostCorrection = 1000e-6;
 
-    /// `rate` is the frames a second that `waiting` and the target count.
-    RateLoop(double rate, double target);
+    /// `rate` is the frames a second that `waiting` and the target count, and
+    /// `step` the frames the level moves by at a time, which is a packet.
+    RateLoop(double rate, double target, double step);
 
     /// `waiting` frames were there, `seconds` after the last time. Gives the
     /// correction to read with: above 0, faster.
@@ -46,6 +47,8 @@ public:
 private:
     double rate_;
     double target_;
+    double far_;
+    double omega_;  ///< the natural frequency at the moment, in rad/s
     double halfFiltered_{0.0};
     double error_{0.0};
     double drift_{0.0};

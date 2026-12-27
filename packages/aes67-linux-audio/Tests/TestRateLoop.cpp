@@ -40,7 +40,7 @@ Hours simulate(double ppm, double hours, bool withLoop) {
     const double packetSeconds = kPacket / (kRate * (1.0 + ppm * 1e-6));
     const double periodSeconds = kPeriod / kRate;
 
-    RateLoop loop(kRate, kLeft + 3 * kPeriod);
+    RateLoop loop(kRate, kLeft + 3 * kPeriod, kPacket);
     RingGuard guard(16384);
     Hours result;
     size_t ring = 0;
@@ -98,7 +98,7 @@ TEST_CASE("Without the loop the same hours do interrupt") {
 }
 
 TEST_CASE("The correction has a limit and the integral does not run past it") {
-    RateLoop loop(48000.0, 1000.0);
+    RateLoop loop(48000.0, 1000.0, 48.0);
     for (int i = 0; i < 100000; ++i) {
         CHECK(loop.update(40000.0, 0.005) <= RateLoop::kMostCorrection);
     }
@@ -109,8 +109,36 @@ TEST_CASE("The correction has a limit and the integral does not run past it") {
     CHECK(correction < 0.0);
 }
 
+TEST_CASE("A clock that steps 100 ppm is followed without a corner in the pitch") {
+    constexpr double kSeconds = 256.0 / 48000.0;
+    RateLoop loop(48000.0, 1000.0, 48.0);
+    double level = 1000.0;
+    double correction = 0.0;
+    double steepest = 0.0;
+    double lowest = level;
+    double highest = level;
+    for (int i = 0; i < 600 * 48000 / 256; ++i) {
+        const double ppm = i < 300 * 48000 / 256 ? 0.0 : 100.0;
+        level += 256.0 * (ppm * 1e-6 - correction);
+        const double next = loop.update(level, kSeconds);
+        steepest = std::max(steepest, std::abs(next - correction) / kSeconds * 1e6);
+        correction = next;
+        lowest = std::min(lowest, level);
+        highest = std::max(highest, level);
+    }
+    CHECK(std::abs(loop.driftPpm() - 100.0) < 1.0);
+    // The level goes no further than drift / (e * 0.02 rad/s), which is what a
+    // critically damped loop of that frequency lets it, and the filters' lag.
+    CHECK(highest - 1000.0 < 48000.0 * 100e-6 / (std::exp(1.0) * 0.02) * 1.15);
+    CHECK(lowest > 1000.0 - 24.0);
+    // A loop that turned quick at once would move by its 160 ppm for 1 ms in a
+    // period, 30000 ppm a second.
+    CHECK(steepest < 60.0);
+    MESSAGE("steepest " << steepest << " ppm/s, level " << lowest << " to " << highest);
+}
+
 TEST_CASE("Starting again keeps the drift that was found") {
-    RateLoop loop(48000.0, 1000.0);
+    RateLoop loop(48000.0, 1000.0, 48.0);
     for (int i = 0; i < 20000; ++i) loop.update(1010.0, 0.005);
     const double before = loop.driftPpm();
     CHECK(before > 0.0);

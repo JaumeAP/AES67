@@ -11,12 +11,18 @@
 #include "doctest.h"
 
 #include "CaptureStream.h"
+#include "Engines.h"
 #include "NetworkEngine/RTP/RingGuard.h"
 #include "PlaybackStream.h"
 #include "support/Sine.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <memory>
+#include <string>
+#include <thread>
 #include <vector>
 
 using namespace AES67::LinuxAudio;
@@ -192,12 +198,114 @@ TEST_CASE("A card that stood still does not leave its delay behind") {
         stream.render(out.data(), 512);
     }
     now += 0.030;  // 1440 frames
-    for (int i = 0; i < 10; ++i, now += 256 / kRate) {
+    for (int i = 0; i < 40; ++i, now += 256 / kRate) {
         sender.until(now);
         stream.render(out.data(), 512);
     }
     CHECK(stream.meter().restarts.load() == 1);
+    CHECK(stream.meter().running.load());
     CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
+}
+
+TEST_CASE("A sender that was held up and catches up costs the gap and no delay") {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    stream.prepare(cardOf(48000, 1, 256));
+    std::vector<float> out(256);
+    double now = 0.0;
+    const auto run = [&](int periods, double behind) {
+        for (int i = 0; i < periods; ++i, now += 256 / kRate) {
+            sender.until(now - behind);
+            stream.render(out.data(), 512);
+        }
+    };
+    run(1000, 0.0);
+    REQUIRE(stream.meter().running.load());
+    // 25 ms behind, and then what was missing in two halves.
+    run(3, 0.025);
+    run(1, 0.012);
+    run(200, 0.0);
+    CHECK(stream.meter().restarts.load() == 1);
+    CHECK(stream.meter().running.load());
+    CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
+}
+
+namespace {
+
+/// A card in steps of a millisecond, one each time it is asked what it still
+/// has, with the sender of its only stream on the same clock: `behind` seconds
+/// behind between two moments.
+class SteppedCard final : public PlaybackCard {
+public:
+    SteppedCard(Sender& sender, double behind) : sender_(sender), behind_(behind) {}
+
+    bool open(std::string&) override { return true; }
+    void close() override {}
+    const CardFormat& format() const override { return format_; }
+    std::string lastError() const override { return ""; }
+    CardWait wait(int) override {
+        if (now_ > 1.6) {
+            finished.store(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return CardWait::Timeout;
+        }
+        while (queued() + 256.0 > 1024.0) step();
+        return CardWait::Ready;
+    }
+    size_t waiting() override {
+        step();
+        return static_cast<size_t>(std::max(0.0, queued()));
+    }
+    bool write(const float*) override {
+        written_ += 256.0;
+        return true;
+    }
+
+    std::atomic<bool> finished{false};
+    double least{1024.0};
+
+private:
+    double queued() const { return 1024.0 + written_ - now_ * kRate; }
+    void step() {
+        now_ += 0.001;
+        sender_.until(now_ > 1.0 && now_ < 1.0 + behind_ ? 1.0 : now_);
+        least = std::min(least, queued());
+    }
+
+    Sender& sender_;
+    double behind_;
+    CardFormat format_{48000, 1, SampleFormat::S32, 256, 1024};
+    double now_{0.0};
+    double written_{0.0};
+};
+
+/// How often the stream was interrupted when no packet came for `gap` seconds.
+unsigned interruptedBy(double gap) {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    auto owned = std::make_unique<SteppedCard>(sender, gap);
+    SteppedCard& card = *owned;
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    PlaybackEngine engine(std::move(owned));
+    REQUIRE(engine.add(stream));
+    engine.tick(CardRunner::Clock::now());
+    REQUIRE(engine.running());
+    while (!card.finished.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    engine.stop();
+    CHECK(card.least > 0.0);
+    CHECK(stream.meter().running.load());
+    return stream.meter().restarts.load();
+}
+
+}  // namespace
+
+TEST_CASE("Late packets are waited for as long as the card still has something to play") {
+    // On average 240 frames in the ring and 1024 less half a period in the
+    // card, of which a period and 2 ms have to stay: more than 15 ms.
+    CHECK(interruptedBy(0.0) == 0);
+    CHECK(interruptedBy(0.012) == 0);
+    CHECK(interruptedBy(0.040) == 1);
 }
 
 TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the reason") {
@@ -284,6 +392,37 @@ TEST_CASE("Channels that a dry ring left a packet apart are together again befor
     const auto right = lastSecond(transmitter.heard[1]);
     for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == left[i]);
     CHECK(worstTenth(left, 1000.0, kRate).level > 0.49);
+}
+
+TEST_CASE("The ring covers for a card thread as late as the card's own buffer allows") {
+    // Always three periods at once out of a buffer of four, and every now and
+    // then `late` frames later still. More than 1024 waiting is what the card
+    // itself could not have held.
+    const auto dryWhenLate = [](size_t late) {
+        auto rings = makeRings();
+        Transmitter transmitter{*rings, 0, 1, 48};
+        CaptureStream stream(*rings, 0, {0}, 48000, 48);
+        CardFormat card = cardOf(48000, 1, 256);
+        card.buffer = 1024;
+        stream.prepare(card);
+        std::vector<float> in(256);
+        size_t taken = 0;
+        int dryAtStart = 0;
+        for (int round = 0; round < 4000; ++round) {
+            const size_t behind = round > 2000 && round % 20 == 0 ? late : 0;
+            const size_t held = (static_cast<size_t>(round) + 1) * 768 + behind;
+            transmitter.until(static_cast<double>(held) / kRate);
+            while (held - taken >= 256) {
+                stream.take(in.data(), held - taken);
+                taken += 256;
+            }
+            if (round == 2000) dryAtStart = transmitter.dry;
+        }
+        return transmitter.dry - dryAtStart;
+    };
+    CHECK(dryWhenLate(0) == 0);
+    CHECK(dryWhenLate(200) == 0);
+    CHECK(dryWhenLate(600) > 0);
 }
 
 TEST_CASE("Between two rates on the way out as well") {

@@ -7,7 +7,16 @@
 namespace AES67::LinuxAudio {
 namespace {
 
+/// At least this much in the ring besides the transmitter's packets, however
+/// small the card's buffer.
 constexpr double kMarginSeconds = 0.004;
+
+/// And at most this much, however large it is.
+constexpr size_t kMostMargin = kRingFrames / 4;
+
+/// How long the level has to stay too high before it counts: a transmitter
+/// that was held up catches up well within this.
+constexpr double kSettleSeconds = 0.050;
 constexpr double kMostExtraSeconds = 0.010;
 constexpr int kTimesLevel = 2;
 
@@ -25,15 +34,23 @@ CaptureStream::CaptureStream(Rings& rings, size_t firstRing, std::vector<size_t>
 void CaptureStream::prepare(const CardFormat& card) {
     card_ = card;
     outPerIn_ = static_cast<double>(rate_) / card.rate;
-    // The transmitter takes a whole packet and the level swings by one around
-    // its mean, so two packets and the margin are never less than one packet
-    // and the margin.
-    before_ = 2 * packetFrames_ + static_cast<size_t>(kMarginSeconds * rate_);
+    // The transmitter does not wait: when this thread is late it lives on the
+    // ring. The card's buffer says how late that may be, everything but one
+    // period of it, so the ring holds as much. On top come two packets: the
+    // transmitter takes a whole one, and the level swings by one around its
+    // mean.
+    const auto late = static_cast<size_t>(static_cast<double>(card.buffer - card.period) *
+                                          outPerIn_);
+    before_ = 2 * packetFrames_ +
+              std::clamp(late, static_cast<size_t>(kMarginSeconds * rate_), kMostMargin);
     mostExtra_ = static_cast<size_t>(kMostExtraSeconds * rate_);
     const double block = static_cast<double>(card.period) * outPerIn_;
 
     resampler_.emplace(1.0 / outPerIn_, cardChannels_.size(), card.period);
-    loop_.emplace(rate_, static_cast<double>(before_) + block);
+    loop_.emplace(rate_, static_cast<double>(before_) + block,
+                  static_cast<double>(packetFrames_));
+    settlePeriods_ = 1 + static_cast<int>(kSettleSeconds * card.rate) / static_cast<int>(card.period);
+    periodsOver_ = 0;
     const size_t maxOutput = 2 * static_cast<size_t>(std::ceil(block)) + 16;
     in_.assign(cardChannels_.size(), std::vector<float>(card.period));
     out_.assign(cardChannels_.size(), std::vector<float>(maxOutput));
@@ -84,8 +101,11 @@ void CaptureStream::take(const float* interleaved, size_t waiting) {
     meter_.fill.store(static_cast<uint32_t>(level), std::memory_order_relaxed);
     if (running_ && level < packetFrames_) stop();
     double total = static_cast<double>(level) + static_cast<double>(waiting) * outPerIn_;
-    if (running_ && total > loop_->target() + static_cast<double>(mostExtra_)) stop();
+    const bool tooMuch = total > loop_->target() + static_cast<double>(mostExtra_);
+    periodsOver_ = tooMuch ? periodsOver_ + 1 : 0;
+    if (running_ && periodsOver_ >= settlePeriods_) stop();
 
+    size_t leaveOut = 0;
     if (!running_) {
         if (!aligned()) {
             fillWithSilence(static_cast<size_t>(loop_->target()));
@@ -101,6 +121,10 @@ void CaptureStream::take(const float* interleaved, size_t waiting) {
         meter_.running.store(true, std::memory_order_relaxed);
         level = leastWaiting(rings_, ringNumbers_);
         total = static_cast<double>(level) + static_cast<double>(waiting) * outPerIn_;
+        // Nothing can be taken out of the rings here, but the first samples
+        // can stay out of them, instead of the loop working it off for a minute.
+        leaveOut = static_cast<size_t>(std::max(0.0, total - loop_->target()));
+        total = std::min(total, loop_->target());
     }
 
     // Here the ring fills too fast when the card does, and reading the card's
@@ -117,8 +141,9 @@ void CaptureStream::take(const float* interleaved, size_t waiting) {
     }
     const size_t frames = std::min(resampler_->outputFor(card_.period), out_.front().size());
     resampler_->process(inPointers_.data(), card_.period, outPointers_.data(), frames);
+    leaveOut = std::min(leaveOut, frames);
     for (size_t i = 0; i < ringNumbers_.size(); ++i) {
-        rings_[ringNumbers_[i]].write(out_[i].data(), frames);
+        rings_[ringNumbers_[i]].write(out_[i].data() + leaveOut, frames - leaveOut);
     }
 }
 

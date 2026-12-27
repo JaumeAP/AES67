@@ -10,6 +10,11 @@ namespace {
 constexpr double kMarginSeconds = 0.004;
 constexpr double kMostExtraSeconds = 0.010;
 
+/// How long the level has to stay too high before some is left out, and to
+/// stay calm before a stream starts: a thread that was held up and now catches
+/// up does so well within this.
+constexpr double kSettleSeconds = 0.050;
+
 /// See RingGuard.h: two of the reader's blocks, and 2048 frames at least.
 constexpr size_t kGuardLeastRoom = 2048;
 
@@ -57,8 +62,13 @@ void PlaybackStream::prepare(const CardFormat& card) {
     // One period more than nominal: at most the correction and the rounding.
     const size_t maxInput = 2 * levels.block + FilterTable::kPhases / 8;
     resampler_.emplace(inPerOut_, channels_.size(), maxInput);
-    loop_.emplace(rate_, static_cast<double>(levels.left) +
-                             static_cast<double>(card.buffer) * inPerOut_);
+    loop_.emplace(rate_,
+                  static_cast<double>(levels.left) + static_cast<double>(card.buffer) * inPerOut_,
+                  static_cast<double>(packetFrames_));
+    block_ = levels.block;
+    settlePeriods_ = 1 + static_cast<int>(kSettleSeconds * card.rate) / static_cast<int>(card.period);
+    periodsOver_ = 0;
+    periodsCalm_ = 0;
     in_.assign(channels_.size(), std::vector<float>(maxInput));
     out_.assign(channels_.size(), std::vector<float>(card.period));
     inPointers_.clear();
@@ -79,6 +89,12 @@ void PlaybackStream::stop() {
     running_ = false;
     meter_.running.store(false, std::memory_order_relaxed);
     meter_.restarts.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool PlaybackStream::wantsMore() const {
+    // The next correction may ask for a few frames more than the last one did.
+    return running_ && leastWaiting(rings_, channels_) <
+                           resampler_->inputFor(card_.period) + 1 + card_.period / 1000;
 }
 
 void PlaybackStream::readRings(size_t frames) {
@@ -104,13 +120,23 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
     const double inCard = static_cast<double>(queued) * inPerOut_;
     double total = static_cast<double>(level) + inCard;
 
-    if (running_ && total > loop_->target() + static_cast<double>(mostExtra_)) stop();
+    const bool tooMuch = total > loop_->target() + static_cast<double>(mostExtra_);
+    periodsOver_ = tooMuch ? periodsOver_ + 1 : 0;
+    if (running_ && periodsOver_ >= settlePeriods_) stop();
     if (!running_) {
-        if (total < loop_->target()) return;
+        if (total < loop_->target()) {
+            periodsCalm_ = 0;
+            return;
+        }
         const auto extra = std::min(static_cast<size_t>(total - loop_->target()), level);
         discard(extra);
         level -= extra;
         total -= static_cast<double>(extra);
+        // What was held up somewhere comes all at once: starting in the middle
+        // of that would keep the rest of it as delay.
+        periodsCalm_ = extra > block_ + packetFrames_ ? 0 : periodsCalm_ + 1;
+        if (periodsCalm_ < settlePeriods_) return;
+        periodsCalm_ = 0;
         resampler_->reset();
         loop_->restart();
         running_ = true;

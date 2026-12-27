@@ -10,18 +10,25 @@ constexpr double kFilterSeconds = 1.0;
 constexpr double kSlow = 0.02;   // rad/s
 constexpr double kQuick = 0.1;
 
-/// Further off than this and the loop is quick again: a clock that stepped or
-/// a card that was held up, not drift.
+/// Further off than this, besides what one step of the level explains, and the
+/// loop is quick again: a clock that stepped or a card that was held up, not
+/// drift.
 constexpr double kFarSeconds = 0.001;
+
+/// Becoming quicker takes this long, because the proportional part grows with
+/// it and would move the pitch at one blow.
+constexpr double kQuickenSeconds = 5.0;
 
 }  // namespace
 
-RateLoop::RateLoop(double rate, double target) : rate_(rate), target_(target) {}
+RateLoop::RateLoop(double rate, double target, double step)
+    : rate_(rate), target_(target), far_(kFarSeconds * rate + step / 2.0), omega_(kQuick) {}
 
 void RateLoop::restart() {
     halfFiltered_ = 0.0;
     error_ = 0.0;
     age_ = 0.0;
+    omega_ = kQuick;
 }
 
 double RateLoop::update(double waiting, double seconds) {
@@ -33,11 +40,17 @@ double RateLoop::update(double waiting, double seconds) {
     const double weight = std::min(1.0, seconds / std::min(age_, kFilterSeconds));
     halfFiltered_ += (waiting - target_ - halfFiltered_) * weight;
     error_ += (halfFiltered_ - error_) * weight;
-    if (std::abs(error_) > kFarSeconds * rate_) age_ = std::min(age_, 2.0 / kQuick);
+    if (std::abs(error_) > far_) age_ = std::min(age_, 2.0 / kQuick);
 
-    const double omega = std::clamp(2.0 / age_, kSlow, kQuick);
-    const double proportional = 2.0 * omega * error_ / rate_;
-    const double drift = std::clamp(drift_ + omega * omega * error_ / rate_ * seconds,
+    const double wantedOmega = std::clamp(2.0 / age_, kSlow, kQuick);
+    if (wantedOmega > omega_) {
+        omega_ += (wantedOmega - omega_) * std::min(1.0, seconds / kQuickenSeconds);
+    } else {
+        omega_ = wantedOmega;
+    }
+
+    const double proportional = 2.0 * omega_ * error_ / rate_;
+    const double drift = std::clamp(drift_ + omega_ * omega_ * error_ / rate_ * seconds,
                                     -kMostCorrection, kMostCorrection);
     // No winding up: while the output is at its limit the integral only moves
     // away from it.

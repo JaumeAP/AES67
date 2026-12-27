@@ -64,6 +64,8 @@ private:
     double outPerIn_{1.0};
     size_t before_{0};     ///< frames in the ring before a write, on average
     size_t mostExtra_{0};
+    int settlePeriods_{1};
+    int periodsOver_{0};   ///< in a row with too much waiting
     std::optional<Resampler> resampler_;
     std::optional<RateLoop> loop_;
     std::vector<std::vector<float>> in_;
