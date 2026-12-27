@@ -94,6 +94,10 @@ public:
     // Get session ID (from SETUP response)
     const std::string& getSessionID() const { return sessionID_; }
 
+    // Whether the URL given is one this can use. When it is not, no request
+    // is ever sent.
+    bool hasUsableURL() const { return !host_.empty(); }
+
     // Check if connected
     bool isConnected() const { return socket_ >= 0; }
 
@@ -109,10 +113,11 @@ public:
     // Content-Length. Nothing for a response without a status line.
     static std::optional<RTSPResponse> parseResponse(const std::string& response);
 
-    // Split an rtsp:// URL into host, port and path. False for a URL this
-    // cannot use -- no host, a port that is not a number in range, a blank
-    // or a control character anywhere -- and then host, port and path are
-    // left as they were. A path with a space in it comes percent-encoded.
+    // Split an rtsp:// URL, its scheme in any case, into host, port and path.
+    // False for a URL this cannot use -- no host, a port that is not a number
+    // in range, a blank or a control character anywhere -- and then host, port
+    // and path are left as they were. A path with a space in it comes
+    // percent-encoded.
     static bool parseURL(const std::string& url, std::string& host, uint16_t& port,
                          std::string& path);
 
@@ -138,7 +143,6 @@ private:
     std::string url_;   // as a request line writes it, percent-encoded
     std::string host_;  // empty when url_ is not one this can use
     uint16_t port_{554};  // Default RTSP port
-    std::string basePath_;
 
     // Connection
     int socket_{-1};

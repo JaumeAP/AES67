@@ -57,6 +57,13 @@ TEST_CASE("A URL splits into host, port and path") {
     REQUIRE(bare.parsed);
     CHECK(bare.host == "cp850.local");
     CHECK(bare.path == "/");
+
+    // RFC 3986 sec 3.1: a scheme is the same in any case.
+    const URL shouted = split("RTSP://cp850.local:8554/stream");
+    REQUIRE(shouted.parsed);
+    CHECK(shouted.host == "cp850.local");
+    CHECK(shouted.port == 8554);
+    CHECK_FALSE(split("http://cp850.local/stream").parsed);
 }
 
 TEST_CASE("A port that is not a port is refused, not guessed") {

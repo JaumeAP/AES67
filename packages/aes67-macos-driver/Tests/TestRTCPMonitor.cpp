@@ -191,6 +191,29 @@ TEST_CASE("A receiver that says goodbye is gone at once") {
     CHECK(monitor.reporters().size() == 2);
 }
 
+TEST_CASE("A goodbye counts only from the address the receiver reports from") {
+    // An SSRC is on the wire for anyone to read, and RTCP carries nothing that
+    // proves who sent it.
+    RTCPMonitor monitor;
+    deliver(monitor, receiverReport(0xAAAA0001), "192.168.1.61");
+
+    std::vector<uint8_t> bye = {0x81, 203, 0, 1};
+    appendBE32(bye, 0xAAAA0001);
+    deliver(monitor, bye, "192.168.1.99");
+    CHECK(monitor.reporters().size() == 1);
+
+    // Nor does a report in the same datagram make it the receiver's.
+    std::vector<uint8_t> compound = receiverReport(0xAAAA0001);
+    compound.insert(compound.end(), bye.begin(), bye.end());
+    deliver(monitor, compound, "192.168.1.99");
+    const auto reporters = monitor.reporters();
+    REQUIRE(reporters.size() == 1);
+    CHECK(reporters[0].sourceIp == "192.168.1.61");
+
+    deliver(monitor, bye, "192.168.1.61");
+    CHECK(monitor.reporters().empty());
+}
+
 TEST_CASE("The address recorded is the sender's, not the report's") {
     // An SSRC is a 32-bit number its owner picks; the address is what the
     // packet came from. Confusing the two would let one host be counted as

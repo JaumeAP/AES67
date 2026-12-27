@@ -179,15 +179,19 @@ public:
         const auto now = std::chrono::steady_clock::now();
 
         std::lock_guard<std::mutex> lock(mutex_);
+        // The goodbyes first, against the address each receiver was heard from
+        // before this packet. A BYE travels behind a report from the same
+        // receiver (RFC 3550 §6.1), and recording that report would both bring
+        // the receiver back and make this packet's sender its owner.
+        for (uint32_t ssrc : parsed.leavingSSRCs) table_.remove(ssrc, sourceIp);
         for (uint32_t ssrc : parsed.reporterSSRCs) {
+            if (std::find(parsed.leavingSSRCs.begin(), parsed.leavingSSRCs.end(), ssrc) !=
+                parsed.leavingSSRCs.end()) continue;
             const auto named = std::find_if(parsed.cnames.begin(), parsed.cnames.end(),
                                             [ssrc](const auto& c) { return c.first == ssrc; });
             const std::string cname = named != parsed.cnames.end() ? named->second : std::string();
             table_.record(ssrc, sourceIp, cname, now);
         }
-        // After the reports, because a BYE travels behind one from the same
-        // receiver (RFC 3550 §6.1) and recording that last would bring it back.
-        for (uint32_t ssrc : parsed.leavingSSRCs) table_.remove(ssrc);
     }
 
 private:

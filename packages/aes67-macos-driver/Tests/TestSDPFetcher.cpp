@@ -158,6 +158,11 @@ TEST_CASE("A URL Splits Into Its Pieces") {
     CHECK_FALSE(SDPFetcher::parseURL("http://host:0/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:99999/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:eighty/x", parts));
+    // RFC 3986 sec 3.2.3: a port is digits, with no sign and no blank.
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:+80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host: 80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:-80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:80x/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("", parts));
 }
 
@@ -275,6 +280,19 @@ TEST_CASE("RTSP DESCRIBE Is A Source Like Any Other") {
         "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/by-name/Nothing");
     CHECK_FALSE(missing.ok());
     CHECK_FALSE(missing.error.empty());
+
+    // The scheme is the same one in capitals (RFC 3986 sec 3.1).
+    const auto shouted = SDPFetcher::fetch(
+        "RTSP://127.0.0.1:" + std::to_string(server.boundPort()) + "/");
+    CHECK(shouted.error == "");
+    CHECK(shouted.text.find("s=Studio Mic 1") != std::string::npos);
+
+    // A URL the client will not send is said to be that, and not a server
+    // that did not answer.
+    const auto refused = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/by\tname");
+    CHECK_FALSE(refused.ok());
+    CHECK(refused.error.find("not a URL") != std::string::npos);
 
     server.stop();
 }

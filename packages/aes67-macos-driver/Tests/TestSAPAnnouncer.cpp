@@ -20,6 +20,7 @@
 
 #include <arpa/inet.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -45,6 +46,11 @@ SAPAnnouncement roundTrip(const std::vector<uint8_t>& packet,
                                           packet.size(), from);
 }
 
+/// An IPv4 originating source as the listener keeps it: ::ffff:a.b.c.d.
+std::array<uint8_t, 16> mapped(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d};
+}
+
 } // namespace
 
 TEST_CASE("What we announce is what a listener reads") {
@@ -60,7 +66,7 @@ TEST_CASE("What we announce is what a listener reads") {
     CHECK(heard.multicastAddress == "239.69.0.1");
     CHECK(heard.port == 5004);
     CHECK(heard.msgIdHash == hash);
-    CHECK(heard.originatingSource == 0xC0A80114u);  // 192.168.1.20, host order
+    CHECK(heard.originatingSource == mapped(192, 168, 1, 20));
 }
 
 TEST_CASE("A deletion is heard as one, and identifies what it withdraws") {
@@ -75,7 +81,7 @@ TEST_CASE("A deletion is heard as one, and identifies what it withdraws") {
 
     CHECK(heard.isDeletion);
     CHECK(heard.msgIdHash == hash);
-    CHECK(heard.originatingSource == 0xC0A80114u);
+    CHECK(heard.originatingSource == mapped(192, 168, 1, 20));
 }
 
 TEST_CASE("The header is the one RFC 2974 describes") {
@@ -153,5 +159,5 @@ TEST_CASE("An unknown interface announces as 0.0.0.0, and still parses") {
 
     const SAPAnnouncement heard = roundTrip(packet);
     CHECK(heard.sessionDescription == kSDP);
-    CHECK(heard.originatingSource == 0u);
+    CHECK(heard.originatingSource == mapped(0, 0, 0, 0));
 }

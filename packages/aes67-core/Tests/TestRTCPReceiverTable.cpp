@@ -184,3 +184,13 @@ TEST_CASE("Padding is taken off before the packet is read") {
     }
 }
 
+TEST_CASE("A reporter is removed only on the word of its own address") {
+    RTCPReceiverTable t;
+    t.record(1, "10.0.0.1", "", Clock::now());
+    t.remove(1, "10.0.0.9");
+    t.remove(1, "");
+    t.remove(2, "10.0.0.1");
+    CHECK(t.size() == 1);
+    t.remove(1, "10.0.0.1");
+    CHECK(t.size() == 0);
+}

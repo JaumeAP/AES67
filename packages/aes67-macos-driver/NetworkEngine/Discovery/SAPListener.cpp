@@ -5,7 +5,6 @@
 #include <unistd.h>
 #include <cstring>
 #include <mutex>
-#include <numeric>
 #include <thread>
 #include <iostream>
 #include <vector>
@@ -286,15 +285,6 @@ private:
 
 namespace {
 
-/// The port of an SDP `m=` value, `<media> <port>[/<count>] <proto> <fmt>`,
-/// or 0 when what stands there is not one.
-int mediaPort(const std::string& value) {
-    const auto fields = SDPFields::fieldsOf(value);
-    if (fields.size() < 2) return 0;
-    const std::string port = SDPFields::splitOn(fields[1], '/').front();
-    return static_cast<int>(SDPFields::parseDecimal(port, 65535).value_or(0));
-}
-
 /// Pull the session name, connection address and media port out of an SDP
 /// body. Free function rather than a member: parseAnnouncement is static, and
 /// this is the only thing it needs.
@@ -325,15 +315,11 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
                                                 ? connection.connectionAddress
                                                 : std::string{};
         } else if (line[0] == 'm') {
-            announcement.port = mediaPort(value);
+            const auto fields = SDPFields::fieldsOf(value);
+            announcement.port =
+                fields.size() > 1 ? SDPFields::mediaPort(fields[1]).value_or(0) : 0;
         }
     }
-}
-
-/// FNV-1a, 32 bits: every byte of the address reaches every bit of the result.
-uint32_t hashAddress(const std::array<uint8_t, 16>& address) {
-    return std::accumulate(address.begin(), address.end(), uint32_t{2166136261u},
-                           [](uint32_t hash, uint8_t byte) { return (hash ^ byte) * 16777619u; });
 }
 
 } // namespace
@@ -347,8 +333,7 @@ uint32_t hashAddress(const std::array<uint8_t, 16>& address) {
 bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
     if (a.msgIdHash != 0 && b.msgIdHash != 0) {
         return a.msgIdHash == b.msgIdHash &&
-               a.originatingSource == b.originatingSource &&
-               a.originatingSourceV6 == b.originatingSourceV6;
+               a.originatingSource == b.originatingSource;
     }
     return SDPFields::isMeaningfulSessionName(a.sessionName) &&
            a.sessionName == b.sessionName &&
@@ -394,14 +379,12 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     if (length >= headerSize) {
         const uint8_t* u = reinterpret_cast<const uint8_t*>(data);
         announcement.msgIdHash = static_cast<uint16_t>((u[2] << 8) | u[3]);
+        auto& source = announcement.originatingSource;
         if (sourceIsIPv6) {
-            auto& address = announcement.originatingSourceV6.emplace();
-            std::copy_n(u + 4, address.size(), address.begin());
-            announcement.originatingSource = hashAddress(address);
+            std::copy_n(u + 4, 16, source.begin());
         } else {
-            announcement.originatingSource =
-                (static_cast<uint32_t>(u[4]) << 24) | (static_cast<uint32_t>(u[5]) << 16) |
-                (static_cast<uint32_t>(u[6]) << 8) | static_cast<uint32_t>(u[7]);
+            source[10] = source[11] = 0xFF;
+            std::copy_n(u + 4, 4, source.begin() + 12);
         }
     }
 

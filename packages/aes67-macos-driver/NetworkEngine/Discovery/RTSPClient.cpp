@@ -6,6 +6,7 @@
 //
 
 #include "RTSPClient.h"
+#include "NetworkEngine/Discovery/URLAuthority.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -15,7 +16,6 @@
 #include <poll.h>
 #include <algorithm>
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +31,8 @@ namespace {
 // the whole audio daemon (2026-08-31 audit). Bounded because the value
 // also drives a body resize(): an SDP answer is bytes, not megabytes.
 constexpr size_t kMaxRTSPBodyBytes = 1 << 20; // 1 MiB
+
+const std::string kScheme = "rtsp://";
 
 bool parseContentLength(const std::string& text, size_t& out) {
     errno = 0;
@@ -91,7 +93,12 @@ RTSPClient::RTSPClient(const std::string& url)
     // Encoded first: "/by-name/<node> <name>" is how these URLs are written by
     // hand and by the daemon's convention, and a request line cannot carry the
     // space. A refusal leaves host_ empty, and connect() stops.
-    (void)parseURL(url_, host_, port_, basePath_);
+    std::string path;  // each request is given its own
+    if (parseURL(url_, host_, port_, path)) {
+        // Lower case is how a scheme is written, whatever case it is read in
+        // (RFC 3986 sec 3.1), and this one goes out on a request line.
+        url_.replace(0, kScheme.size(), kScheme);
+    }
 }
 
 //
@@ -354,9 +361,11 @@ std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& respons
 bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& port, std::string& path) {
     // Expected format: rtsp://host:port/path or rtsp://host/path
 
-    // Check for rtsp:// prefix
-    const std::string prefix = "rtsp://";
-    if (!url.starts_with(prefix)) {
+    // The scheme, in any case (RFC 3986 sec 3.1)
+    if (url.size() < kScheme.size() ||
+        !std::equal(kScheme.begin(), kScheme.end(), url.begin(), [](char expected, char c) {
+            return RTSPResponse::HeaderNameLess::lower(c) == static_cast<unsigned char>(expected);
+        })) {
         return false;
     }
 
@@ -369,7 +378,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
         return false;
     }
 
-    size_t hostStart = prefix.length();
+    size_t hostStart = kScheme.size();
     size_t pathStart = url.find('/', hostStart);
 
     std::string hostPort;
@@ -381,23 +390,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
         hostPort = url.substr(hostStart);
     }
 
-    // Parse host:port. std::stoi threw on anything that was not a number,
-    // and a URL reaches here from a settings file or a controller, so the
-    // throw was the same std::terminate-inside-coreaudiod trap the
-    // Content-Length parse above was written to avoid (2026-09-04 audit).
-    // from_chars and not strtoul, which steps over a blank and takes a sign.
-    const size_t colon = hostPort.find(':');
-    uint16_t parsedPort = 554;  // Default RTSP port
-    if (colon != std::string::npos) {
-        const char* const first = hostPort.data() + colon + 1;
-        const char* const last = hostPort.data() + hostPort.size();
-        const auto [stop, failure] = std::from_chars(first, last, parsedPort);
-        if (failure != std::errc{} || stop != last || parsedPort == 0) return false;
-    }
-    if (hostPort.empty() || colon == 0) return false;  // no host to ask
-
-    host = hostPort.substr(0, colon);
-    port = parsedPort;
+    if (!splitAuthority(hostPort, 554, host, port)) return false;
     path = std::move(parsedPath);
     return true;
 }

@@ -8,7 +8,6 @@
 //
 #include "PCMCodec.h"
 
-#include <algorithm>
 #include <cstring>
 #include <vector>
 

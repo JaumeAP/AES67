@@ -142,8 +142,13 @@ public:
         ++r.packetCount;
     }
 
-    /// Drops a reporter that said it was leaving. Unknown ones are ignored.
-    void remove(uint32_t ssrc) { rows_.erase(ssrc); }
+    /// Drops a reporter that said it was leaving. Only on the word of the
+    /// address it was heard from: an SSRC is on the wire for anyone to read,
+    /// and RTCP carries nothing that proves who sent it.
+    void remove(uint32_t ssrc, const std::string& sourceIp) {
+        const auto row = rows_.find(ssrc);
+        if (row != rows_.end() && row->second.sourceIp == sourceIp) rows_.erase(row);
+    }
 
     void sweep(std::chrono::steady_clock::time_point now) {
         for (auto it = rows_.begin(); it != rows_.end();) {

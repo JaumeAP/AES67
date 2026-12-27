@@ -7,13 +7,8 @@
 
 #include "Ravenna/HTTPClient.h"
 #include "NetworkEngine/Discovery/RTSPClient.h"
+#include "NetworkEngine/Discovery/URLAuthority.h"
 
-
-#include <algorithm>
-#include <cctype>
-#include <cerrno>
-#include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -21,17 +16,8 @@ namespace AES67 {
 
 namespace {
 
-/// A port out of a URL, without exceptions: std::stoi throws on garbage
-/// and this runs inside coreaudiod.
-bool parsePort(const std::string& text, uint16_t& out) {
-    if (text.empty()) return false;
-    errno = 0;
-    char* end = nullptr;
-    const unsigned long value = std::strtoul(text.c_str(), &end, 10);
-    if (end == text.c_str() || *end != '\0' || errno == ERANGE) return false;
-    if (value == 0 || value > 65535) return false;
-    out = static_cast<uint16_t>(value);
-    return true;
+SDPFetchResult refusedURL(const std::string& url) {
+    return {{}, "not a URL this can read: " + url};
 }
 
 } // namespace
@@ -74,24 +60,15 @@ bool SDPFetcher::parseURL(const std::string& url, URLParts& out) {
         hostPort = url.substr(hostStart, pathStart - hostStart);
         out.path = url.substr(pathStart);
     }
-    if (hostPort.empty()) return false;
-
-    const size_t colon = hostPort.find(':');
-    if (colon == std::string::npos) {
-        out.host = hostPort;
-        out.port = (out.scheme == "rtsp") ? 554 : (out.scheme == "https" ? 443 : 80);
-    } else {
-        out.host = hostPort.substr(0, colon);
-        if (out.host.empty()) return false;
-        if (!parsePort(hostPort.substr(colon + 1), out.port)) return false;
-    }
-    return true;
+    const uint16_t defaultPort =
+        (out.scheme == "rtsp") ? 554 : (out.scheme == "https" ? 443 : 80);
+    return splitAuthority(hostPort, defaultPort, out.host, out.port);
 }
 
 SDPFetchResult SDPFetcher::fetch(const std::string& url, int timeoutMs) {
     URLParts parts;
     if (!parseURL(url, parts)) {
-        return {{}, "not a URL this can read: " + url};
+        return refusedURL(url);
     }
 
     if (parts.scheme.empty() || parts.scheme == "file") {
@@ -153,6 +130,7 @@ SDPFetchResult SDPFetcher::fetchHTTP(const URLParts& parts, int timeoutMs) {
 SDPFetchResult SDPFetcher::fetchRTSP(const std::string& url, const URLParts& parts,
                                      int timeoutMs) {
     RTSPClient client(url);
+    if (!client.hasUsableURL()) return refusedURL(url);
     client.setTimeout(timeoutMs);
     const auto session = client.describe(parts.path);
     const RTSPResponse& response = client.getLastResponse();

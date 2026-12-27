@@ -4,7 +4,6 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 #include <thread>
@@ -35,21 +34,19 @@ struct SAPAnnouncement {
 
     /// SAP session identity, straight from the packet header and present in
     /// BOTH announcements and deletions (RFC 2974 §6): the 16-bit Message
-    /// ID Hash (bytes 2-3) and the 32-bit originating source (bytes 4-7).
+    /// ID Hash (bytes 2-3) and the originating source (from byte 4).
     /// This is the stable key the listener matches on, so a deletion — or a
     /// session with no SDP `s=` name — is still identified exactly, rather
-    /// than by the optional, editable session name. 0/0 means the sender
+    /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back to
     /// (sessionName, sourceAddress).
     ///
-    /// An IPv6 announcer (the header's A bit) has a 128-bit source instead.
-    /// originatingSourceV6 holds it whole and is what the listener compares;
-    /// originatingSource is then a 32-bit FNV-1a hash of all sixteen bytes,
-    /// so that code which knows only that field still tells announcers apart
-    /// -- its first four bytes are a prefix the whole network shares.
+    /// The source is an IPv6 address in network order. That of an IPv4
+    /// announcer (the header's A bit clear) is written the IPv4-mapped way,
+    /// ::ffff:a.b.c.d (RFC 4291 §2.5.5.2), so that one field holds either.
+    /// All zeros when the header was too short to have one.
     uint16_t msgIdHash{0};
-    uint32_t originatingSource{0};
-    std::optional<std::array<uint8_t, 16>> originatingSourceV6;
+    std::array<uint8_t, 16> originatingSource{};
 
     SAPAnnouncement()  {}
 };

@@ -17,6 +17,7 @@
 
 #include "NetworkEngine/Discovery/SAPListener.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -59,6 +60,11 @@ SAPAnnouncement parse(const std::vector<char>& packet,
     return SAPListener::parseAnnouncement(packet.data(), packet.size(), from);
 }
 
+/// An IPv4 originating source as the listener keeps it: ::ffff:a.b.c.d.
+std::array<uint8_t, 16> mapped(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d};
+}
+
 } // namespace
 
 TEST_CASE("An announcement yields the session it describes") {
@@ -97,7 +103,7 @@ TEST_CASE("Identity comes from the header, not from the body") {
     // survive a body that carries no name at all.
     const SAPAnnouncement announced = parse(buildSAP(kSDP));
     CHECK(announced.msgIdHash == 0x1234);
-    CHECK(announced.originatingSource == 0xC0A80132u);
+    CHECK(announced.originatingSource == mapped(192, 168, 1, 50));
 
     const std::string nameless =
         "v=0\r\nc=IN IP4 239.1.1.2\r\nm=audio 5006 RTP/AVP 97\r\n";
@@ -115,7 +121,7 @@ TEST_CASE("A deletion is identified without an SDP body") {
 
     CHECK(deletion.isDeletion);
     CHECK(deletion.msgIdHash == 0x1234);
-    CHECK(deletion.originatingSource == 0xC0A80132u);
+    CHECK(deletion.originatingSource == mapped(192, 168, 1, 50));
     CHECK(deletion.sessionDescription.empty());
 }
 
@@ -321,12 +327,19 @@ TEST_CASE("Two IPv6 announcers are two, and a deletion names one of them") {
     CHECK(SAPListener::sameSession(first, goodbye));
     CHECK_FALSE(SAPListener::sameSession(second, goodbye));
 
-    // The 32-bit field is a hash here, so what decides is the whole address:
-    // an IPv4 announcer that happens to be that number is somebody else.
-    SAPAnnouncement collision = parse(buildSAP(kSDP));
-    CHECK(SAPListener::sameSession(collision, parse(buildSAP("", 0, /*deletion=*/true))));
-    collision.originatingSource = first.originatingSource;
-    CHECK_FALSE(SAPListener::sameSession(collision, first));
+    // An IPv4 announcer whose four bytes end that address is somebody else.
+    CHECK(first.originatingSource ==
+          std::array<uint8_t, 16>{0xFD, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    std::vector<char> packet = buildSAP(kSDP);
+    packet[4] = packet[5] = packet[6] = 0;
+    packet[7] = 1;
+    const SAPAnnouncement lookalike = parse(packet);
+    CHECK(lookalike.originatingSource == mapped(0, 0, 0, 1));
+    CHECK_FALSE(SAPListener::sameSession(lookalike, first));
+
+    // And an IPv4 one is withdrawn by its own deletion.
+    CHECK(SAPListener::sameSession(parse(buildSAP(kSDP)),
+                                   parse(buildSAP("", 0, /*deletion=*/true))));
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {
