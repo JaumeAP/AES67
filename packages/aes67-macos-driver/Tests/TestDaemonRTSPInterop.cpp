@@ -99,6 +99,11 @@ public:
     uint16_t port() const { return port_; }
     const std::string& capturedRequest() const { return request_; }
 
+    /// Waits for the exchange to be over, so that what it left can be read.
+    void finish() {
+        if (thread_.joinable()) thread_.join();
+    }
+
     /// Accepts one connection in the background, reads its headers, hands
     /// them to `respond` and sends back whatever it returns. `later`, when
     /// given, follows after a pause, so it arrives as a read of its own.
@@ -237,6 +242,32 @@ TEST_CASE("A body is read to its length however the header naming it is spelt") 
     const auto session = client.describe();
     REQUIRE(session.has_value());
     CHECK(session->sessionName == "Studio Mic 1");
+}
+
+TEST_CASE("Nothing in a path ends the request line or adds to it") {
+    // RFC 2326 sec 6.1: the line is method, URL and version, and CRLF ends it.
+    const std::string path = "/a b\r\nCSeq: 9\r\n\r\n\tc\x01\x7F";
+    const std::string escaped = "/a%20b%0D%0ACSeq:%209%0D%0A%0D%0A%09c%01%7F";
+    CapturingServer server;
+    server.serveOnce([](const std::string&) {
+        return "RTSP/1.0 200 OK\r\nContent-Length: " + std::to_string(kSDP.size()) + "\r\n\r\n" +
+               kSDP;
+    });
+    const std::string base = "rtsp://127.0.0.1:" + std::to_string(server.port());
+
+    std::string expected;
+    SUBCASE("the client's own URL") {
+        RTSPClient client(base + path);
+        CHECK(client.describe().has_value());
+        expected = "DESCRIBE " + base + escaped + " RTSP/1.0\r\nCSeq: 1\r\n";
+    }
+    SUBCASE("a path given with the request") {
+        RTSPClient client(base + "/");
+        CHECK(client.setup(path, 5004));
+        expected = "SETUP " + escaped + " RTSP/1.0\r\nCSeq: 1\r\n";
+    }
+    server.finish();
+    CHECK(server.capturedRequest().substr(0, expected.size()) == expected);
 }
 
 TEST_CASE("A client given a URL it cannot use does not connect to a guess") {

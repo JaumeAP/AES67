@@ -14,14 +14,6 @@
 
 namespace AES67 {
 
-namespace {
-
-SDPFetchResult refusedURL(const std::string& url) {
-    return {{}, "not a URL this can read: " + url};
-}
-
-} // namespace
-
 bool SDPFetcher::parseURL(const std::string& url, URLParts& out) {
     out = URLParts{};
     if (url.empty()) return false;
@@ -68,7 +60,7 @@ bool SDPFetcher::parseURL(const std::string& url, URLParts& out) {
 SDPFetchResult SDPFetcher::fetch(const std::string& url, int timeoutMs) {
     URLParts parts;
     if (!parseURL(url, parts)) {
-        return refusedURL(url);
+        return {{}, "not a URL this can read: " + url};
     }
 
     if (parts.scheme.empty() || parts.scheme == "file") {
@@ -130,7 +122,6 @@ SDPFetchResult SDPFetcher::fetchHTTP(const URLParts& parts, int timeoutMs) {
 SDPFetchResult SDPFetcher::fetchRTSP(const std::string& url, const URLParts& parts,
                                      int timeoutMs) {
     RTSPClient client(url);
-    if (!client.hasUsableURL()) return refusedURL(url);
     client.setTimeout(timeoutMs);
     const auto session = client.describe(parts.path);
     const RTSPResponse& response = client.getLastResponse();

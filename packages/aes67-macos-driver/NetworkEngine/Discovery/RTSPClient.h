@@ -8,7 +8,7 @@
 
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
-#include <algorithm>
+#include "Ravenna/HTTPClient.h"
 #include <string>
 #include <optional>
 #include <map>
@@ -23,12 +23,7 @@ struct RTSPResponse {
     /// server that writes "content-length" has said how long its body is.
     struct HeaderNameLess {
         bool operator()(const std::string& a, const std::string& b) const {
-            return std::lexicographical_compare(
-                a.begin(), a.end(), b.begin(), b.end(),
-                [](char x, char y) { return lower(x) < lower(y); });
-        }
-        static unsigned char lower(char c) {
-            return static_cast<unsigned char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+            return toLower(a) < toLower(b);
         }
     };
 
@@ -94,11 +89,8 @@ public:
     // Get session ID (from SETUP response)
     const std::string& getSessionID() const { return sessionID_; }
 
-    // Whether the URL given is one this can use. When it is not, no request
-    // is ever sent.
-    bool hasUsableURL() const { return !host_.empty(); }
-
-    // The host requests go to, as it is handed to the resolver.
+    // The host requests go to, as it is handed to the resolver. Empty when the
+    // URL given is not one this can use, and then no request is ever sent.
     const std::string& host() const { return host_; }
 
     // Check if connected
@@ -118,9 +110,9 @@ public:
 
     // Split an rtsp:// URL, its scheme in any case, into host, port and path.
     // False for a URL this cannot use -- no host, a port that is not a number
-    // in range, a blank or a control character anywhere -- and then host, port
-    // and path are left as they were. A path with a space in it comes
-    // percent-encoded.
+    // in range, a blank or a control character in either -- and then host, port
+    // and path are left as they were. The path comes as it was written: a
+    // request escapes what its line cannot carry.
     static bool parseURL(const std::string& url, std::string& host, uint16_t& port,
                          std::string& path);
 

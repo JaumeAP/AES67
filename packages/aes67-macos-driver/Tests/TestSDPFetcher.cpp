@@ -163,6 +163,9 @@ TEST_CASE("A URL Splits Into Its Pieces") {
     CHECK_FALSE(SDPFetcher::parseURL("http://host: 80/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:-80/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:80x/x", parts));
+    // Nor is there a blank or a control character in a host (sec 3.2.2).
+    CHECK_FALSE(SDPFetcher::parseURL("http://a host/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host\r\nX: y/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("", parts));
 }
 
@@ -287,10 +290,14 @@ TEST_CASE("RTSP DESCRIBE Is A Source Like Any Other") {
     CHECK(shouted.error == "");
     CHECK(shouted.text.find("s=Studio Mic 1") != std::string::npos);
 
-    // A URL the client will not send is said to be that, and not a server
-    // that did not answer.
-    const auto refused = SDPFetcher::fetch(
+    // A tab in the path is escaped and asked for: that server does not have it.
+    const auto tabbed = SDPFetcher::fetch(
         "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/by\tname");
+    CHECK(tabbed.error.find("RTSP 404") != std::string::npos);
+
+    // A host that cannot be one is said to be that, and not a server that did
+    // not answer.
+    const auto refused = SDPFetcher::fetch("rtsp://studio mic/by-name/x");
     CHECK_FALSE(refused.ok());
     CHECK(refused.error.find("not a URL") != std::string::npos);
 

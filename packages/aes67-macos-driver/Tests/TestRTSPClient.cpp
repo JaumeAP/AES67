@@ -88,27 +88,28 @@ TEST_CASE("A URL that is not one is refused, not repaired") {
     CHECK_FALSE(split("rtsp://").parsed);
     CHECK_FALSE(split("rtsp://a b/x").parsed);
 
-    // RFC 3986 sec 3.3 has no blank or control character in a path. One in a
-    // request line ends the URL early, or the line.
-    CHECK_FALSE(split("rtsp://h:554/Studio Mic").parsed);
-    CHECK_FALSE(split("rtsp://h:554/x\r\nCSeq: 9").parsed);
-    CHECK_FALSE(split("rtsp://h:554/x\ty").parsed);
-    CHECK_FALSE(split("rtsp://h:554/x\x7F").parsed);
-    CHECK_FALSE(split(std::string("rtsp://h:554/x\0y", 16)).parsed);
+    // RFC 3986 sec 3.2.2: none of these is in a host either.
+    CHECK_FALSE(split("rtsp://h\r\nCSeq: 9/x").parsed);
+    CHECK_FALSE(split("rtsp://h\ty/x").parsed);
+    CHECK_FALSE(split("rtsp://h\x7F/x").parsed);
+    CHECK_FALSE(split(std::string("rtsp://h\0y/x", 12)).parsed);
+
+    // A path is taken as it is written. The request line is where it is
+    // escaped, and TestDaemonRTSPInterop reads that off the wire.
+    CHECK(split("rtsp://h:554/Studio Mic").path == "/Studio Mic");
 
     // The same shapes, well formed.
     CHECK(split("rtsp://h:80/x").parsed);
     CHECK(split("rtsp://h/x%20y").parsed);
 }
 
-TEST_CASE("Only the path of a URL is escaped before its host is looked up") {
+TEST_CASE("A host is looked up as it was written") {
     // The resolver is given the name as it was written: "%C3%BC" is no name.
     const RTSPClient international("rtsp://m\xC3\xBCnchen.local:8554/by-name/Studio Mic");
-    REQUIRE(international.hasUsableURL());
     CHECK(international.host() == "m\xC3\xBCnchen.local");
 
     // Escaping a blank in a host would make a name of something that is not.
-    CHECK_FALSE(RTSPClient("rtsp://studio mic/x").hasUsableURL());
+    CHECK(RTSPClient("rtsp://studio mic/x").host().empty());
 }
 
 TEST_CASE("Header names are found whatever their case") {

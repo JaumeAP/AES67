@@ -14,7 +14,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -54,21 +53,19 @@ bool parseContentLength(const std::string& text, size_t& out) {
 // before sending: space, '+', CR, LF, apostrophe, comma and semicolon are
 // escaped, along with any byte >= 0x80; '/' and ':' are left alone, which is
 // what makes it safe to run over the whole "rtsp://host:port/path" rather
-// than just the path component.
+// than just the path component. Beyond that list, every other control
+// character is escaped as well: RFC 3986 allows none in a URL.
 std::string encodeRequestURL(const std::string& text) {
     std::string result;
     result.reserve(text.size());
     for (unsigned char c : text) {
         switch (c) {
-            case ' ': result += "%20"; break;
             case '+': result += "%2B"; break;
-            case '\r': result += "%0D"; break;
-            case '\n': result += "%0A"; break;
             case '\'': result += "%27"; break;
             case ',': result += "%2C"; break;
             case ';': result += "%3B"; break;
             default:
-                if (c >= 0x80) {
+                if (c <= 0x20 || c >= 0x7F) {
                     char hex[4];
                     const int written = std::snprintf(hex, sizeof(hex), "%02X", c);
                     (void)written;  // always 2 for a single byte
@@ -90,24 +87,18 @@ std::string encodeRequestURL(const std::string& text) {
 RTSPClient::RTSPClient(const std::string& url)
     : url_(url)
 {
-    // The path encoded first: "/by-name/<node> <name>" is how these URLs are
-    // written by hand and by the daemon's convention, and a request line cannot
-    // carry the space. Not the host yet: the resolver wants the name as it was
-    // written. A refusal leaves host_ empty, and connect() stops.
-    const size_t authority = url.find("://");
-    const size_t pathStart =
-        authority == std::string::npos ? std::string::npos : url.find('/', authority + 3);
-    if (pathStart != std::string::npos) {
-        url_ = url.substr(0, pathStart) + encodeRequestURL(url.substr(pathStart));
-    }
+    // host_ is the name as it was written, which is what the resolver wants. A
+    // refusal leaves it empty, and connect() stops.
     std::string path;  // each request is given its own
     if (parseURL(url_, host_, port_, path)) {
         // Lower case is how a scheme is written, whatever case it is read in
         // (RFC 3986 sec 3.1), and this one goes out on a request line.
         url_.replace(0, kScheme.size(), kScheme);
     }
-    // Now the host too, for that same line: a URL has no byte above 0x7F in it
-    // (RFC 3986 sec 3.2.2). What is already encoded stays as it is.
+    // "/by-name/<node> <name>" is how these URLs are written by hand and by the
+    // daemon's convention, and a request line cannot carry the space. Nor can
+    // it carry a host's bytes above 0x7F (RFC 3986 sec 3.2.2). What is already
+    // encoded stays as it is.
     url_ = encodeRequestURL(url_);
 }
 
@@ -372,21 +363,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
     // Expected format: rtsp://host:port/path or rtsp://host/path
 
     // The scheme, in any case (RFC 3986 sec 3.1)
-    if (url.size() < kScheme.size() ||
-        !std::equal(kScheme.begin(), kScheme.end(), url.begin(), [](char expected, char c) {
-            return RTSPResponse::HeaderNameLess::lower(c) == static_cast<unsigned char>(expected);
-        })) {
-        return false;
-    }
-
-    // RFC 3986 has no blank and no control character anywhere in a URL. This
-    // one goes into a request line, which a space cuts short and a CRLF ends.
-    if (std::any_of(url.begin(), url.end(), [](char c) {
-            const unsigned char byte = static_cast<unsigned char>(c);
-            return byte <= 0x20 || byte == 0x7F;
-        })) {
-        return false;
-    }
+    if (toLower(url.substr(0, kScheme.size())) != kScheme) return false;
 
     size_t hostStart = kScheme.size();
     size_t pathStart = url.find('/', hostStart);
