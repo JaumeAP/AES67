@@ -1,0 +1,56 @@
+[Unit]
+Description=AES67 audio through an ALSA card
+Documentation=https://github.com/JaumeAP/AES67
+After=network-online.target sound.target
+Wants=network-online.target
+# Nothing to do before somebody has written one; the package brings an example.
+ConditionPathExists=/etc/aes67/aes67-audiod.json
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/aes67-audiod --check
+ExecStart=/usr/local/bin/aes67-audiod
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+
+# A user of its own that exists while this runs, and the group that Debian
+# gives the sound cards to.
+DynamicUser=yes
+User=aes67-audiod
+SupplementaryGroups=audio
+
+# One capability: "clock": "ptp" listens on UDP 319 and 320 (IEEE 1588-2008
+# annex D), which are below 1024.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+# The audio threads ask for SCHED_FIFO at 45. RestrictRealtime= would forbid
+# exactly that.
+LimitRTPRIO=50
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# "clock": "system" asks the kernel with adjtimex whether the clock is kept
+# right. Setting it takes CAP_SYS_TIME, which this has not; ProtectClock= would
+# forbid the question as well.
+SystemCallFilter=@system-service adjtimex clock_adjtime
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

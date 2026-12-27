@@ -1,0 +1,221 @@
+# aes67-linux-audio
+
+`aes67-audiod`, an AES67 service for Linux: it receives streams and plays them
+on an ALSA sound card, and captures from one and sends. It is an ordinary
+program in user space. There is no kernel module and no virtual sound card.
+
+The network half is not new. RTP in both directions, PTP, SAP and SDP are the
+code the macOS driver in this repository runs (`aes67_net_portable`,
+`aes67-core`, `aes67-ravenna`), compiled for Linux. What this package adds is
+the sound card, the resampler between the card's clock and the network's, and
+the service around them.
+
+## Installing
+
+Every push builds a `.deb` for arm64 and for amd64 inside Debian 12. Take
+`aes67-audiod-arm64` or `aes67-audiod-amd64` from the newest green run of the
+`linux-audio` workflow, unzip it, and:
+
+    sudo apt install ./aes67-audiod_0.1.0_arm64.deb
+    sudo mkdir -p /etc/aes67
+    sudo cp /usr/local/share/doc/aes67-audiod/aes67-audiod.json /etc/aes67/
+    sudo editor /etc/aes67/aes67-audiod.json
+    aes67-audiod --check
+    sudo systemctl enable --now aes67-audiod
+
+Installing starts nothing. Without `/etc/aes67/aes67-audiod.json` the unit does
+not start either.
+
+To build it instead:
+
+    sudo apt install build-essential cmake git libasound2-dev
+    git clone --recursive https://github.com/JaumeAP/AES67.git
+    cd AES67/packages/aes67-linux-audio
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build -j
+    sudo cmake --install build --component audiod
+
+The unit runs as a user of its own (`DynamicUser=`) in the group `audio`, with
+one capability, `CAP_NET_BIND_SERVICE`, for PTP's ports 319 and 320, and with
+the right to real-time priority up to 50. It can write nowhere.
+
+## The configuration
+
+`/etc/aes67/aes67-audiod.json`, or the file `--config` names.
+[`examples/aes67-audiod.json`](examples/aes67-audiod.json) has everything in it
+once. A key that is not known, a value out of range or a card channel given to
+two receivers is refused, with the line or the key that is wrong. `--check`
+does only that.
+
+| Key | |
+|-----|---|
+| `interface` | the network interface, `eth0` |
+| `clock` | `ptp` or `system`, below. `ptp` when it is left out |
+| `domain` | the PTP domain, 0 |
+| `tai_offset` | seconds TAI is ahead of UTC, 37; for `system` when the kernel does not know |
+| `grandmaster` | with `system`: the identity of the grandmaster the host follows, `00-1D-C1-FF-FE-12-34-56` |
+| `status_port` | the port of the status page, 0 for none |
+| `playback`, `capture` | the two sides of the card, below; either can be left out |
+| `receivers`, `senders` | the streams, below |
+
+A card side:
+
+| Key | |
+|-----|---|
+| `device` | an ALSA name: `hw:0,0`, `plughw:1,0`, `default` |
+| `rate` | 44100, 48000 or 96000; 48000 |
+| `channels` | 1 to 128; 2 |
+| `format` | `S32_LE`, `S24_3LE`, `S24_LE`, `FLOAT_LE`, `S16_LE`, or `auto` for the best the card takes |
+| `period`, `buffer` | in frames; 256 and three periods |
+
+A receiver says where its description comes from, with one of three keys, and
+where its channels go:
+
+| Key | |
+|-----|---|
+| `session` | a session name to wait for in the SAP announcements |
+| `sdp` | an SDP file |
+| `url` | an `http://` or `rtsp://` address that gives the SDP |
+| `name` | for the log and the status |
+| `channels` | `{"3": 1, "4": 2}`: on the card's channel 3 the stream's 1, on 4 its 2 |
+| `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly |
+
+A sender is announced over SAP (RFC 2974) under its name:
+
+| Key | |
+|-----|---|
+| `name` | the session's name |
+| `address`, `port` | where to; 5004 |
+| `encoding` | `L24` or `L16` (RFC 3190, RFC 3551); L24 |
+| `rate` | 44100, 48000 or 96000, whatever the card runs at; 48000 |
+| `ptime_ms` | 0.125, 0.25, 0.333, 1 or 4, the packet times of AES67-2018 section 7.2; 1 |
+| `channels` | the card's channels in the stream's order, `[1, 2]` |
+
+The stream's rate and the card's need not be the same: the resampler is there
+anyhow. L16 and S16_LE are rounded without dither.
+
+`systemctl reload aes67-audiod`, which is SIGHUP, reads the file again. Only
+the streams that differ start again; when the interface, the clock or a card
+changed, everything does. A file with errors
+changes nothing and the log says what is wrong.
+
+## The clock
+
+A sender's RTP timestamps are the reference clock's own count of samples
+(`a=mediaclk:direct=0`, RFC 7273 section 5.2), and its SDP names the
+grandmaster that is followed (`a=ts-refclk:ptp`, section 4 there). When that is
+another one, the stream is announced anew. A sender starts only once the clock
+is locked. When the lock is lost later, it goes on by the host's own clock and
+the status says `holdover`.
+
+**`"clock": "ptp"`** follows the grandmaster inside this program, with the same
+PTP slave the macOS driver has: software timestamps, no other daemon, and the
+host's clock is left alone. It only measures how far the two are apart, and it
+does not lock when that is more than 10 ms. A grandmaster whose clock counts
+TAI, as IEEE 1588-2008 section 7.2 wants of one with a real time source, is 37
+seconds from any host that keeps UTC, so with one of those this mode does
+**not** lock. The status page says how far apart the two are.
+
+**`"clock": "system"`** is for a host whose clock ptp4l and phc2sys already
+hold to the grandmaster, and it is the one to use where timestamps have to be
+right to the microsecond. The system clock counts UTC and PTP counts TAI. The
+seconds between them are the kernel's own number when it has one, which phc2sys
+gives it, and `tai_offset` when it has not: **37**, right since 2017 and until
+the next leap second. The status says which of the two is used. The clock
+counts as locked while the kernel says it is synchronised (`STA_UNSYNC` of
+`adjtimex` is clear), which chrony or systemd-timesyncd bring about as well:
+whether what disciplines it is the grandmaster, this program cannot see. For
+the same reason it cannot find out the grandmaster's identity. Without
+`grandmaster` in the file the SDP has no `ts-refclk` at all, and not an
+invented one.
+
+A sender's packets leave at the pace of the host's steady clock. With `system`
+that is the disciplined one. With `ptp` it is the host's crystal: a host 50 ppm
+off sends 50 ppm fast or slow, and the shared transmitter puts the timestamps
+right in small steps, about one a minute.
+
+## Between two clocks
+
+A sound card has a crystal of its own, and no two agree. At 100 ppm apart, 48
+kHz gains or loses 4.8 samples a second, and sooner or later any buffer between
+them is full or empty. So every stream goes through a resampler whose ratio
+follows the difference: `src/Resampler` (a windowed sinc, 96 taps, in
+polyphase) steered by `src/RateLoop` (a slow proportional and integral loop on
+how much waits between the network and the card). One for each stream and not
+one for the card, because two senders may follow two clocks.
+
+What the resampler does to a signal, by `Tests/TestResampler.cpp`:
+
+| | |
+|---|---|
+| THD+N, 1 kHz | -142 dB |
+| THD+N, 10 kHz | -140 dB |
+| THD+N, 20 kHz | -128 dB |
+| THD+N, 44.1 to 48 kHz and back | -136 dB or better |
+| Pass band to 20 kHz at 48 kHz | flat within 0.0001 dB |
+| THD+N, 1 kHz, with the loop at work on a clock 100 ppm off | -105 dB |
+
+The loop finds a drift slowly and on purpose, as every change of the ratio is a
+change of pitch: most of it within twenty seconds of the start, the rest over
+minutes. In six simulated hours at up to 200 ppm either way the ring stays
+within one packet of its level (`Tests/TestRateLoop.cpp`), and the shared
+receiver's emergency brake, `RingGuard`, never has to act.
+
+### Latency
+
+The buffers decide, and they also decide how late a thread or a packet may be
+before it is heard. In frames, from card in to card out, for packets of 48:
+
+| | default, 3 x 256 | 8 x 256 |
+|---|---|---|
+| Capture: a period, the rest of the card's buffer again in the ring, two packets | 864 | 2144 |
+| Network and receiver | about 48 | about 48 |
+| Playback: one packet and 4 ms in the ring, and the card's buffer | 1008 | 2288 |
+| Two resamplers | 96 | 96 |
+| Together, at 48 kHz | 42 ms | 95 ms |
+| Measured on snd-aloop | 46 ms | 100 ms |
+
+`"period": 64` brings the default down to a quarter for the card's share, for
+hardware and a kernel that keep up with it. The ring's part does not go below
+4 ms on either side.
+
+## Watching it
+
+One line in the journal for each change of state. For the rest, with
+`status_port` in the file:
+
+    curl http://127.0.0.1:9067/status
+
+The page answers this host only and is only for looking: nothing can be changed
+over HTTP. It has the clock (`state`, `grandmaster`, `offset_ns`, `note`), both
+sides of the card (`state`, format, `xruns`, `error`) and for every stream its
+`state`, `error`, `packets`, `lost`, `refused` (not what the SDP describes),
+`late`, `interruptions` (how often this program had to start the stream again),
+`drift_ppm` (how much faster the network's clock is than the
+card's), `ring_frames` and `ring_target`.
+
+A card that is unplugged or busy is tried again every two seconds. A stream
+that cannot be played, for its format or its address, says why and leaves the
+others alone.
+
+## What is checked, and where
+
+`scripts/gate.sh` builds the package and runs its suites. All but
+`src/AlsaCard.cpp` and `src/main.cpp` builds and is tested on macOS too, with a
+card and a clock that are made up.
+
+Two kinds of suite need something of the machine:
+
+    sudo ip link set lo multicast on        # label "network", on Linux
+    sudo modprobe snd-aloop                 # label "alsa"
+    sudo ctest --test-dir build -L alsa
+
+The second plays a tone into a loopback card, has the service capture it, send
+it over multicast, receive it and play it on another loopback card, and records
+that. For two minutes, and then for three minutes each with the two cards 100
+ppm off, one fast and the other slow, and the other way round: no sample is
+missing, and every tenth of a second is still a sine.
+
+This has run on Ubuntu 24.04 in a virtual machine, against itself. It has not
+been run against other makers' AES67 equipment or on a hardware sound card, and
+this README will say so until it has.

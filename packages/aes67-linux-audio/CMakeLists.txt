@@ -98,6 +98,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(aes67-audiod src/main.cpp)
     target_link_libraries(aes67-audiod PRIVATE aes67_alsa_card)
     target_compile_options(aes67-audiod PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+
+    # A component of its own, because the driver package that is built in here
+    # has install rules too, and none of its files belong in this package.
+    install(TARGETS aes67-audiod RUNTIME DESTINATION bin COMPONENT audiod)
+    install(FILES systemd/aes67-audiod.service
+            DESTINATION lib/systemd/system COMPONENT audiod)
+    install(FILES README.md examples/aes67-audiod.json
+            DESTINATION share/doc/aes67-audiod COMPONENT audiod)
+
+    # A .deb as aes67-linux-ptpd makes one, for the architecture it is built
+    # on. It carries no script: nothing is enabled or started by installing it.
+    set(CPACK_GENERATOR "DEB")
+    set(CPACK_PACKAGE_NAME "aes67-audiod")
+    set(CPACK_PACKAGE_VENDOR "JaumeAP")
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "AES67 streams in and out of an ALSA sound card")
+    set(CPACK_PACKAGE_CONTACT "https://github.com/JaumeAP/AES67")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr/local")
+    set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};aes67-audiod;audiod;/")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
+    set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+    # Asked of dpkg-shlibdeps, as the ALSA library's package has another name
+    # from Debian 13 on.
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    include(CPack)
 else()
     message(STATUS "aes67-linux-audio: not Linux, building everything but the card and the program")
 endif()
@@ -122,7 +147,8 @@ if(BUILD_TESTS)
             target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
             add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
-            set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 300)
+            # Seconds, but the simulated minutes take ThreadSanitizer five.
+            set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 900)
         endfunction()
 
         foreach(suite SampleFormat Resampler RateLoop Streams Settings DescriptionSource Status)
