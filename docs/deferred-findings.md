@@ -235,8 +235,8 @@ fixes it.
 (`packages/aes67-macos-driver/NetworkEngine/Discovery/SAPListener.cpp`).
 
 **What happens:** with no message id hash and no name, the `o=` lines are read
-from both texts for every listed entry, under the lock: 0.8 ms a packet with 50
-entries. About 1250 such packets a second keep the listener busy and real
+from both texts for every listed entry of the same host, under the lock: 0.8 ms
+a packet with 50 such entries. About 1250 such packets a second keep the listener busy and real
 announcements are lost. Audio does not take this lock.
 
 **Suggested fix:** work out the origin identity once in `parseAnnouncement()`
