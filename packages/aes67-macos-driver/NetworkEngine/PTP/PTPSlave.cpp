@@ -475,7 +475,11 @@ void PTPSlave::receiveThread() {
             if (errno == EINTR) continue;
             break;
         }
-        if (ret == 0) continue; // Timeout
+        // ret == 0, nothing arrived, goes on to the Announce timeout below:
+        // select() has cleared the set, so neither socket is read. It used to
+        // start the loop again, and a master that went silent on a segment
+        // with no other PTP traffic was never lost -- the one case the
+        // receipt timeout is for (IEEE 1588-2008 sec 9.2.6.11).
 
         // Check event socket (Sync; Delay_Resp is tolerated here too --
         // it belongs on the general socket per Table 15, and that is

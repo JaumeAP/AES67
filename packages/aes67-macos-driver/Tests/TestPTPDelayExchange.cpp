@@ -307,9 +307,7 @@ TEST_CASE("Another path to the same grandmaster does not keep a silent parent") 
     general(slave, announce(kStranger, 128, 6, 0x31, 9, 3));
     CHECK(slave.getClockAccuracy() == 0x21);
 
-    // What says the parent was given up is that the other one is taken. On
-    // the wire: the receive thread looks at the timeout when a datagram
-    // arrives.
+    // What says the parent was given up is that the other one is taken.
     const bool taken = waitFor(
         [&] {
             station.send(announce(kStranger, 128, 6, 0x31, 9, 3), false);
@@ -318,6 +316,26 @@ TEST_CASE("Another path to the same grandmaster does not keep a silent parent") 
         },
         3000);
     CHECK(taken);
+    slave.stop();
+}
+
+TEST_CASE("A parent that goes silent is lost with nothing else on the segment") {
+    // sec 9.2.6.11. Not one datagram reaches the sockets here: the Announce
+    // is handed in, and the timeout has to run on silence alone.
+    PTPSlaveConfig config = slaveOn(10453);
+    config.announceIntervalMs = 100;  // three of them: 300 ms
+    PTPSlave slave(config);
+    REQUIRE(slave.start());
+
+    // While it announces it is kept, well past the timeout.
+    const auto speaksUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
+    while (std::chrono::steady_clock::now() < speaksUntil) {
+        general(slave, announce(kParent, 128, 6));
+        CHECK_FALSE(slave.getGrandmasterID().empty());
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    CHECK(waitFor([&] { return slave.getGrandmasterID().empty(); }, 3000));
     slave.stop();
 }
 
