@@ -163,10 +163,9 @@ private:
     bool selectParent(std::chrono::steady_clock::time_point now);
     /// Forgets everything that belongs to one parent: exchanges in flight,
     /// advertised intervals, filters, offset, drift and lock. Called when the
-    /// parent is lost or replaced and by start(). Call it holding masterMutex_
-    /// and neither syncMutex_ nor delayMutex_, which it takes: masterMutex_
-    /// comes first wherever they are held together. The filter state is the
-    /// receive thread's own.
+    /// parent is lost or replaced and by start(). Call it holding masterMutex_;
+    /// it takes exchangeMutex_, the only place where the two are held together.
+    /// The filter state is the receive thread's own.
     void resetParentState();
     /// Forgets the path delay and its history, whichever mechanism measured it.
     void resetPathDelay();
@@ -179,7 +178,7 @@ private:
     void handleAnnounce(const PTPHeader& header, const uint8_t* data);
     /// Records lastSync_ from the message that carries t1, a one-step Sync or
     /// a Follow_Up. False when its timestamp is unusable. Call it holding
-    /// syncMutex_.
+    /// exchangeMutex_.
     bool completeSync(const uint8_t* data, int64_t followUpCorrection);
 
     // Delay_Req transmission
@@ -197,8 +196,17 @@ private:
     void completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection);
     void storeFilteredPathDelay(int64_t delayNs);
 
-    // Offset of the last complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
-    void calculateOffset();
+    // A Sync whose t1 and t2 are both known, t1 with the corrections already
+    // added. Kept as one value so that a t2 is never paired with the t1 of
+    // another Sync.
+    struct SyncExchange {
+        int64_t t1Ns{0};
+        int64_t t2Ns{0};
+        bool valid{false};
+    };
+
+    // Offset of a complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
+    void calculateOffset(const SyncExchange& sync);
 
     /// Hands the present values to the measurement callback. Takes
     /// masterMutex_ and callbackMutex_ in turn: call it holding neither.
@@ -240,25 +248,18 @@ private:
     bool hasMaster_{false};
     PTPForeignMasterTable foreignMasters_;   // currentMaster_ is its best
 
+    // The Sync and the Delay_Req exchanges in flight. One mutex for both: a
+    // Delay_Req takes the last Sync with it.
+    std::mutex exchangeMutex_;
+
     // Sync state: waiting for Follow_Up with matching sequenceId
-    mutable std::mutex syncMutex_;
     uint16_t lastSyncSequenceId_{0};
     uint64_t t2_receiveTimeNs_{0};        // Our receive time of Sync message
     bool waitingForFollowUp_{false};
     int64_t syncCorrectionField_{0};      // Correction from Sync message
-
-    // A Sync whose t1 and t2 are both known, t1 with the corrections already
-    // added. Kept as one value so that a t2 is never paired with the t1 of
-    // another Sync.
-    struct SyncExchange {
-        int64_t t1Ns{0};
-        int64_t t2Ns{0};
-        bool valid{false};
-    };
-    SyncExchange lastSync_;               // guarded by syncMutex_
+    SyncExchange lastSync_;               // The last one complete
 
     // Delay_Req state
-    mutable std::mutex delayMutex_;
     uint16_t delayReqSequenceId_{0};
     uint64_t t3_delayReqSendTimeNs_{0};   // Our send time of Delay_Req
     bool waitingForDelayResp_{false};

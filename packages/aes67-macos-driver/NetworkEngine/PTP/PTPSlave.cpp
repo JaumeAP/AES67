@@ -32,6 +32,7 @@
 #include <cstring>
 #include <cmath>
 #include <algorithm>
+#include <numeric>
 #include <sstream>
 #include <iomanip>
 #include <iostream>
@@ -542,31 +543,15 @@ void PTPSlave::receiveThread() {
 void PTPSlave::delayReqThread() {
     while (running_.load(std::memory_order_acquire)) {
         // End to end needs a master to ask: the exchange is with it, and its
-        // answer is meaningless before the first Sync. Peer delay does not --
+        // answer is meaningless before the first Sync, so sendDelayReq()
+        // sends nothing until there is one. Peer delay does not --
         // it measures the link to the neighbour, which is a property of the
         // cable and is measured whether or not a grandmaster has been chosen
         // (IEEE 1588-2008 sec 11.4.1).
-        bool shouldSend = config_.delayMechanism == DelayMechanism::PeerToPeer;
-        if (!shouldSend) {
-            {
-                std::lock_guard<std::mutex> lock(masterMutex_);
-                shouldSend = hasMaster_;
-            }
-            {
-                // A complete Sync, t1 included: the delay is computed from
-                // the one before the request, so a request with none before
-                // it asks for an answer that measures nothing.
-                std::lock_guard<std::mutex> lock(syncMutex_);
-                shouldSend = shouldSend && lastSync_.valid;
-            }
-        }
-
-        if (shouldSend) {
-            if (config_.delayMechanism == DelayMechanism::PeerToPeer) {
-                sendPdelayReq();
-            } else {
-                sendDelayReq();
-            }
+        if (config_.delayMechanism == DelayMechanism::PeerToPeer) {
+            sendPdelayReq();
+        } else {
+            sendDelayReq();
         }
 
         // The advertised rate wins over the configured one once a
@@ -1039,7 +1024,7 @@ bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
 // thread never sees a parent together with a Sync from before it.
 void PTPSlave::resetParentState() {
     {
-        std::scoped_lock lock(syncMutex_, delayMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
         waitingForFollowUp_ = false;
         lastSync_ = SyncExchange{};
         waitingForDelayResp_ = false;
@@ -1099,14 +1084,9 @@ void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data,
 
     syncCount_.fetch_add(1, std::memory_order_relaxed);
 
-    // syncMutex_ is scoped to the record block: calculateOffset()
-    // re-acquires it itself, and std::mutex is non-recursive (2026-08-31,
-    // second round -- the same family of self-deadlock the delayMutex_ fix
-    // addressed, found by the new PTP loopback test the moment a real
-    // master/slave pair exchanged messages).
-    bool computeNow = false;
+    SyncExchange complete;
     {
-        std::lock_guard<std::mutex> lock(syncMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
 
         // Store t2 (our receive timestamp)
         t2_receiveTimeNs_ = receiveTimeNs;
@@ -1118,12 +1098,10 @@ void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data,
         // Two-step: wait for Follow_Up with the precise t1.
         // One-step: origin timestamp in Sync IS t1.
         waitingForFollowUp_ = isTwoStep;
-        if (!isTwoStep) {
-            computeNow = completeSync(data, 0); // with existing delay, outside the lock
-        }
+        if (!isTwoStep && completeSync(data, 0)) complete = lastSync_;
     }
 
-    if (computeNow) calculateOffset();
+    if (complete.valid) calculateOffset(complete);
 }
 
 void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data) {
@@ -1131,13 +1109,9 @@ void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data) {
 
     followUpCount_.fetch_add(1, std::memory_order_relaxed);
 
-    // Same scoping rule as handleSync/handleDelayResp: record under the
-    // lock, compute after releasing it. This is the path every two-step
-    // (i.e. every AES67) Follow_Up takes, so holding syncMutex_ across
-    // calculateOffset() deadlocked the slave's receive thread on
-    // the very first Follow_Up from a real master (2026-08-31).
+    SyncExchange complete;
     {
-        std::lock_guard<std::mutex> lock(syncMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
 
         // Follow_Up must match the Sync we're waiting for. The sequence is
         // enough: both come from the parent, and a new parent clears the wait.
@@ -1145,10 +1119,11 @@ void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data) {
         if (header.sequenceId != lastSyncSequenceId_) return;
         waitingForFollowUp_ = false;
         if (!completeSync(data, header.correctionField)) return;
+        complete = lastSync_;
     }
 
     // Now we have t1 and t2 — compute offset (using existing path delay)
-    calculateOffset();
+    calculateOffset(complete);
 }
 
 void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
@@ -1171,14 +1146,11 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
         }
     }
 
-    // delayMutex_ is scoped to the parse-and-record block, as syncMutex_ is in
-    // the other handlers: std::mutex is non-recursive, and one taken again
-    // further down stops the receive thread, and stop()'s join() with it.
     int64_t t3Ns = 0;
     int64_t t4Ns = 0;
     SyncExchange sync;
     {
-        std::lock_guard<std::mutex> lock(delayMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
 
         // Must match our Delay_Req
         if (!waitingForDelayResp_) return;
@@ -1208,12 +1180,11 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
     // Sync's t1 and t2 with this t3 and t4 would put half of any move of the
     // master into the delay.
     //
-    // (a + b) / 2 without forming a + b, which can pass 64 bits when a wrong
-    // master is centuries away. Same rounding for two of the same sign.
+    // The midpoint and not (a + b) / 2: the sum can pass 64 bits when a wrong
+    // master is centuries away.
     const int64_t masterToSlave = sync.t2Ns - sync.t1Ns;
     const int64_t slaveToMaster = t4Ns - t3Ns;
-    storeFilteredPathDelay(masterToSlave / 2 + slaveToMaster / 2 +
-                           (masterToSlave % 2 + slaveToMaster % 2) / 2);
+    storeFilteredPathDelay(std::midpoint(masterToSlave, slaveToMaster));
 }
 
 void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
@@ -1303,7 +1274,7 @@ bool PTPSlave::sendDelayReq() {
     // the wire: a reset falls before it, and there is no Sync to measure
     // with, or after it, and the answer is no longer waited for.
     {
-        std::scoped_lock lock(syncMutex_, delayMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
         if (!lastSync_.valid) return false;
 
         // PRE-increment, so delayReqSequenceId_ holds the id actually
@@ -1334,7 +1305,7 @@ bool PTPSlave::sendDelayReq() {
     if (sent < 0) {
         std::cerr << "[PTPSlave] Failed to send Delay_Req: "
                   << strerror(errno) << '\n';
-        std::lock_guard<std::mutex> lock(delayMutex_);
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
         waitingForDelayResp_ = false;
         return false;
     }
@@ -1347,17 +1318,11 @@ bool PTPSlave::sendDelayReq() {
 // Offset Calculation
 // ============================================================================
 
-void PTPSlave::calculateOffset() {
+void PTPSlave::calculateOffset(const SyncExchange& sync) {
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
     // end to end, completePdelay() peer to peer. Zero until one has.
-    SyncExchange sync;
-    {
-        std::lock_guard<std::mutex> lock(syncMutex_);
-        if (!lastSync_.valid) return;
-        sync = lastSync_;
-    }
-
+    //
     // t2 - t1 always fits: both are below 2^63 (see parseTimestamp). Taking
     // the delay off it need not, when a master has jumped by centuries.
     int64_t offset = 0;
