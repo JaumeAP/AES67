@@ -147,8 +147,9 @@ if(BUILD_TESTS)
             target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
             add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
-            # Seconds, but the simulated minutes take ThreadSanitizer five.
-            set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 900)
+            # They take seconds, but the simulated hours of audio take many
+            # minutes under a sanitizer.
+            set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 1800)
         endfunction()
 
         foreach(suite SampleFormat Resampler RateLoop Streams Settings DescriptionSource Status)
