@@ -31,6 +31,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -276,6 +277,10 @@ TEST_CASE("A parent that goes silent is lost with nothing else on the segment") 
     PTPSlaveConfig config = slaveOn(10453);
     config.announceIntervalMs = 100;  // three of them: 300 ms
     PTPSlave slave(config);
+    std::atomic<int> endings{0};
+    slave.setMeasurementCallback([&](const PTPMeasurement& m) {
+        if (!m.valid) ++endings;
+    });
     REQUIRE(slave.start());
 
     // While it announces it is kept, well past the timeout.
@@ -286,8 +291,12 @@ TEST_CASE("A parent that goes silent is lost with nothing else on the segment") 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
+    CHECK(endings == 0);
     CHECK(waitFor([&] { return slave.getGrandmasterID().empty(); }, 3000));
+    // Whoever takes the measurements hears of it, and again on stopping.
+    CHECK(waitFor([&] { return endings == 1; }, 1000));
     slave.stop();
+    CHECK(endings == 2);
 }
 
 TEST_CASE("The same parent back after a timeout starts from nothing") {

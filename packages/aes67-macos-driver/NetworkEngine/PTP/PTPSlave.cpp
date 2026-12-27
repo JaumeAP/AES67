@@ -204,6 +204,11 @@ void PTPSlave::stop() {
 
     locked_.store(false, std::memory_order_release);
 
+    // Whoever holds the last measurement has to let go of it: this slave is
+    // stopped whenever its host takes the segment as master, and the consumer
+    // goes on reading.
+    reportMeasurement(false);
+
     std::cout << "[PTPSlave] Stopped. Stats: sync=" << syncCount_.load()
               << " followUp=" << followUpCount_.load()
               << " delayReq=" << delayReqSentCount_.load()
@@ -521,10 +526,12 @@ void PTPSlave::receiveThread() {
         }
 
         // Check for announce timeout (master lost)
+        bool lastOneGone = false;
         {
             std::lock_guard<std::mutex> lock(masterMutex_);
-            selectParent(std::chrono::steady_clock::now());
+            lastOneGone = selectParent(std::chrono::steady_clock::now());
         }
+        if (lastOneGone) reportMeasurement(false);
     }
 }
 
@@ -982,18 +989,20 @@ bool PTPSlave::isFromParent(const PTPPortIdentity& sender) const {
     return hasMaster_ && currentMaster_.sourcePort() == sender;
 }
 
-void PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
+bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
     const std::optional<PTPAnnounceData> best = foreignMasters_.best(now);
     if (!best.has_value()) {
-        if (!hasMaster_) return;
+        if (!hasMaster_) return false;
         std::cerr << "[PTPSlave] Announce timeout — master lost after "
                   << std::chrono::duration_cast<std::chrono::milliseconds>(
                          now - currentMaster_.lastReceived).count()
                   << "ms" << '\n';
         hasMaster_ = false;
         resetParentState();
-        return;
+        return true;
     }
+
+    bool lastOneGone = false;
 
     // Another grandmaster behind the same parent counts too: the parent
     // relays another clock from then on.
@@ -1006,6 +1015,7 @@ void PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
                   << " accuracy=0x" << std::hex << static_cast<int>(best->dataset.clockAccuracy)
                   << std::dec << '\n';
         resetParentState();
+        lastOneGone = hasMaster_;
     }
 
     currentMaster_ = *best;
@@ -1017,6 +1027,7 @@ void PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
         advertisedAnnounceIntervalMs_.store(logIntervalToMs(best->logAnnounceInterval),
                                             std::memory_order_relaxed);
     }
+    return lastOneGone;
 }
 
 // Everything below was measured against one master's clock and, for the
@@ -1236,9 +1247,13 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
                                  config_.maxLogInterval, configured)
             : configured;
 
-    std::lock_guard<std::mutex> lock(masterMutex_);
-    foreignMasters_.record(announce, interval, config_.announceTimeoutMultiplier);
-    selectParent(announce.lastReceived);
+    bool lastOneGone = false;
+    {
+        std::lock_guard<std::mutex> lock(masterMutex_);
+        foreignMasters_.record(announce, interval, config_.announceTimeoutMultiplier);
+        lastOneGone = selectParent(announce.lastReceived);
+    }
+    if (lastOneGone) reportMeasurement(false);
 }
 
 // ============================================================================
@@ -1418,24 +1433,26 @@ void PTPSlave::calculateOffset() {
         }
     }
 
-    // Invoke callback
+    reportMeasurement(true);
+}
+
+// One mutex after the other, never the two together: the callback may ask this
+// slave anything, and anything includes what masterMutex_ guards.
+void PTPSlave::reportMeasurement(bool valid) {
+    PTPMeasurement m;
+    m.offsetFromMasterNs = offsetNs_.load(std::memory_order_acquire);
+    m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
+    m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {
-        std::lock_guard<std::mutex> lock(callbackMutex_);
-        if (measurementCallback_) {
-            PTPMeasurement m;
-            m.offsetFromMasterNs = filteredOffset;
-            m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
-            m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
-            {
-                std::lock_guard<std::mutex> mlock(masterMutex_);
-                m.grandmasterID = grandmasterIdentity_;
-                m.clockClass = clockClass_.load(std::memory_order_acquire);
-                m.clockAccuracy = clockAccuracy_.load(std::memory_order_acquire);
-            }
-            m.valid = true;
-            measurementCallback_(m);
-        }
+        std::lock_guard<std::mutex> lock(masterMutex_);
+        m.grandmasterID = grandmasterIdentity_;
+        m.clockClass = clockClass_.load(std::memory_order_acquire);
+        m.clockAccuracy = clockAccuracy_.load(std::memory_order_acquire);
     }
+    m.valid = valid;
+
+    std::lock_guard<std::mutex> lock(callbackMutex_);
+    if (measurementCallback_) measurementCallback_(m);
 }
 
 // ============================================================================

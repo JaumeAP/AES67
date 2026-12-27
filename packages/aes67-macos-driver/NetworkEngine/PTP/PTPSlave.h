@@ -106,7 +106,9 @@ public:
     // (0x7F, "sending stopped", or outside the configured bounds).
     int logIntervalToMs(int8_t logInterval) const;
 
-    // Set callback for measurement updates
+    /// Called after every Sync, and with `valid` false when the master those
+    /// measurements came from is lost or replaced or this slave stops: no lock
+    /// and no offset holds from then on until the next valid one.
     void setMeasurementCallback(PTPMeasurementCallback cb);
 
     /// This port's identity: the clock identity built from the interface MAC
@@ -156,7 +158,9 @@ private:
     bool isFromParent(const PTPPortIdentity& sender) const;
     /// Follows the best master alive at `now`, or none. Call it holding
     /// masterMutex_, after every Announce and whenever one may have expired.
-    void selectParent(std::chrono::steady_clock::time_point now);
+    /// True when the parent there was has been lost or replaced: then, with
+    /// masterMutex_ released, call reportMeasurement(false).
+    bool selectParent(std::chrono::steady_clock::time_point now);
     /// Forgets everything that belongs to one parent: exchanges in flight,
     /// advertised intervals, filters, offset, drift and lock. Called when the
     /// parent is lost or replaced and by start(). Call it holding masterMutex_
@@ -195,6 +199,10 @@ private:
 
     // Offset of the last complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
     void calculateOffset();
+
+    /// Hands the present values to the measurement callback. Takes
+    /// masterMutex_ and callbackMutex_ in turn: call it holding neither.
+    void reportMeasurement(bool valid);
 
     // Get current system time in nanoseconds
     static uint64_t getSystemTimeNs();

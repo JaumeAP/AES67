@@ -314,6 +314,46 @@ TEST_CASE("A new master's offset is not averaged with the last one's") {
     CHECK(slave.getOffsetNs() == 2000);
 }
 
+TEST_CASE("Whoever takes the measurements is told when their master is gone") {
+    // Measurements come with each Sync, and a master that is gone sends none:
+    // without this the consumer keeps its lock at the last offset for ever.
+    PTPSlave slave(boxFacingConfig());
+    std::vector<PTPMeasurement> taken;
+    slave.setMeasurementCallback([&](const PTPMeasurement& m) {
+        taken.push_back(m);
+        (void)slave.getGrandmasterID();  // must not find a mutex held
+    });
+
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
+    CHECK(taken.empty());
+    for (uint16_t i = 1; i <= 8; ++i) {
+        deliverSyncPair(slave, kBoxClockId, i, i * 1000000000ULL, i * 1000000000ULL + 5000);
+    }
+    REQUIRE(slave.isLocked());
+    REQUIRE(taken.size() == 8);
+    CHECK(taken.back().valid);
+    CHECK(taken.back().offsetFromMasterNs == 5000);
+
+    // Replaced by a better one.
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
+    REQUIRE(taken.size() == 9);
+    CHECK_FALSE(taken.back().valid);
+    CHECK(taken.back().offsetFromMasterNs == 0);
+    CHECK_FALSE(slave.isLocked());
+
+    // Lost altogether, both of them no longer usable: once, not at each
+    // Announce that finds nobody.
+    deliverSyncPair(slave, kOtherClockId, 1, 9000000000ULL, 9000005000ULL);
+    REQUIRE(taken.back().valid);
+    constexpr ClockId kRelay{0x10, 0, 0, 0xFF, 0xFE, 0, 0, 1};
+    deliverGeneral(slave, relayedBy(announce(kBoxClockId, kClockClassFree), kBoxClockId, 255));
+    deliverGeneral(slave, relayedBy(announce(kOtherClockId, kClockClassLocked), kOtherClockId, 255));
+    CHECK_FALSE(taken.back().valid);
+    CHECK(taken.size() == 11);
+    deliverGeneral(slave, announce(kRelay, kClockClassFree));
+    CHECK(taken.size() == 11);
+}
+
 TEST_CASE("The parent is known by its newest Announce, better or worse") {
     PTPSlave slave(boxFacingConfig());
     deliverMaster(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));

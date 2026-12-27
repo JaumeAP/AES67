@@ -56,18 +56,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
         return true;
     }
 
-    auto onMeasurement = [this](const PTPMeasurement& m) {
-        if (!m.valid) return;
-        onPTPMeasurement(
-            m.offsetFromMasterNs,
-            m.meanPathDelayNs,
-            m.frequencyDriftPpb,
-            m.clockClass,
-            m.clockAccuracy,
-            true, // We received a valid measurement
-            m.grandmasterID.toString()
-        );
-    };
+    const auto onMeasurement = [this](const PTPMeasurement& m) { takeMeasurement(m); };
 
     if (masterCapable_) {
         PTPArbitratorConfig config;
@@ -222,9 +211,7 @@ void PTPDInterface::serviceLoop() {
                              status.clockAccuracy, status.locked != 0,
                              serviceClient_->getGrandmasterID());
         } else if (!serviceClient_->hasFreshStatus()) {
-            state_.isLocked.store(false);
-            std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-            diagnostics_.isLocked = false;
+            clearLock();
         }
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kPTPServiceHeartbeatMs / 2));
@@ -248,11 +235,10 @@ void PTPDInterface::stop() {
         ptpSlave_->stop();
     }
 
-    state_.isLocked.store(false);
+    clearLock();
     {
         std::lock_guard<std::mutex> lock(diagnosticsMutex_);
         diagnostics_.isConnected = false;
-        diagnostics_.isLocked = false;
     }
 
     std::cout << "[PTPDInterface] Stopped" << '\n';
@@ -274,6 +260,31 @@ PTPDiagnostics PTPDInterface::getDiagnostics() {
 
 PTPRole PTPDInterface::getRole() const {
     return ptpArbitrator_ ? ptpArbitrator_->role() : PTPRole::Slave;
+}
+
+void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
+    if (!m.valid) {
+        clearLock();
+        return;
+    }
+    onPTPMeasurement(m.offsetFromMasterNs, m.meanPathDelayNs, m.frequencyDriftPpb,
+                     m.clockClass, m.clockAccuracy,
+                     true, // We received a valid measurement
+                     m.grandmasterID.toString());
+}
+
+// The lock first: whoever reads this state adds the offset only while locked.
+void PTPDInterface::clearLock() {
+    state_.isLocked.store(false);
+    state_.masterOffsetNs.store(0);
+    state_.offsetNs.store(0);
+    state_.frequencyDrift.store(0.0);
+
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    diagnostics_.isLocked = false;
+    diagnostics_.currentOffset = 0.0;
+    diagnostics_.offsetNs = 0;
+    diagnostics_.frequencyOffset = 0.0;
 }
 
 void PTPDInterface::onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,

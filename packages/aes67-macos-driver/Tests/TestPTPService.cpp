@@ -205,7 +205,31 @@ TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
     server.reset();
     CHECK(waitFor([&] { return !ptp.getState().isLocked.load(); },
                   std::chrono::milliseconds(kPTPServiceStaleMs + 3000)));
+    // And the offset with it: nothing measures it any more.
+    CHECK(waitFor([&] { return ptp.getState().masterOffsetNs.load() == 0; },
+                  std::chrono::milliseconds(1000)));
     ptp.stop();
+}
+
+TEST_CASE("A measurement that is no longer valid takes the lock and the offset away") {
+    PTPDInterface ptp(true);  // no engine of its own: this case is the engine
+    PTPMeasurement m{};
+    m.offsetFromMasterNs = -4242;
+    m.frequencyDriftPpb = 17.5;
+    m.clockClass = 6;
+    m.valid = true;
+    ptp.takeMeasurement(m);
+    REQUIRE(ptp.getState().isLocked.load());
+    REQUIRE(ptp.getState().masterOffsetNs.load() == -4242);
+
+    m.valid = false;
+    ptp.takeMeasurement(m);
+    CHECK_FALSE(ptp.getState().isLocked.load());
+    CHECK(ptp.getState().masterOffsetNs.load() == 0);
+    CHECK(ptp.getState().offsetNs.load() == 0);
+    CHECK(ptp.getState().frequencyDrift.load() == doctest::Approx(0.0));
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+    CHECK(ptp.getDiagnostics().offsetNs == 0);
 }
 
 TEST_CASE("Falling back to stub mode reports no PTP connection") {
