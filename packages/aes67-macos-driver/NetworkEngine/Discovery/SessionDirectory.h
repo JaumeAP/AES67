@@ -84,6 +84,10 @@ public:
     static std::string identityOf(const std::string& sdp,
                                   const std::string& multicastAddress, int port);
 
+    /// The part of identityOf() that comes from the `o=` line, empty when
+    /// there is no usable one.
+    static std::string originIdentity(const std::string& sdp);
+
     /// Records a sighting: a new session, or a refresh of one already here.
     ///
     /// A refresh keeps the identity and adds the source if it is new, takes

@@ -40,14 +40,18 @@ std::vector<std::string> originFields(const std::string& sdp) {
 
 } // namespace
 
-std::string SessionDirectory::identityOf(const std::string& sdp,
-                                         const std::string& multicastAddress, int port) {
+std::string SessionDirectory::originIdentity(const std::string& sdp) {
     const std::vector<std::string> origin = originFields(sdp);
     // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>:
     // everything but the version, which changes with the description.
-    if (origin.size() >= 6) {
-        return "o:" + origin[0] + " " + origin[1] + " " + origin[5];
-    }
+    if (origin.size() < 6) return {};
+    return "o:" + origin[0] + " " + origin[1] + " " + origin[5];
+}
+
+std::string SessionDirectory::identityOf(const std::string& sdp,
+                                         const std::string& multicastAddress, int port) {
+    std::string origin = originIdentity(sdp);
+    if (!origin.empty()) return origin;
     return "c:" + multicastAddress + ":" + std::to_string(port);
 }
 

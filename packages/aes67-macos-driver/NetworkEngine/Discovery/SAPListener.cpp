@@ -11,6 +11,7 @@
 #include <algorithm>
 #include "Driver/SDPFields.h"
 #include "Driver/SDPParser.h"
+#include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/MulticastRejoiner.h"
 
 namespace AES67 {
@@ -326,18 +327,24 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
 
 // Two packets describe the same session when their SAP identity matches
 // (Message ID Hash + originating source, present in announcements and
-// deletions alike). Falls back to (sessionName, sourceAddress) only when
-// the sender supplied no hash — never matches on an empty name, or on the
-// single space that stands for none (RFC 4566 §5.3), so an unnamed session
+// deletions alike). When the sender supplied no hash, falls back to
+// (sessionName, sourceAddress), and for a session with no name of its own
+// (RFC 4566 §5.3) to its o= line, which names it globally whatever its
+// version (§5.2). One that has neither never matches, so an unnamed session
 // can't be confused with another unnamed one.
 bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
     if (a.msgIdHash != 0 && b.msgIdHash != 0) {
         return a.msgIdHash == b.msgIdHash &&
                a.originatingSource == b.originatingSource;
     }
-    return SDPFields::isMeaningfulSessionName(a.sessionName) &&
-           a.sessionName == b.sessionName &&
-           a.sourceAddress == b.sourceAddress;
+    if (a.sessionName != b.sessionName || a.sourceAddress != b.sourceAddress) return false;
+    if (SDPFields::isMeaningfulSessionName(a.sessionName)) return true;
+
+    const auto origin = [](const SAPAnnouncement& session) {
+        return SessionDirectory::originIdentity(session.sessionDescription);
+    };
+    const std::string known = origin(a);
+    return !known.empty() && known == origin(b);
 }
 
 SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,

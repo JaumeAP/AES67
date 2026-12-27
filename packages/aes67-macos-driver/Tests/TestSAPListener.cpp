@@ -372,6 +372,35 @@ TEST_CASE("Without a hash, having no name is not a name in common") {
     CHECK_FALSE(SAPListener::sameSession(a, b));
 }
 
+TEST_CASE("Without a hash or a name, a repeat is known by its origin line") {
+    const auto announced = [](const std::string& origin, const std::string& from) {
+        std::vector<char> packet =
+            buildSAP("v=0\r\n" + origin + "s=-\r\nc=IN IP4 239.1.1.1/32\r\nt=0 0\r\n"
+                     "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n");
+        packet[2] = packet[3] = 0;  // RFC 2974 sec 3: no message id hash
+        return parse(packet, from);
+    };
+    const std::string origin = "o=- 7 1 IN IP4 192.168.1.50\r\n";
+    const SAPAnnouncement first = announced(origin, "192.168.1.50");
+    REQUIRE_FALSE(first.sessionDescription.empty());
+
+    CHECK(SAPListener::sameSession(first, announced(origin, "192.168.1.50")));
+    // The version is not part of who it is: it moves with every change.
+    CHECK(SAPListener::sameSession(
+        first, announced("o=- 7 2 IN IP4 192.168.1.50\r\n", "192.168.1.50")));
+
+    for (const std::string other : {"o=- 8 1 IN IP4 192.168.1.50\r\n",
+                                    "o=me 7 1 IN IP4 192.168.1.50\r\n",
+                                    "o=- 7 1 IN IP4 192.168.1.51\r\n"}) {
+        CAPTURE(other);
+        CHECK_FALSE(SAPListener::sameSession(first, announced(other, "192.168.1.50")));
+    }
+    CHECK_FALSE(SAPListener::sameSession(first, announced(origin, "192.168.1.51")));
+    // Two that say nothing of where they come from have nothing in common.
+    CHECK_FALSE(SAPListener::sameSession(announced("", "192.168.1.50"),
+                                         announced("", "192.168.1.50")));
+}
+
 TEST_CASE("The first audio media is what an announcement is listed under") {
     const std::string video =
         "m=video 6000 RTP/AVP 112\r\nc=IN IP4 239.99.99.99/32\r\na=rtpmap:112 raw/90000\r\n";
