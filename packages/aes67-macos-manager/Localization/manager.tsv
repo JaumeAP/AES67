@@ -102,10 +102,11 @@ Synchronization Status	Estat de la sincronització	Estado de la sincronización
 Clock is locked but follows its master unsteadily.	El rellotge ha enganxat però segueix el mestre amb massa variació.	El reloj ha enganchado pero sigue al maestro con demasiada variación.
 Performance Advisory	Avís de rendiment	Aviso de rendimiento
 PTP synchronization is healthy.	La sincronització PTP està sana.	La sincronización PTP está sana.
-Offset	Desviació	Desviación
-Jitter	Jitter	Jitter
+Clock is locked. How steadily it follows its master is not known yet.	El rellotge ha enganxat. Encara no se sap amb quina estabilitat segueix el mestre.	El reloj ha enganchado. Aún no se sabe con qué estabilidad sigue al maestro.
+Offset	Diferència	Diferencia
+Deviation	Desviació	Desviación
 Freq Offset	Desviació de freqüència	Desviación de frecuencia
-Excellent sub-microsecond synchronization achieved.	Sincronització excel·lent, per sota del microsegon.	Sincronización excelente, por debajo del microsegundo.
+The master is followed with a deviation under a microsecond.	El mestre se segueix amb una desviació de menys d'un microsegon.	El maestro se sigue con una desviación de menos de un microsegundo.
 Sync Quality	Qualitat de la sincronització	Calidad de la sincronización
 macOS firewall may be blocking network audio traffic.	El tallafoc de macOS pot estar bloquejant el trànsit d'àudio de xarxa.	El cortafuegos de macOS puede estar bloqueando el tráfico de audio de red.
 Required Ports:	Ports necessaris:	Puertos necesarios:

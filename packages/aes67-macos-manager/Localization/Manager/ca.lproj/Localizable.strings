@@ -111,10 +111,11 @@
 "Clock is locked but follows its master unsteadily." = "El rellotge ha enganxat però segueix el mestre amb massa variació.";
 "Performance Advisory" = "Avís de rendiment";
 "PTP synchronization is healthy." = "La sincronització PTP està sana.";
-"Offset" = "Desviació";
-"Jitter" = "Jitter";
+"Clock is locked. How steadily it follows its master is not known yet." = "El rellotge ha enganxat. Encara no se sap amb quina estabilitat segueix el mestre.";
+"Offset" = "Diferència";
+"Deviation" = "Desviació";
 "Freq Offset" = "Desviació de freqüència";
-"Excellent sub-microsecond synchronization achieved." = "Sincronització excel·lent, per sota del microsegon.";
+"The master is followed with a deviation under a microsecond." = "El mestre se segueix amb una desviació de menys d'un microsegon.";
 "Sync Quality" = "Qualitat de la sincronització";
 "macOS firewall may be blocking network audio traffic." = "El tallafoc de macOS pot estar bloquejant el trànsit d'àudio de xarxa.";
 "Required Ports:" = "Ports necessaris:";

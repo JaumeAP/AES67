@@ -111,10 +111,11 @@
 "Clock is locked but follows its master unsteadily." = "Clock is locked but follows its master unsteadily.";
 "Performance Advisory" = "Performance Advisory";
 "PTP synchronization is healthy." = "PTP synchronization is healthy.";
+"Clock is locked. How steadily it follows its master is not known yet." = "Clock is locked. How steadily it follows its master is not known yet.";
 "Offset" = "Offset";
-"Jitter" = "Jitter";
+"Deviation" = "Deviation";
 "Freq Offset" = "Freq Offset";
-"Excellent sub-microsecond synchronization achieved." = "Excellent sub-microsecond synchronization achieved.";
+"The master is followed with a deviation under a microsecond." = "The master is followed with a deviation under a microsecond.";
 "Sync Quality" = "Sync Quality";
 "macOS firewall may be blocking network audio traffic." = "macOS firewall may be blocking network audio traffic.";
 "Required Ports:" = "Required Ports:";

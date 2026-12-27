@@ -4,9 +4,10 @@ import AppKit
 // MARK: - PTP Health Status
 
 enum PTPHealth: String {
-    case excellent = "Excellent"  // Locked, offset < 100ns
-    case good = "Good"            // Locked, offset < 1000ns
-    case degraded = "Degraded"    // Locked but high offset/jitter
+    case excellent = "Excellent"  // Locked, deviation < 1 us
+    case good = "Good"            // Locked, deviation < 100 us
+    case degraded = "Degraded"    // Locked, deviation above that
+    case unknown = "Unknown"      // Locked, deviation not known
     case notLocked = "Not Locked" // Not synchronized
     case noMaster = "No Master"   // No PTP master found
 }
@@ -52,6 +53,7 @@ struct PTPDiagnosticView: View {
         // is: the driver sets no clock, and 37 s is right for a master on TAI.
         // Under 0.1 ms is a tenth of a 1 ms packet, and what software
         // timestamps reach.
+        guard let offsetStdDev = offsetStdDev else { return .unknown }
         if offsetStdDev < 1_000 { return .excellent }
         if offsetStdDev < 100_000 { return .good }
         return .degraded
@@ -63,6 +65,8 @@ struct PTPDiagnosticView: View {
             return .green
         case .degraded:
             return .yellow
+        case .unknown:
+            return .gray
         case .notLocked, .noMaster:
             return .red
         }
@@ -100,11 +104,13 @@ struct PTPDiagnosticView: View {
     private var healthStatusDescription: String {
         switch ptpHealth {
         case .excellent:
-            return "Sub-microsecond sync"
+            return "Deviation under a microsecond"
         case .good:
             return "Synchronized"
         case .degraded:
-            return "High offset detected"
+            return "High deviation"
+        case .unknown:
+            return "Locked, deviation not known"
         case .notLocked:
             return "Awaiting lock"
         case .noMaster:
@@ -184,7 +190,7 @@ struct PTPDiagnosticView: View {
 
                     Divider()
 
-                    Text("Jitter: \(Int(offsetStdDev)) ns (target: < 100000 ns), offset: \(offsetNs) ns")
+                    Text("Deviation: \(deviationText) (target: < 100000 ns)")
                         .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
 
@@ -198,6 +204,17 @@ struct PTPDiagnosticView: View {
                 .padding(.vertical, 4)
             } label: {
                 Label("Performance Advisory", systemImage: "gauge.with.dots.needle.33percent")
+            }
+
+        case .unknown:
+            GroupBox {
+                Label("Clock is locked. How steadily it follows its master is not known yet.",
+                      systemImage: "questionmark.circle")
+                    .foregroundColor(.secondary)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.vertical, 4)
+            } label: {
+                Label("Sync Quality", systemImage: "waveform.path.ecg")
             }
 
         case .excellent, .good:
@@ -220,10 +237,10 @@ struct PTPDiagnosticView: View {
                         }
 
                         VStack(alignment: .leading) {
-                            Text("Jitter")
+                            Text("Deviation")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text("\(Int(offsetStdDev)) ns")
+                            Text(deviationText)
                                 .font(.system(.body, design: .monospaced))
                         }
 
@@ -237,7 +254,7 @@ struct PTPDiagnosticView: View {
                     }
 
                     if ptpHealth == .excellent {
-                        Text("Excellent sub-microsecond synchronization achieved.")
+                        Text("The master is followed with a deviation under a microsecond.")
                             .font(.caption)
                             .foregroundColor(.green)
                             .padding(.top, 4)
@@ -682,8 +699,7 @@ struct PTPDiagnosticView: View {
                 GroupBox("Quality Metrics") {
                     VStack(alignment: .leading, spacing: 8) {
                         StatusRow(title: "Current Offset (ns):", status: "\(offsetNs)")
-                        StatusRow(title: "Mean Offset (ns):", status: "\(Int(meanOffset))")
-                        StatusRow(title: "Offset Std Dev (ns):", status: "\(Int(offsetStdDev))")
+                        StatusRow(title: "Offset Deviation:", status: deviationText)
                         StatusRow(title: "Frequency Offset (PPM):", status: String(format: "%.3f", frequencyOffset))
                     }
                 }
@@ -773,12 +789,13 @@ struct PTPDiagnosticView: View {
         return ptpDiagnostics?.offsetNs ?? 0
     }
     
-    private var meanOffset: Double {
-        return ptpDiagnostics?.meanOffset ?? 0.0
+    /// Nil while it is not known, which is not a deviation of zero.
+    private var offsetStdDev: Double? {
+        return ptpDiagnostics?.offsetStdDev
     }
-    
-    private var offsetStdDev: Double {
-        return ptpDiagnostics?.offsetStdDev ?? 0.0
+
+    private var deviationText: String {
+        return offsetStdDev.map { "\(Int($0)) ns" } ?? "Unknown"
     }
     
     private var frequencyOffset: Double {
@@ -865,8 +882,6 @@ struct PTPDiagnosticView: View {
             firewallBlockingRTP: false,
             lastMessageReceived: 12,
             lastMessageTime: Date(),
-            currentOffset: 450.0,
-            meanOffset: 445.0,
             offsetStdDev: 15.0,
             frequencyOffset: 0.5,
             syncMessagesReceived: 1250,

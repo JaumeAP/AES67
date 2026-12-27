@@ -40,9 +40,7 @@ struct PTPDiagnostics {
     var lastMessageTime: Date = Date()
 
     // Quality metrics
-    var currentOffset: Double = 0.0
-    var meanOffset: Double = 0.0
-    var offsetStdDev: Double = 0.0
+    var offsetStdDev: Double? = nil  // nil: not known
     var frequencyOffset: Double = 0.0
 
     // Timing quality
@@ -1959,8 +1957,9 @@ Dolby with automatic discovery. The driver finds Dolby elements on the network b
         diag.competitorPriority2 = (dict["competitorPriority2"] as? Int64).map(Int.init) ?? 0
         diag.syncMessagesReceived = (dict["syncMessagesReceived"] as? Int64).map(Int.init) ?? 0
         diag.announceMessagesReceived = (dict["announceMessagesReceived"] as? Int64).map(Int.init) ?? 0
-        diag.currentOffset = Double(diag.offsetNs)
-        diag.offsetStdDev = Double(dict["offsetDeviationNs"] as? Int64 ?? 0)
+        // Not there while the driver has not measured it, nor from a driver that
+        // does not say it: a zero would be shown as the best there is.
+        diag.offsetStdDev = (dict["offsetDeviationNs"] as? Int64).map(Double.init)
         return diag
     }
 
