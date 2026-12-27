@@ -18,8 +18,9 @@ namespace AES67::LinuxAudio {
 
 using Rings = std::array<SPSCRingBuffer<float>, 128>;
 
-/// More than RingGuard ever lets a ring fill, so that the size of the ring
-/// decides nothing.
+/// RingGuard lets a ring fill to this only while it does not know yet how much
+/// the card reads at a time. After that RingGuard::roomFor() is the limit, which
+/// for the streams PlaybackStream takes is never more than this.
 inline constexpr size_t kRingFrames = 16384;
 
 std::unique_ptr<Rings> makeRings(size_t frames = kRingFrames);

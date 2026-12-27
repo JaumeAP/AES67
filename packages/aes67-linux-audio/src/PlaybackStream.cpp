@@ -1,5 +1,7 @@
 #include "PlaybackStream.h"
 
+#include "NetworkEngine/RTP/RingGuard.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -15,9 +17,6 @@ constexpr double kMostExtraSeconds = 0.010;
 /// up does so well within this.
 constexpr double kSettleSeconds = 0.050;
 
-/// See RingGuard.h: two of the reader's blocks, and 2048 frames at least.
-constexpr size_t kGuardLeastRoom = 2048;
-
 struct Levels {
     size_t left;      ///< in the ring after a read, on average
     size_t block;     ///< a period of the card's, in the stream's frames
@@ -29,7 +28,7 @@ std::optional<Levels> levelsFor(unsigned rate, size_t packetFrames, const CardFo
     levels.left = packetFrames + static_cast<size_t>(kMarginSeconds * rate);
     levels.block = static_cast<size_t>(
         std::ceil(static_cast<double>(card.period) * rate / card.rate));
-    const size_t room = std::max(kGuardLeastRoom, 2 * levels.block);
+    const size_t room = RTP::RingGuard::roomFor(levels.block);
     const size_t highest = levels.left + levels.block + packetFrames;
     if (highest + packetFrames > room || room > kRingFrames) return std::nullopt;
     levels.headroom = room - highest;
