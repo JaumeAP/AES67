@@ -376,6 +376,41 @@ TEST_CASE("The Role Is Written Down, And An Older File Falls Back To The Directi
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
+    std::cout << "Test: source filters through JSON, and the file written before them... ";
+
+    PersistedStreamConfig config = StreamConfigManager::createConfig(
+        createTestSDP("Filtered", 5004, 2, 48000), createTestMapping(2, 0), "Filtered");
+    config.sdp.sourceAddress = "10.0.0.1";
+    for (const char* value : {"incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2",
+                              "excl IN IP4 * 10.0.0.66"}) {
+        const auto filter = SDPSourceFilter::parse(value);
+        REQUIRE(filter.has_value());
+        config.sdp.sourceFilters.push_back(*filter);
+    }
+
+    const std::string json = StreamConfigManager::configToJSON(config);
+    const auto read = StreamConfigManager::configFromJSON(json);
+    REQUIRE(read.has_value());
+    REQUIRE(read->sdp.sourceFilters.size() == 2);
+    CHECK(read->sdp.sourceFilters[0].toString() == "incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2");
+    CHECK(read->sdp.sourceFilters[1].toString() == "excl IN IP4 * 10.0.0.66");
+
+    // A file from before they were kept says where the stream came from and
+    // not that nobody else may send it, so it filters nothing.
+    std::string older = json;
+    const size_t at = older.find("\"sourceFilters\"");
+    REQUIRE(at != std::string::npos);
+    older.erase(at, older.find('\n', at) + 1 - at);
+
+    const auto unfiltered = StreamConfigManager::configFromJSON(older);
+    REQUIRE(unfiltered.has_value());
+    CHECK(unfiltered->sdp.sourceAddress == "10.0.0.1");
+    CHECK(unfiltered->sdp.sourceFilters.empty());
+
+    std::cout << "PASS" << std::endl;
+}
+
 //
 // Main Test Runner
 //

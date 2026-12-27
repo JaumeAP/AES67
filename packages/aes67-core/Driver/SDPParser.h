@@ -15,6 +15,31 @@
 namespace AES67 {
 
 //
+// Source filter (a=source-filter, RFC 4570)
+//
+// Which senders a destination address is to be taken from: only those listed
+// (incl), or all but those (excl).
+//
+struct SDPSourceFilter {
+    bool exclude{false};                // excl rather than incl
+    std::string addressTypes{"IP4"};    // IP4, IP6, or * for names
+    std::string destination;            // the c= address it is about, or *
+    std::vector<std::string> sources;
+
+    /// The value of the attribute, with or without the space most writers put
+    /// after its colon. Nothing when it is not a complete filter.
+    static std::optional<SDPSourceFilter> parse(const std::string& value);
+
+    /// The same value again, "incl IN IP4 239.69.83.171 192.168.1.100".
+    std::string toString() const;
+
+    /// Whether it says anything about a stream sent to this address.
+    bool appliesTo(const std::string& connectionAddress) const {
+        return destination == "*" || destination == connectionAddress;
+    }
+};
+
+//
 // SDP Session
 //
 // Represents a complete SDP session description for an AES67 audio stream
@@ -77,7 +102,13 @@ struct SDPSession {
     uint32_t framecount{0};          // 0 = derive from ptime
 
     // Source filter (a=source-filter)
-    std::string sourceAddress;      // Unicast source IP
+    //
+    // sourceAddress names a source, and is filled from more than a filter: a
+    // session this host originates, a stream description, a saved file. A
+    // receiver must not drop packets on its account, so what it filters by is
+    // the list below, which only an a=source-filter line ever fills.
+    std::string sourceAddress;      // Unicast source IP, the first of an incl list
+    std::vector<SDPSourceFilter> sourceFilters;  // The filters, as received
 
     // PTP timing (a=ts-refclk, a=mediaclk)
     int ptpDomain{0};               // -1 = no PTP

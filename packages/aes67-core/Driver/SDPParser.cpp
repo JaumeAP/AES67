@@ -410,18 +410,51 @@ bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& s
     }
 }
 
-bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
-    // Format: incl IN IP4 <dst-address> <src-list>
+std::optional<SDPSourceFilter> SDPSourceFilter::parse(const std::string& value) {
+    // Format: <incl|excl> IN <address-types> <dst-address> <src-list>
     // Example: incl IN IP4 239.69.83.171 192.168.1.100
-    // Note: SDP source-filter values often have a leading space after the colon
-    // (e.g., "a=source-filter: incl ..."), so trim before splitting to avoid
-    // an empty first token that shifts all indices.
-    auto parts = splitString(trim(value), ' ');
-    if (parts.size() >= 5) {
-        session.sourceAddress = parts[4];
-        return true;
+    // Read token by token, so that the space writers often leave after the
+    // colon ("a=source-filter: incl ...") shifts nothing.
+    std::istringstream tokens(value);
+    std::string mode, netType;
+    SDPSourceFilter filter;
+    if (!(tokens >> mode >> netType >> filter.addressTypes >> filter.destination)) {
+        return std::nullopt;
     }
-    return false;
+
+    if (mode == "excl") {
+        filter.exclude = true;
+    } else if (mode != "incl") {
+        return std::nullopt;
+    }
+
+    std::string source;
+    while (tokens >> source) filter.sources.push_back(source);
+    if (filter.sources.empty()) return std::nullopt;
+    return filter;
+}
+
+std::string SDPSourceFilter::toString() const {
+    std::string out = exclude ? "excl IN " : "incl IN ";
+    out += addressTypes;
+    out += ' ';
+    out += destination;
+    for (const std::string& source : sources) {
+        out += ' ';
+        out += source;
+    }
+    return out;
+}
+
+bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession& session) {
+    const auto filter = SDPSourceFilter::parse(value);
+    if (!filter) return false;
+
+    // Only incl names a source. An excl list used to be read the same way, and
+    // the one address the description asks not to hear became its sender.
+    if (!filter->exclude) session.sourceAddress = filter->sources.front();
+    session.sourceFilters.push_back(*filter);
+    return true;
 }
 
 bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& session) {
@@ -625,8 +658,18 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
     // direction
     attributes.push_back("a=" + session.direction);
 
-    // source-filter
-    if (!session.sourceAddress.empty()) {
+    // source-filter: the ones this session was described with, whole, and one
+    // for sourceAddress when none of them names it. A filter for some other
+    // destination says nothing about the one connection written here.
+    bool sourceNamed = false;
+    for (const SDPSourceFilter& filter : session.sourceFilters) {
+        if (!filter.appliesTo(session.connectionAddress)) continue;
+        attributes.push_back("a=source-filter: " + filter.toString());
+        sourceNamed = sourceNamed ||
+            (!filter.exclude && std::find(filter.sources.begin(), filter.sources.end(),
+                                          session.sourceAddress) != filter.sources.end());
+    }
+    if (!session.sourceAddress.empty() && !sourceNamed) {
         std::ostringstream sourceFilter;
         sourceFilter << "a=source-filter: incl IN IP4 "
                     << session.connectionAddress << " "
