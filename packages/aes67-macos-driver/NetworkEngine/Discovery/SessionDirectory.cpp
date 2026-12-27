@@ -5,6 +5,8 @@
 
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
+#include "Driver/SDPFields.h"
+
 #include <algorithm>
 #include <sstream>
 
@@ -26,28 +28,14 @@ bool DiscoveredSessionEntry::heardBy(DiscoverySource source) const {
 namespace {
 
 /// The `o=` line's fields, or an empty vector when there is no such line.
-/// Split on whitespace: RFC 4566 writes the six fields separated by single
-/// spaces, but a generator that used more than one should still be read.
 std::vector<std::string> originFields(const std::string& sdp) {
     std::istringstream lines(sdp);
     std::string line;
     while (std::getline(lines, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("o=", 0) != 0) continue;
-
-        std::istringstream fields(line.substr(2));
-        std::vector<std::string> parts;
-        std::string field;
-        while (fields >> field) parts.push_back(field);
-        return parts;
+        if (line.rfind("o=", 0) == 0) return SDPFields::fieldsOf(line.substr(2));
     }
     return {};
-}
-
-/// Whether a name says anything: not empty, and not the one space RFC 4566
-/// SS 5.3 writes for a session with no meaningful name.
-bool isMeaningful(const std::string& name) {
-    return name.find_first_not_of(' ') != std::string::npos;
 }
 
 } // namespace
@@ -85,7 +73,9 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         if (!entry.sessionDescription.empty()) {
             existing.sessionDescription = entry.sessionDescription;
         }
-        if (isMeaningful(entry.sessionName)) existing.sessionName = entry.sessionName;
+        if (SDPFields::isMeaningfulSessionName(entry.sessionName)) {
+            existing.sessionName = entry.sessionName;
+        }
         if (!entry.multicastAddress.empty()) existing.multicastAddress = entry.multicastAddress;
         if (entry.port != 0)                 existing.port = entry.port;
         if (!entry.sourceAddress.empty())    existing.sourceAddress = entry.sourceAddress;
@@ -96,11 +86,6 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
     DiscoveredSessionEntry fresh = entry;
     fresh.identity = identity;
     fresh.lastSeen = now;
-    // This list is what a person picks from, and nameless rows cannot be told
-    // apart; where the audio is can.
-    if (!isMeaningful(fresh.sessionName) && !fresh.multicastAddress.empty()) {
-        fresh.sessionName = fresh.multicastAddress + ":" + std::to_string(fresh.port);
-    }
     entries_.push_back(std::move(fresh));
 }
 
@@ -113,7 +98,17 @@ std::vector<DiscoveredSessionEntry> SessionDirectory::sessions(
                                       return now - entry.lastSeen > kSessionTimeout;
                                   }),
                    entries_.end());
-    return entries_;
+
+    // This list is what a person picks from, and nameless rows cannot be told
+    // apart; where the audio is can. Only in the copy handed out: an entry
+    // keeps the name it was announced with, and the address may still change.
+    std::vector<DiscoveredSessionEntry> listed = entries_;
+    for (DiscoveredSessionEntry& entry : listed) {
+        if (entry.multicastAddress.empty()) continue;
+        entry.sessionName =
+            SDPFields::sessionLabel(entry.sessionName, entry.multicastAddress, entry.port);
+    }
+    return listed;
 }
 
 bool SessionDirectory::forget(const std::string& identity) {

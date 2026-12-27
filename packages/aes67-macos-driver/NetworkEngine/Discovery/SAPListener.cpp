@@ -3,15 +3,14 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
-#include <charconv>
 #include <cstring>
 #include <mutex>
 #include <numeric>
-#include <sstream>
 #include <thread>
 #include <iostream>
 #include <vector>
 #include <algorithm>
+#include "Driver/SDPFields.h"
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/MulticastRejoiner.h"
 
@@ -290,14 +289,10 @@ namespace {
 /// The port of an SDP `m=` value, `<media> <port>[/<count>] <proto> <fmt>`,
 /// or 0 when what stands there is not one.
 int mediaPort(const std::string& value) {
-    std::istringstream fields(value);
-    std::string media, port;
-    fields >> media >> port;
-    uint16_t number = 0;
-    const char* const end = port.data() + port.size();
-    const auto [stop, failure] = std::from_chars(port.data(), end, number);
-    if (failure != std::errc{} || (stop != end && *stop != '/')) return 0;
-    return number;
+    const auto fields = SDPFields::fieldsOf(value);
+    if (fields.size() < 2) return 0;
+    const std::string port = SDPFields::splitOn(fields[1], '/').front();
+    return static_cast<int>(SDPFields::parseDecimal(port, 65535).value_or(0));
 }
 
 /// Pull the session name, connection address and media port out of an SDP
@@ -308,7 +303,7 @@ int mediaPort(const std::string& value) {
 /// opened. A description it refuses -- no rtpmap, an encoding this driver does
 /// not carry -- is still a session somebody announced, and is listed under the
 /// fields it does have, read from the same lines: the session's and the first
-/// audio media's. Taking every line left the last media's address and port.
+/// audio media's.
 void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
     if (const auto session = SDPParser::parseString(sdp)) {
         announcement.sessionName = session->sessionName;
@@ -355,7 +350,7 @@ bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b
                a.originatingSource == b.originatingSource &&
                a.originatingSourceV6 == b.originatingSourceV6;
     }
-    return a.sessionName.find_first_not_of(' ') != std::string::npos &&
+    return SDPFields::isMeaningfulSessionName(a.sessionName) &&
            a.sessionName == b.sessionName &&
            a.sourceAddress == b.sourceAddress;
 }
@@ -391,8 +386,7 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
 
     // Stable identity, present in both announcements and deletions:
     // Message ID Hash (bytes 2-3) and originating source, whose length the
-    // address type bit gives (RFC 2974 §3): reading four bytes whatever it
-    // said left the other twelve in front of the SDP.
+    // address type bit gives (RFC 2974 §3).
     // Needs the full header; below the minimum we can't identify
     // it, so leave the hash at 0 and let the name-based fallback apply.
     const bool sourceIsIPv6 = (sapHeader & 0x10) != 0;

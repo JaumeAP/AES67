@@ -306,8 +306,8 @@ TEST_CASE("An IPv6 originating source is sixteen bytes of header, not four") {
 }
 
 TEST_CASE("Two IPv6 announcers are two, and a deletion names one of them") {
-    // Same message id hash and the same leading address bytes, which is all
-    // that used to be looked at: a prefix shared by every host on the network.
+    // Same message id hash and the same leading address bytes: a prefix every
+    // host on the network shares, so only the whole address tells them apart.
     const SAPAnnouncement first = parse(buildSAPv6(kSDP, 1));
     const SAPAnnouncement second = parse(buildSAPv6(kSDP, 2));
     CHECK(first.originatingSource != second.originatingSource);

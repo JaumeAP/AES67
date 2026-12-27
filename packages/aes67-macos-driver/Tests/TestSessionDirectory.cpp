@@ -112,6 +112,19 @@ TEST_CASE("A session with no name is listed by where its audio is") {
     CHECK(directory.sessions().front().sessionName == "Studio Mic 1");
 }
 
+TEST_CASE("A session with no name is listed by where its audio is now") {
+    SessionDirectory directory;
+    directory.offer(entry(kSdp, DiscoverySource::SAP, " "));
+
+    DiscoveredSessionEntry moved = entry(kSdpUpdated, DiscoverySource::SAP, " ");
+    moved.multicastAddress = "239.69.0.2";
+    moved.port = 5006;
+    directory.offer(moved);
+
+    REQUIRE(directory.size() == 1);
+    CHECK(directory.sessions().front().sessionName == "239.69.0.2:5006");
+}
+
 TEST_CASE("Two different sessions stay two") {
     SessionDirectory directory;
     DiscoveredSessionEntry second = entry(kSdp, DiscoverySource::SAP, "Studio Mic 2");

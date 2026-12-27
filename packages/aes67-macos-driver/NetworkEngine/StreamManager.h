@@ -178,8 +178,7 @@ public:
     /// listed and given their NMOS ids by name, and a blank one shared by two
     /// of them would remove or re-point the wrong one.
     static std::string localNameFor(const SDPSession& sdp) {
-        return sdp.isNamed() ? sdp.sessionName
-                             : sdp.connectionAddress + ":" + std::to_string(sdp.port);
+        return SDPFields::sessionLabel(sdp.sessionName, sdp.connectionAddress, sdp.port);
     }
 
     /// Import an RX stream from an SDP file on disk.
