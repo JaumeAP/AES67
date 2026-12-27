@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstddef>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace AES67 {
@@ -21,8 +22,10 @@ namespace AES67 {
 class SAPSessionList {
 public:
     /// Backstop against a flood of one-shot sessions, whoever they claim to
-    /// come from. Expiry is the real mechanism.
-    static constexpr size_t kMost = 50;
+    /// come from. Expiry is the real mechanism. As many as the directory takes:
+    /// a live session pushed out of here is news at its next announcement, and
+    /// a stream then tries again a move that could not be made.
+    static constexpr size_t kMost = SessionDirectory::kMost;
 
     /// Files an announcement or a deletion. Gives whether it is news. A repeat,
     /// which announcers send indefinitely, is not: the description that is
@@ -47,17 +50,19 @@ public:
                 !saidOtherwiseSince(*existing);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
+            existing->isRepeat = true;  // in the list: heard more than once
             return !isRepeat;
         }
         sessions_.push_back(heard);
         if (sessions_.size() > kMost) {
-            // The LEAST-recently-seen entry, not the earliest-inserted: a live
-            // session that keeps refreshing must never be evicted ahead of a
-            // stale one.
-            sessions_.erase(std::min_element(sessions_.begin(), sessions_.end(),
-                                             [](const SAPAnnouncement& a, const SAPAnnouncement& b) {
-                                                 return a.lastSeen < b.lastSeen;
-                                             }));
+            // One heard only once, and of those the LEAST-recently-seen, not
+            // the earliest-inserted: a live session that keeps refreshing must
+            // never be evicted ahead of a stale one.
+            sessions_.erase(std::min_element(
+                sessions_.begin(), sessions_.end(),
+                [](const SAPAnnouncement& a, const SAPAnnouncement& b) {
+                    return std::tie(a.isRepeat, a.lastSeen) < std::tie(b.isRepeat, b.lastSeen);
+                }));
         }
         return true;
     }

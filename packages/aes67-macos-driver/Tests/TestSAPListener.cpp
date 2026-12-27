@@ -447,16 +447,25 @@ TEST_CASE("A repeat is what the host said last, said again") {
     }
 }
 
-TEST_CASE("Copies from a thousand hosts do not grow the list, nor push a live session out") {
+TEST_CASE("In a plant of 250 sessions a repeat is no news") {
+    SAPSessionList list;
+    const auto begun = std::chrono::steady_clock::now();
+    for (int i = 0; i < 1000; ++i) {
+        SAPAnnouncement heard = parse(buildSAP(kSDP), "192.168.1." + std::to_string(i % 250));
+        heard.lastSeen = begun + std::chrono::milliseconds(i);
+        REQUIRE(list.take(heard) == (i < 250));
+    }
+    CHECK(list.current(begun).size() == 250);
+}
+
+TEST_CASE("Copies from many hosts do not grow the list, nor push a live session out") {
     SAPSessionList list;
     SAPAnnouncement real = parse(buildSAP(kSDP), "192.168.1.50");
     const auto begun = real.lastSeen;
-    for (int i = 0; i < 1000; ++i) {
-        // The real one repeats itself as often as one in forty of them.
-        if (i % 40 == 0) {
-            real.lastSeen = begun + std::chrono::milliseconds(i);
-            list.take(real);
-        }
+    for (int i = 0; i < 2500; ++i) {
+        // Heard twice, and then not before all the others: a flood is faster
+        // than any announcer repeats itself.
+        if (i < 2) list.take(real);
         SAPAnnouncement copy = parse(buildSAP(kSDP), "198.51." + std::to_string(i / 250) + "." +
                                                          std::to_string(i % 250));
         copy.lastSeen = begun + std::chrono::milliseconds(i);
@@ -468,7 +477,7 @@ TEST_CASE("Copies from a thousand hosts do not grow the list, nor push a live se
         }));
     }
     // And all of them go when nobody repeats them.
-    CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(2)).empty());
+    CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(3)).empty());
 }
 
 TEST_CASE("Callbacks hear of a repeat, and that it is one") {

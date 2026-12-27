@@ -232,13 +232,25 @@ TEST_CASE("A session that stops being refreshed is swept") {
     CHECK(directory.sessions(start + std::chrono::seconds(301)).empty());
 }
 
-TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out") {
+TEST_CASE("A plant of 250 sessions is listed whole") {
     SessionDirectory directory;
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < 1000; ++i) {
+        DiscoveredSessionEntry one = entry(kSdp, DiscoverySource::SAP);
+        one.identity = "session " + std::to_string(i % 250);
+        directory.offer(one, start + std::chrono::milliseconds(i));
+        REQUIRE(directory.size() == static_cast<size_t>(std::min(i + 1, 250)));
+    }
+}
+
+TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out") {
+    SessionDirectory directory;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 2500; ++i) {
         const auto now = start + std::chrono::milliseconds(i);
-        // The real one repeats itself as often as one in forty of them.
-        if (i % 40 == 0) directory.offer(entry(kSdp, DiscoverySource::SAP), now);
+        // Heard twice, and then not before all the others: a flood is faster
+        // than any announcer repeats itself.
+        if (i < 2) directory.offer(entry(kSdp, DiscoverySource::SAP), now);
         DiscoveredSessionEntry once = entry(kSdp, DiscoverySource::SAP, "Once");
         once.identity = "once " + std::to_string(i);
         directory.offer(once, now);
@@ -252,7 +264,7 @@ TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out"
     directory.offer(entry(kSdp, DiscoverySource::SAP, "Later"), start);
     DiscoveredSessionEntry late = entry(kSdp, DiscoverySource::SAP, "Late");
     late.identity = "late";
-    directory.offer(late, start + std::chrono::seconds(302));
+    directory.offer(late, start + std::chrono::seconds(303));
     CHECK(directory.size() == 1);
 }
 

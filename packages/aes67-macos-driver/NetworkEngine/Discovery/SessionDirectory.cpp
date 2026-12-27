@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <tuple>
 
 namespace AES67 {
 
@@ -83,6 +84,7 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         if (isOthersCopy(existing, entry)) return;
 
         existing.lastSeen = now;
+        existing.isRepeat = true;
         for (DiscoverySource source : entry.sources) {
             if (!existing.heardBy(source)) existing.sources.push_back(source);
         }
@@ -113,7 +115,7 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         entries_.erase(std::min_element(
             entries_.begin(), entries_.end(),
             [](const DiscoveredSessionEntry& a, const DiscoveredSessionEntry& b) {
-                return a.lastSeen < b.lastSeen;
+                return std::tie(a.isRepeat, a.lastSeen) < std::tie(b.isRepeat, b.lastSeen);
             }));
     }
 }
