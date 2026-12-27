@@ -1,4 +1,5 @@
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -56,6 +57,7 @@ bool NetworkUtils::joinMulticastGroup(int sockfd, const std::string& multicastAd
     resolveMulticastInterface(interfaceName, mreq);
 
     // Join multicast group
+    hearOwnMulticastOnly(sockfd);
     if (setsockopt(sockfd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
         perror("Failed to join multicast group");
         return false;

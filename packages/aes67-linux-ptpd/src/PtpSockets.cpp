@@ -1,5 +1,6 @@
 #include "PtpSockets.h"
 
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "PtpWire.h"
 
 #include <arpa/inet.h>
@@ -104,6 +105,7 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
         return false;
     }
 
+    hearOwnMulticastOnly(fd);
     struct ip_mreqn join {};
     ::inet_pton(AF_INET, kPtpPrimaryGroup, &join.imr_multiaddr);
     join.imr_address.s_addr = interfaceAddress_;

@@ -1,6 +1,6 @@
 //
 // OwnMulticastOnly.h
-// AES67 macOS Driver - NetworkEngine
+// aes67_core - NetworkEngine
 //
 // A socket bound to a port hears the multicast groups it joined itself, on the
 // interfaces it joined them on, and no others.
@@ -11,6 +11,11 @@
 // differ in their group, so two receivers on one host each got both streams;
 // and a PTP slave heard the masters of a network it is not on.
 //
+// For the packages that open sockets on top of this library, and here because
+// it is the one they all link. Nothing of the library itself includes it: that
+// is what keeps the library free of sockets, and check-platform-free.sh checks
+// it.
+//
 #pragma once
 
 #include <netinet/in.h>
@@ -18,7 +23,8 @@
 
 namespace AES67 {
 
-/// To call on every socket that joins a group. Nothing to do where the option
+/// To call on every socket that is bound to a port others join groups on,
+/// whether it joins one itself or not. Nothing to do where the option
 /// does not exist.
 inline void hearOwnMulticastOnly(int fd) {
 #ifdef IP_MULTICAST_ALL

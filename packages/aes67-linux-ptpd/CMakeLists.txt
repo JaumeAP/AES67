@@ -128,6 +128,15 @@ if(BUILD_TESTS)
         endforeach()
         target_sources(TestOptions PRIVATE src/Options.cpp)
 
+        # The daemon's own sockets, which want root: labelled network, like the
+        # suite below that starts the daemon.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_executable(TestPtpSockets Tests/TestPtpSockets.cpp src/PtpSockets.cpp)
+            target_link_libraries(TestPtpSockets PRIVATE aes67_ptp_wire doctest_headers)
+            add_test(NAME PtpSockets COMMAND TestPtpSockets)
+            set_tests_properties(PtpSockets PROPERTIES LABELS "network" TIMEOUT 60)
+        endif()
+
         # What this daemon sends, against the rules of a real slave: the
         # RAVENNA ALSA kernel module, which arrives inside the
         # external/aes67-linux-daemon submodule -- a recursive checkout is
