@@ -103,7 +103,17 @@ void Service::tick(Clock::time_point now) {
     // join again when it is back. Another place is another matter.
     NetworkPlace place = parts_.placeOf(settings_.interfaceName);
     if (!place.address.empty() && place != place_) {
-        stopNetwork();
+        if (place.address == place_.address) {
+            // The same adapter, put back: every socket has to be opened again.
+            // What was heard over SAP still holds, and may not be repeated for
+            // minutes, so the book stays (its listener joins its groups again
+            // by itself) and each receiver keeps its session.
+            senders_.clear();
+            clock_.reset();
+            for (const auto& receiver : receivers_) receiver->restart();
+        } else {
+            stopNetwork();
+        }
         place_ = std::move(place);
         startNetwork();
     }

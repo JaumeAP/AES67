@@ -36,6 +36,9 @@ public:
 
     void tick(Clock::time_point now);
 
+    /// The next tick() receives the same session on a new socket.
+    void restart();
+
     const ReceiverSettings& settings() const { return settings_; }
     StreamStatus status() const;
 

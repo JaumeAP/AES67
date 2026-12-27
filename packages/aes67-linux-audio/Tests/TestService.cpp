@@ -551,6 +551,49 @@ TEST_CASE("An interface without an address is waited for") {
     CHECK(service.status().senders[0].packets > 1000);
 }
 
+TEST_CASE("What was heard over SAP is kept when an adapter is put back with its address") {
+    // It is announced once, as if the next time were minutes away.
+    Bench bench;
+    ReceiverSettings back = receiver("Back", "Kept", {{0, 0}});
+    back.describedBy = DescribedBy::Session;
+    bench.settings.receivers = {back};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    tick();
+
+    std::string packet{"\x20\x00\x12\x34\x7F\x00\x00\x01", 8};  // RFC 2974 sec 3
+    packet += SDPParser::generate(
+        describeSender(sender("Kept", "239.255.80.22", {0}), "127.0.0.1", 0, kGrandmaster, 1));
+    const int announcer = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(announcer >= 0);
+    in_addr loopback{};
+    loopback.s_addr = htonl(INADDR_LOOPBACK);
+    ::setsockopt(announcer, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback));
+    sockaddr_in group{};
+    group.sin_family = AF_INET;
+    group.sin_port = htons(9875);
+    group.sin_addr.s_addr = htonl(0xEFFFFFFF);
+    (void)::sendto(announcer, packet.data(), packet.size(), 0,
+                   reinterpret_cast<const sockaddr*>(&group), sizeof(group));
+    ::close(announcer);
+    if (!within(3.0, tick, [&] {
+            return stateOf(service.status().receivers, "Back") == "silent";
+        })) {
+        MESSAGE("no multicast over the loopback on this host; nothing was checked");
+        return;
+    }
+
+    bench.index = 8;
+    tick();
+    CHECK_FALSE(within(1.0, tick, [&] {
+        return stateOf(service.status().receivers, "Back") != "silent";
+    }));
+    // Another address is another network, whose sessions are not known yet.
+    bench.address = "192.0.2.77";
+    tick();
+    CHECK(stateOf(service.status().receivers, "Back") == "waiting");
+}
+
 TEST_CASE("An adapter that is put back is another interface, whatever its address") {
     Bench bench;
     bench.settings.senders = {sender("One", "239.255.80.19", {0})};

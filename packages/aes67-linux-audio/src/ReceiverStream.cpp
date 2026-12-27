@@ -52,6 +52,11 @@ void ReceiverStream::stop() {
     playback_.reset();
 }
 
+void ReceiverStream::restart() {
+    stop();
+    nextStart_ = {};
+}
+
 std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) const {
     if (!SDPFields::isIPv4Literal(session.connectionAddress)) {
         return "it is sent to \"" + session.connectionAddress +
