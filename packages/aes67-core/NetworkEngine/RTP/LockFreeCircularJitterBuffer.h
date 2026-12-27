@@ -29,7 +29,6 @@ struct LockFreeBufferPacket {
     uint8_t data[1500]{}; // Standard max Ethernet frame size
     std::atomic<size_t> length{0};
     std::atomic<uint64_t> position{0};
-    std::atomic<uint64_t> presentationTime{0};
     std::atomic<uint64_t> arrivalTime{0};
     std::atomic<SlotState> state{SlotState::EMPTY};  // Single atomic state for lock-free coordination
 
@@ -61,8 +60,7 @@ public:
     /// before it can never be asked for again -- it came just too late -- and
     /// the slot it holds is given to the new one.
     bool addPacket(const uint8_t* packetData, size_t packetLength,
-                   uint64_t position, uint64_t presentationTime,
-                   uint64_t playing);
+                   uint64_t position, uint64_t playing);
 
     /// Takes the packet at this position, if the slot it indexes holds that
     /// packet and it fits. Called from the audio thread.
@@ -74,11 +72,8 @@ public:
     /// alone: the network thread is a buffer ahead, and that packet is still
     /// to be played.
     bool getNextPacket(uint8_t* outputBuffer, size_t bufferSize,
-                       size_t& outputLength, uint64_t& presentationTime,
-                       uint64_t position);
+                       size_t& outputLength, uint64_t position);
 
-    // Get buffer statistics
-    size_t getBufferedPacketCount() const;
     size_t getMaxBufferSize() const { return bufferSize_; }
 
     // Reset the buffer
@@ -105,7 +100,6 @@ private:
     // Statistics
     std::atomic<size_t> totalPackets_{0};
     std::atomic<size_t> droppedPackets_{0};
-    std::atomic<size_t> validPackets_{0};
 
     // Packet pool for memory management
     LockFreePacketPool packetPool_;

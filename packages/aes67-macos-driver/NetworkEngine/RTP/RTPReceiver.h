@@ -199,9 +199,6 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<int64_t> lastPacketTimeNs_{0};
 
-    // RTP timestamp wraparound tracking
-    std::atomic<uint32_t> firstTimestamp_{0};
-
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;
 

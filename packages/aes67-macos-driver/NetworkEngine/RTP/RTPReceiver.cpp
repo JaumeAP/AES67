@@ -50,12 +50,11 @@ RTPReceiver::RTPReceiver(
         prefillPacketCount_ = std::max<size_t>(packets, 1); // a zero cushion starves immediately
 
         // The cushion is counted in packets of jitter buffer, so it cannot be
-        // deeper than the buffer has slots: the pre-fill gate below waits for
-        // getBufferedPacketCount() to reach this number, and a number the
-        // buffer can never hold is a gate that never opens -- permanent
-        // silence, with nothing logged. Two independently valid settings got
-        // there: 4800 samples of playout delay on a 125 us stream needs 800
-        // packets, against a 256-slot default buffer.
+        // deeper than the buffer has slots: the packets past the last slot
+        // would be turned away while the cushion waited for them. Two
+        // independently valid settings get there: 4800 samples of playout
+        // delay on a 125 us stream needs 800 packets, against a 256-slot
+        // default buffer.
         const size_t capacity = jitterBuffer_.getMaxBufferSize();
         if (prefillPacketCount_ > capacity) {
             AES67_LOGF("RTPReceiver: playout delay of %u samples needs %zu packets of cushion "
@@ -367,7 +366,6 @@ void RTPReceiver::consumeLoop() {
     // cushion build up again there.
 
     size_t outputLength = 0;
-    uint64_t presentationTime = 0;
 
     // While the cushion fills, at the start and at every new run, Core Audio
     // reads empty ring buffers and fills silence (existing AES67IOHandler
@@ -402,7 +400,6 @@ void RTPReceiver::consumeLoop() {
             jitterReadBuffer_,
             sizeof(jitterReadBuffer_),
             outputLength,
-            presentationTime,
             step.position
         );
 
@@ -518,29 +515,9 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
 
     const bool newRun = place.verdict == RTP::SequenceTracker::Verdict::Restart;
 
-    // Calculate presentation time from RTP timestamp delta (wraparound-safe)
-    // RTP timestamps are 32-bit and wrap every ~24h at 48kHz.
-    // We track the delta from the first timestamp to avoid overflow when
-    // multiplying by 1e9, and to correctly handle 32-bit wraparound.
-    uint64_t presentationTime = 0;
-    if (sdp_.sampleRate > 0) {
-        // The first packet ever is a new run too, so the baseline is always set
-        if (!newRun) {
-            // Wraparound-safe delta: unsigned subtraction handles 32-bit wrap
-            uint32_t delta = timestamp - firstTimestamp_.load(std::memory_order_relaxed);
-            // delta is at most 2^32-1 (~4.29e9). At 384kHz that's ~11184s.
-            // 4.29e9 * 1e9 = 4.29e18 < UINT64_MAX (1.84e19), so no overflow.
-            presentationTime = (static_cast<uint64_t>(delta) * 1000000000ULL) / sdp_.sampleRate;
-        } else {
-            // First packet of a run — record baseline timestamp
-            firstTimestamp_.store(timestamp, std::memory_order_relaxed);
-            presentationTime = 0;
-        }
-    }
-
     // Add packet to jitter buffer (lock-free operation)
     // The jitter buffer will handle reordering based on positions
-    if (!jitterBuffer_.addPacket(payload, payloadSize, place.position, presentationTime, playing)) {
+    if (!jitterBuffer_.addPacket(payload, payloadSize, place.position, playing)) {
         // Jitter buffer full or slot already occupied
         stats_.overruns.fetch_add(1, std::memory_order_relaxed);
     }

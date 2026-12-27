@@ -41,8 +41,7 @@ LockFreeCircularJitterBuffer::LockFreeCircularJitterBuffer(size_t depth)
 LockFreeCircularJitterBuffer::~LockFreeCircularJitterBuffer() = default;
 
 bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t packetLength,
-                                          uint64_t position, uint64_t presentationTime,
-                                          uint64_t playing) {
+                                          uint64_t position, uint64_t playing) {
     // Get the buffer index based on the position
     size_t index = getIndex(position);
     LockFreeBufferPacket& slot = buffer_[index];
@@ -50,7 +49,6 @@ bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t p
     // Try to atomically transition from EMPTY to WRITING
     // This gives us exclusive write access to the slot
     SlotState expected = SlotState::EMPTY;
-    bool replaces = false;
     if (!slot.state.compare_exchange_strong(expected, SlotState::WRITING,
                                             std::memory_order_acquire,
                                             std::memory_order_relaxed)) {
@@ -59,11 +57,11 @@ bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t p
         // one that writes a position, so reading it here is reading our own,
         // and taking the slot is still a compare-and-swap, which the reader
         // loses or wins whole.
-        replaces = expected == SlotState::READY &&
-                   slot.position.load(std::memory_order_relaxed) < playing &&
-                   slot.state.compare_exchange_strong(expected, SlotState::WRITING,
-                                                      std::memory_order_acquire,
-                                                      std::memory_order_relaxed);
+        const bool replaces = expected == SlotState::READY &&
+                              slot.position.load(std::memory_order_relaxed) < playing &&
+                              slot.state.compare_exchange_strong(expected, SlotState::WRITING,
+                                                                 std::memory_order_acquire,
+                                                                 std::memory_order_relaxed);
         if (!replaces) {
             // We cannot write to it, so drop this packet
             droppedPackets_.fetch_add(1, std::memory_order_relaxed);
@@ -83,7 +81,6 @@ bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t p
     // Update metadata fields (no memory ordering needed here - state transition handles it)
     slot.length.store(copySize, std::memory_order_relaxed);
     slot.position.store(position, std::memory_order_relaxed);
-    slot.presentationTime.store(presentationTime, std::memory_order_relaxed);
 
     // Get current time for arrival time tracking
     auto now = std::chrono::high_resolution_clock::now();
@@ -91,16 +88,7 @@ bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t p
         now.time_since_epoch()).count();
     slot.arrivalTime.store(arrivalTime, std::memory_order_relaxed);
 
-    // Count the packet BEFORE publishing the slot, not after. Every consumer
-    // decrement happens after a successful READY -> READING transition, so if
-    // the slot became visible first the consumer could take it in the gap and
-    // decrement a counter still holding zero -- validPackets_ is a size_t, so
-    // that wraps to SIZE_MAX and getBufferedPacketCount() reports a full
-    // buffer until the producer closes the window. Counting first can only
-    // ever overcount by the packets in flight, which costs a consumer CAS that
-    // fails and returns false. One that replaces another was counted already.
     totalPackets_.fetch_add(1, std::memory_order_relaxed);
-    if (!replaces) validPackets_.fetch_add(1, std::memory_order_relaxed);
 
     // Transition from WRITING to READY with release semantics
     // This makes all the data writes visible to readers
@@ -110,9 +98,7 @@ bool LockFreeCircularJitterBuffer::addPacket(const uint8_t* packetData, size_t p
 }
 
 bool LockFreeCircularJitterBuffer::getNextPacket(uint8_t* outputBuffer, size_t bufferSize,
-                                                 size_t& outputLength,
-                                                 uint64_t& presentationTime,
-                                                 uint64_t position) {
+                                                 size_t& outputLength, uint64_t position) {
     // Get the buffer index based on the position
     size_t index = getIndex(position);
     LockFreeBufferPacket& slot = buffer_[index];
@@ -135,7 +121,7 @@ bool LockFreeCircularJitterBuffer::getNextPacket(uint8_t* outputBuffer, size_t b
 
     if (storedPosition > position) {
         // The writer is a whole buffer ahead and this packet's turn is still
-        // to come. Put it back as it was, count and all.
+        // to come. Put it back as it was.
         slot.state.store(SlotState::READY, std::memory_order_release);
         return false;
     }
@@ -143,10 +129,8 @@ bool LockFreeCircularJitterBuffer::getNextPacket(uint8_t* outputBuffer, size_t b
     // Check if it matches the position asked for
     if (storedPosition != position) {
         // Wrong packet in this slot (stale from a previous wrap-around).
-        // The slot held a valid packet that was counted in validPackets_,
-        // so we must decrement before releasing the slot back to EMPTY.
+        // Release the slot back to EMPTY.
         slot.state.store(SlotState::EMPTY, std::memory_order_release);
-        validPackets_.fetch_sub(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -157,27 +141,18 @@ bool LockFreeCircularJitterBuffer::getNextPacket(uint8_t* outputBuffer, size_t b
     if (storedLength > bufferSize) {
         // Can't use this packet - release the slot back to EMPTY
         slot.state.store(SlotState::EMPTY, std::memory_order_release);
-        validPackets_.fetch_sub(1, std::memory_order_relaxed);
         return false;
     }
 
     // Copy data to output buffer (safe because state is READING)
     std::memcpy(outputBuffer, slot.data, storedLength);
     outputLength = storedLength;
-    presentationTime = slot.presentationTime.load(std::memory_order_acquire);
 
     // Transition from READING to EMPTY with release semantics
     // This makes the slot available for writing again
     slot.state.store(SlotState::EMPTY, std::memory_order_release);
 
-    // Update statistics
-    validPackets_.fetch_sub(1, std::memory_order_relaxed);
-
     return true;
-}
-
-size_t LockFreeCircularJitterBuffer::getBufferedPacketCount() const {
-    return validPackets_.load(std::memory_order_acquire);
 }
 
 void LockFreeCircularJitterBuffer::reset() {
@@ -189,7 +164,6 @@ void LockFreeCircularJitterBuffer::reset() {
     // Reset statistics
     totalPackets_.store(0, std::memory_order_relaxed);
     droppedPackets_.store(0, std::memory_order_relaxed);
-    validPackets_.store(0, std::memory_order_relaxed);
 }
 
 } // namespace AES67
