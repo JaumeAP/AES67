@@ -470,14 +470,9 @@ bool NMOSRegistrationClient::postNode() {
     versionNow(seconds, nanos);
 
     HTTPClient client(registry.host, registry.port);
-    const HTTPResponse response = client.post(registrationPath(registry.apiVersion),
-                                              buildRegistrationBody(node, seconds, nanos),
-                                              "application/json");
-
-    if (!response.error.empty()) {
-        registered_.store(false, std::memory_order_relaxed);
-        return false;
-    }
+    HTTPResponse response = client.post(registrationPath(registry.apiVersion),
+                                        buildRegistrationBody(node, seconds, nanos),
+                                        "application/json");
 
     // 201 is a new registration. 200 is the registry saying it already holds
     // this id, which IS-04 sec 4.2 does not let a node simply accept: what it
@@ -487,17 +482,23 @@ bool NMOSRegistrationClient::postNode() {
     if (response.status == 200) {
         HTTPClient remover(registry.host, registry.port);
         (void)remover.del(registrationPath(registry.apiVersion) + "/nodes/" + node.id);
-        const HTTPResponse again = client.post(registrationPath(registry.apiVersion),
-                                               buildRegistrationBody(node, seconds, nanos),
-                                               "application/json");
-        const bool retook = again.error.empty() && again.status == 201;
-        registered_.store(retook, std::memory_order_relaxed);
-        return retook;
+        response = client.post(registrationPath(registry.apiVersion),
+                               buildRegistrationBody(node, seconds, nanos), "application/json");
     }
 
+    // A status of 0 is an exchange that failed.
     const bool accepted = response.status == 201;
     registered_.store(accepted, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(mutex_);
+    refusal_ = accepted                    ? std::string{}
+               : !response.error.empty() ? response.error
+                                         : "HTTP " + std::to_string(response.status);
     return accepted;
+}
+
+std::string NMOSRegistrationClient::lastRefusal() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return refusal_;
 }
 
 bool NMOSRegistrationClient::registerWith(const NMOSRegistry& registry) {
