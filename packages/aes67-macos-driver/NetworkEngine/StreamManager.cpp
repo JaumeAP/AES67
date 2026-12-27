@@ -594,7 +594,9 @@ bool StreamManager::exportSDPFile(const StreamID& id, const std::string& filepat
     }
 
     // Generate SDP content
-    std::string sdpContent = SDPParser::generate(it->second.sdp);
+    const std::string sdpContent = it->second.isTransmit
+        ? SDPParser::generate(it->second.sdp)
+        : SDPParser::generateReceived(it->second.sdp);
     if (sdpContent.empty()) {
         return false;
     }

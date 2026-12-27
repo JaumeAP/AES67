@@ -106,6 +106,46 @@ TEST_CASE("Only an a=source-filter line makes a filter") {
     CHECK(SDPParser::fromStreamInfo(SDPParser::toStreamInfo(own)).sourceFilters.empty());
 }
 
+TEST_CASE("The filter mode is read whatever its case") {
+    // RFC 5234 sec 2.3: a literal of the grammar is case-insensitive, and
+    // RFC 4570's "incl" and "excl" are two of them.
+    const auto session = parseWithFilters("a=source-filter: INCL IN IP4 239.69.83.171 10.0.0.1\r\n"
+                                          "a=source-filter: Excl IN IP4 239.69.83.171 10.0.0.66\r\n");
+    REQUIRE(session);
+    REQUIRE(session->sourceFilters.size() == 2);
+    CHECK(session->sourceFilters[0].toString() == "incl IN IP4 239.69.83.171 10.0.0.1");
+    CHECK(session->sourceFilters[1].toString() == "excl IN IP4 239.69.83.171 10.0.0.66");
+}
+
+TEST_CASE("An unknown source is not written as a filter") {
+    // 0.0.0.0 is an interface nobody could name, and no packet comes from it:
+    // a filter for it would refuse the whole stream.
+    SDPSession own = SDPParser::createDefaultTxSession(
+        "Studio A", "0.0.0.0", "239.69.83.171", 5004, 2, 48000);
+    CHECK(SDPParser::generate(own).find("source-filter") == std::string::npos);
+
+    // Once the origin is known, that is the source.
+    own.originAddress = "192.168.1.100";
+    SDPParser::nameOwnSource(own);
+    CHECK(SDPParser::generate(own).find("a=source-filter: incl IN IP4 239.69.83.171 192.168.1.100\r\n") !=
+          std::string::npos);
+}
+
+TEST_CASE("A stream we receive is described with the filters it came with and no other") {
+    auto session = parseWithFilters("");
+    REQUIRE(session);
+    session->sourceAddress = "192.168.1.100";   // as an older saved file has it
+    CHECK(SDPParser::generateReceived(*session).find("source-filter") == std::string::npos);
+
+    const std::string line = "a=source-filter: incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2\r\n";
+    const auto filtered = parseWithFilters(line);
+    REQUIRE(filtered);
+    CHECK(SDPParser::generateReceived(*filtered).find(line) != std::string::npos);
+
+    // Control: our own stream does say where it comes from (RFC 4570 sec 3).
+    CHECK(SDPParser::generate(*session).find("source-filter") != std::string::npos);
+}
+
 TEST_CASE("A source filter with a part missing is refused") {
     CHECK_FALSE(SDPSourceFilter::parse(""));
     CHECK_FALSE(SDPSourceFilter::parse("incl IN IP4 239.69.83.171"));

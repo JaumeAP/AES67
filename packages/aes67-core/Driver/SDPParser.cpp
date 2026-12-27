@@ -8,6 +8,7 @@
 
 #include "NetworkEngine/RTP/RTPHeader.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -31,6 +32,12 @@ std::string formatPTimeMs(uint32_t ptimeUs) {
         if (!out.empty() && out.back() == '.') out.pop_back();
     }
     return out;
+}
+
+/// 0.0.0.0 stands for an interface nobody could name. No packet comes from it,
+/// so a filter for it would refuse the stream it describes.
+bool namesASource(const std::string& address) {
+    return !address.empty() && address != "0.0.0.0";
 }
 
 } // namespace
@@ -422,6 +429,9 @@ std::optional<SDPSourceFilter> SDPSourceFilter::parse(const std::string& value) 
         return std::nullopt;
     }
 
+    // The literals of the grammar are case-insensitive (RFC 5234 sec 2.3)
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (mode == "excl") {
         filter.exclude = true;
     } else if (mode != "incl") {
@@ -544,7 +554,7 @@ constexpr const char* kCRLF = "\r\n";
 }  // namespace
 
 void SDPParser::nameOwnSource(SDPSession& session) {
-    if (!session.sourceAddress.empty()) return;
+    if (namesASource(session.sourceAddress)) return;
     if (session.originAddress.empty()) return;
     // 224.0.0.0/4, read off the first octet by hand: this file is part of the
     // platform-free core and inet_pton would drag a socket header in. A
@@ -599,6 +609,11 @@ std::string SDPParser::generate(const SDPSession& session) {
     }
 
     return sdp.str();
+}
+
+std::string SDPParser::generateReceived(SDPSession session) {
+    session.sourceAddress.clear();
+    return generate(session);
 }
 
 std::string SDPParser::generateOriginLine(const SDPSession& session) {
@@ -675,7 +690,7 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
             (!filter.exclude && std::find(filter.sources.begin(), filter.sources.end(),
                                           session.sourceAddress) != filter.sources.end());
     }
-    if (!session.sourceAddress.empty() && !sourceNamed) {
+    if (namesASource(session.sourceAddress) && !sourceNamed) {
         SDPSourceFilter own;
         own.destination = session.connectionAddress;
         own.sources = {session.sourceAddress};

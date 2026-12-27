@@ -163,6 +163,11 @@ public:
     //
     static std::string generate(const SDPSession& session);
 
+    /// The same for a stream this host receives: its filters are the ones it
+    /// was described with. Naming sourceAddress as well, as generate() does
+    /// for a stream of our own, would report a filter nobody applies.
+    static std::string generateReceived(SDPSession session);
+
     /// Names this host as the source of a description it originates.
     ///
     /// RFC 4570 sec 3 asks a description with a multicast destination to say
@@ -176,7 +181,7 @@ public:
     /// a single address, and a sender transmitting from something other than
     /// the address in its o= line would then be filtered out on the wire.
     /// Does nothing when the destination is not multicast, or when the
-    /// description already names a source.
+    /// description already names a source other than 0.0.0.0.
     static void nameOwnSource(SDPSession& session);
 
     //

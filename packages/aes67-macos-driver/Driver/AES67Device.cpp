@@ -999,7 +999,7 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
         receiver.label = sdp.sessionName;
         receiver.multicastAddress = sdp.connectionAddress;
         receiver.port = sdp.port;
-        receiver.sdp = SDPParser::generate(sdp);
+        receiver.sdp = SDPParser::generateReceived(sdp);
         {
             // Whose stream this is: kept from the patch that pointed the
             // receiver here, because the stream itself carries an address
