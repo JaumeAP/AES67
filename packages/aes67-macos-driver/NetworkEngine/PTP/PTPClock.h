@@ -14,6 +14,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <deque>
 
 // Forward declarations (in AES67 namespace, defined later)
@@ -88,6 +89,11 @@ public:
 
     // Get current PTP time (nanoseconds)
     uint64_t getTime() const;
+
+    /// PTP time in nanoseconds, or nothing while not locked. The lock and the
+    /// offset are one answer here: isLocked() and then getTime() can give the
+    /// local time for a clock that was locked when asked.
+    std::optional<uint64_t> getLockedTime() const;
 
     // Get PTP time in microseconds
     uint64_t getTimeMicroseconds() const;
@@ -265,6 +271,11 @@ public:
 
     // Get time for specific domain (or fallback if not available)
     uint64_t getTimeForDomain(int domain);
+
+    /// PTP time of a domain, or nothing: PTP off, no clock for the domain, or
+    /// one that is not locked. Never blocks, so an audio thread may ask; while
+    /// another thread holds the list of clocks the answer is nothing as well.
+    std::optional<uint64_t> getLockedTimeForDomain(int domain) const;
 
     // Get fallback local time
     uint64_t getLocalTime() const;

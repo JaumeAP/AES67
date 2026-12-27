@@ -192,6 +192,13 @@ uint64_t PTPClock::getTime() const {
     return localTime;
 }
 
+std::optional<uint64_t> PTPClock::getLockedTime() const {
+    if (!ptpdInterface_) return std::nullopt;
+    const auto& state = ptpdInterface_->getState();
+    if (!state.isLocked.load()) return std::nullopt;
+    return localClock_->getTime() + static_cast<uint64_t>(state.masterOffsetNs.load());
+}
+
 uint64_t PTPClock::getTimeMicroseconds() const {
     return getTime() / 1000;
 }
@@ -599,6 +606,16 @@ uint64_t PTPClockManager::getTimeForDomain(int domain) {
 
     // Fallback to local clock if PTP not available or not locked
     return fallbackClock_->getTime();
+}
+
+std::optional<uint64_t> PTPClockManager::getLockedTimeForDomain(int domain) const {
+    if (!globalEnabled_) return std::nullopt;
+
+    const std::unique_lock<std::mutex> lock(clocksMutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return std::nullopt;
+
+    const auto it = clocks_.find(domain);
+    return it != clocks_.end() ? it->second->getLockedTime() : std::nullopt;
 }
 
 uint64_t PTPClockManager::getLocalTime() const {

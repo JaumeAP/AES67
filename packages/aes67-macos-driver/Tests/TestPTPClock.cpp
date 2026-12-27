@@ -258,8 +258,19 @@ TEST_CASE("PTP Clock Manager Remove Clock") {
     PTPClockManager& mgr = PTPClockManager::getInstance();
 
     // Create clock for domain 99
+    // Asking for the time of a domain does not make it a clock.
+    CHECK_FALSE(mgr.getLockedTimeForDomain(99).has_value());
+    const std::vector<int> before = mgr.getActiveDomains();
+    CHECK(std::find(before.begin(), before.end(), 99) == before.end());
+
     auto clock = mgr.getClockForDomain(99);
     CHECK(clock != nullptr);
+
+    // No master answers on this domain, so there is no PTP time to give --
+    // where getTimeForDomain() gives the local clock instead.
+    CHECK_FALSE(clock->getLockedTime().has_value());
+    CHECK_FALSE(mgr.getLockedTimeForDomain(99).has_value());
+    CHECK(mgr.getTimeForDomain(99) > 0);
 
     // Remove it
     mgr.removeClock(99);

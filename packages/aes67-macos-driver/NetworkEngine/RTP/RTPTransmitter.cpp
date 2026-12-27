@@ -7,6 +7,7 @@
 #include "RTPTransmitter.h"
 #include "SimpleRTP.h"
 #include "PCMCodec.h"
+#include "NetworkEngine/PTP/PTPTime.h"
 #include "NetworkEngine/RTP/MediaClock.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "Driver/DebugLog.h"
@@ -14,20 +15,9 @@
 #include <random>
 #include <chrono>
 #include <cerrno>
-#include <ctime>
 #include <utility>
 
 namespace AES67 {
-
-namespace {
-
-uint64_t realtimeNs() {
-    struct timespec now{};
-    clock_gettime(CLOCK_REALTIME, &now);
-    return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + static_cast<uint64_t>(now.tv_nsec);
-}
-
-} // namespace
 
 RTPTransmitter::RTPTransmitter(
     const SDPSession& sdp,
@@ -44,7 +34,7 @@ RTPTransmitter::RTPTransmitter(
     , networkInterface_(networkInterface)
     , sourcePort_(sourcePort)
     , dscp_(dscp)
-    , referenceClock_(referenceClock ? std::move(referenceClock) : ReferenceClock(realtimeNs))
+    , referenceClock_(std::move(referenceClock))
 {
     // See RTPReceiver: Statistics holds atomics, so memset over it is undefined
     // behaviour. reset() stores zero into each counter.
@@ -98,6 +88,9 @@ RTPTransmitter::RTPTransmitter(
     const uint64_t intervalUs =
         (static_cast<uint64_t>(samplesPerPacket_) * 1000000ULL) / std::max<uint32_t>(sdp_.sampleRate, 1);
     packetInterval_ = std::chrono::microseconds(std::max<uint64_t>(intervalUs, 1));
+
+    timestamp_ = RTP::SenderTimestamp(sdp_.sampleRate, samplesPerPacket_,
+                                      MediaClock::directOffset(sdp_.mediaClockType));
 }
 
 RTPTransmitter::~RTPTransmitter() {
@@ -139,13 +132,17 @@ bool RTPTransmitter::start() {
     // Record start time for precise packet timing, and next to it what the
     // media clock shows. a=mediaclk:direct ties the RTP timestamp to the
     // reference clock (RFC 7273 sec 5.2), so the first packet carries the
-    // clock's own sample count and not zero; from there each packet adds its
-    // samples. Asked first: it may wait for a lock, and the first packet
-    // leaves at startTime_.
-    const uint64_t referenceNs = referenceClock_();
+    // clock's own sample count; from there each packet adds its samples, and
+    // transmitLoop() takes it from the clock again when that is called for.
+    const std::optional<uint64_t> referenceNs =
+        referenceClock_ ? referenceClock_() : std::nullopt;
     startTime_ = std::chrono::steady_clock::now();
-    timestamp_ = MediaClock::rtpTimestampAt(referenceNs, sdp_.sampleRate,
-                                            MediaClock::directOffset(sdp_.mediaClockType));
+    timestamp_.start(referenceNs, ptpSystemTimeNs());
+    timestampChanges_.store(0, std::memory_order_relaxed);
+    if (referenceClock_ && !referenceNs) {
+        AES67_LOGF("RTPTransmitter::start: the reference clock is not locked; RTP timestamps "
+                   "follow the system clock until it is (stream=%s)", sdp_.sessionName.c_str());
+    }
 
     // Start transmit thread (elevated priority to prevent audio dropouts)
     running_ = true;
@@ -170,6 +167,15 @@ void RTPTransmitter::stop() {
 
     if (transmitThread_.joinable()) {
         transmitThread_.join();
+    }
+
+    // Said here because the log writes a file, and the thread that took the
+    // timestamps may not.
+    if (const uint32_t changes = timestampChanges_.load(std::memory_order_relaxed)) {
+        AES67_LOGF("RTPTransmitter: RTP timestamp taken from the reference clock again %u times "
+                   "while sending, the last by %lld samples (stream=%s)",
+                   changes, static_cast<long long>(timestamp_.correction()),
+                   sdp_.sessionName.c_str());
     }
 
     rtpSocket_.close();
@@ -232,6 +238,7 @@ void RTPTransmitter::transmitLoop() {
     while (running_) {
         // Wait until next transmit time (precise 1ms intervals)
         std::this_thread::sleep_until(nextTransmitTime);
+        if (referenceClock_ && timestamp_.checkDue()) followReferenceClock(nextTransmitTime);
         uint64_t stepNs = exact.wholeNs;
         remainderCarry += exact.remainder;
         if (sdp_.sampleRate > 0 && remainderCarry >= sdp_.sampleRate) {
@@ -265,13 +272,28 @@ void RTPTransmitter::transmitLoop() {
         }
 
         // Send RTP packet
-        sendPacket(payload, payloadSize, timestamp_);
+        sendPacket(payload, payloadSize, timestamp_.current());
 
         // Update timestamp (increment by samples per packet)
-        timestamp_ += samplesPerPacket;
+        timestamp_.advance();
 
         // Update statistics
         stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
+    }
+}
+
+void RTPTransmitter::followReferenceClock(std::chrono::steady_clock::time_point due) {
+    std::optional<uint64_t> referenceNs = referenceClock_();
+    if (referenceNs) {
+        // What the clock showed when this packet was due, not when this thread
+        // got to run: a late wake-up is not a step.
+        const auto late = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - due).count();
+        const uint64_t lateNs = late > 0 ? static_cast<uint64_t>(late) : 0;
+        referenceNs = *referenceNs > lateNs ? *referenceNs - lateNs : 0;
+    }
+    if (timestamp_.check(referenceNs) != RTP::SenderTimestamp::Change::None) {
+        timestampChanges_.fetch_add(1, std::memory_order_relaxed);
     }
 }
 

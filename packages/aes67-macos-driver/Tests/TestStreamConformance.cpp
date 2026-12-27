@@ -21,6 +21,7 @@
 #include "NetworkEngine/RTP/SimpleRTP.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "Shared/RingBuffer.hpp"
+#include "Tests/support/RingBuffers.h"
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -49,15 +50,7 @@ namespace {
 constexpr uint32_t kSender = 0x11111111;
 constexpr uint32_t kOtherSender = 0x22222222;
 
-using Rings = std::array<SPSCRingBuffer<float>, 128>;
-
-/// A ring buffer can be neither copied nor moved, so the array is built where
-/// it stays.
-template<size_t... Is>
-std::unique_ptr<Rings> makeRings(std::index_sequence<Is...>) {
-    return std::unique_ptr<Rings>(new Rings{((void)Is, SPSCRingBuffer<float>(16384))...});
-}
-std::unique_ptr<Rings> makeRings() { return makeRings(std::make_index_sequence<128>{}); }
+constexpr size_t kRingCapacity = 16384;
 
 /// Stereo L16 to the loopback, plus whatever lines the case is about.
 SDPSession stereo(uint16_t port, const std::string& ptime = "1", const std::string& extra = "") {
@@ -83,12 +76,15 @@ public:
     Wire(const Wire&) = delete;
     Wire& operator=(const Wire&) = delete;
 
+    /// The RTP timestamp of sequence number 0.
+    uint32_t epoch{0};
+
     void send(uint32_t ssrc, uint16_t sequence, int number) const {
         RTP::RTPHeader header{};
         header.version = 2;
         header.payloadType = 96;
         header.sequenceNumber = sequence;
-        header.timestamp = static_cast<uint32_t>(sequence) * static_cast<uint32_t>(frames_);
+        header.timestamp = epoch + static_cast<uint32_t>(sequence) * static_cast<uint32_t>(frames_);
         header.ssrc = ssrc;
         header.toNetworkOrder();
 
@@ -125,7 +121,7 @@ class Listener {
 public:
     explicit Listener(const SDPSession& sdp, uint32_t playoutDelaySamples = 0,
                       std::vector<ChannelRoute> routes = {}, std::vector<size_t> channels = {0, 1})
-        : rings_(makeRings())
+        : rings_(makeRings(kRingCapacity))
         , channels_(std::move(channels))
         , heard_(channels_.size()) {
         ChannelMapping mapping;
@@ -134,7 +130,7 @@ public:
         mapping.streamChannelCount = sdp.numChannels;
         mapping.deviceChannelCount = sdp.numChannels;
         mapping.routes = std::move(routes);
-        receiver_ = std::make_unique<RTPReceiver>(sdp, mapping, *rings_, 0, "", playoutDelaySamples);
+        receiver_ = std::make_unique<RTPReceiver>(sdp, mapping, rings_, 0, "", playoutDelaySamples);
         REQUIRE(receiver_->start());
         reader_ = std::thread([this] {
             while (reading_) {
@@ -189,7 +185,7 @@ private:
         std::array<float, 1024> block{};
         for (size_t i = 0; i < channels_.size(); ++i) {
             size_t got = 0;
-            while ((got = (*rings_)[channels_[i]].read(block.data(), block.size())) > 0) {
+            while ((got = rings_[channels_[i]].read(block.data(), block.size())) > 0) {
                 for (size_t s = 0; s < got; ++s) {
                     const int value = static_cast<int>(std::lround(block[s] * 32768.0f));
                     if (i == 0 && (firsts_.empty() || firsts_.back().first != value)) {
@@ -201,7 +197,7 @@ private:
         }
     }
 
-    std::unique_ptr<Rings> rings_;
+    DeviceRings rings_;
     std::vector<size_t> channels_;
     std::vector<std::vector<int>> heard_;
     std::vector<std::pair<int, Clock::time_point>> firsts_;
@@ -228,6 +224,43 @@ std::string describe(const std::vector<int>& packets) {
         i = end;
     }
     return out;
+}
+
+/// A packet a transmitter sent, and when it was read back.
+struct Sent {
+    uint16_t sequence;
+    uint32_t timestamp;
+    size_t payloadSize;
+    Clock::time_point at;
+};
+
+/// The first `count` packets of a transmitter on this clock.
+std::vector<Sent> sentBy(const SDPSession& sdp, RTPTransmitter::ReferenceClock clock, size_t count) {
+    RTP::RTPSocket ear;
+    REQUIRE(ear.openReceiver("127.0.0.1", sdp.port, nullptr));
+
+    DeviceRings rings = makeRings(kRingCapacity);
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamChannelCount = sdp.numChannels;
+    mapping.deviceChannelCount = sdp.numChannels;
+    RTPTransmitter transmitter(sdp, mapping, rings, "", 0, -1, std::move(clock));
+    REQUIRE(transmitter.start());
+
+    std::vector<Sent> packets;
+    const auto deadline = Clock::now() + milliseconds(500 + 2 * count);
+    while (packets.size() < count && Clock::now() < deadline) {
+        RTP::RTPPacket packet;
+        uint8_t buffer[2048];
+        if (ear.receive(packet, buffer, sizeof(buffer)) <= 0) {
+            std::this_thread::sleep_for(microseconds(100));
+            continue;
+        }
+        packets.push_back({packet.header.sequenceNumber, packet.header.timestamp,
+                           packet.payloadSize, Clock::now()});
+    }
+    transmitter.stop();
+    return packets;
 }
 
 } // namespace
@@ -259,6 +292,7 @@ TEST_CASE("A sender that restarts a little further back is heard again too") {
     Listener listener(stereo(15102));
 
     wire.run(kSender, 0, 1, 50);
+    wire.epoch = 50 * 48;       // the media clock went on while it restarted
     wire.run(kSender, 0, 201, 100);
 
     CHECK(describe(listener.packets()) == "1..50 202..300");
@@ -485,45 +519,67 @@ TEST_CASE("The transmitter sends sixteen samples and the reference clock's time"
     SUBCASE("written 0.333") { ptime = "0.333"; port = 15142; }
     SUBCASE("written 0.33") { ptime = "0.33"; port = 15143; }
 
-    RTP::RTPSocket ear;
-    REQUIRE(ear.openReceiver("127.0.0.1", port, nullptr));
-
-    const std::unique_ptr<Rings> rings = makeRings();
-    ChannelMapping mapping;
-    mapping.streamID = StreamID::generate();
-    mapping.streamChannelCount = 2;
-    mapping.deviceChannelCount = 2;
-
     // a=mediaclk:direct with an offset: what the clock shows, plus this.
-    SDPSession sdp = stereo(port, ptime, "a=mediaclk:direct=963214424\r\n");
-    RTPTransmitter transmitter(sdp, mapping, *rings);
-
     struct timespec now{};
     clock_gettime(CLOCK_REALTIME, &now);
     const auto expected = static_cast<uint32_t>(
         static_cast<uint64_t>(now.tv_sec) * 48000 +
         static_cast<uint64_t>(now.tv_nsec) * 48000 / 1000000000ULL + 963214424ULL);
-    REQUIRE(transmitter.start());
+    const std::vector<Sent> packets =
+        sentBy(stereo(port, ptime, "a=mediaclk:direct=963214424\r\n"), {}, 10);
 
-    std::vector<uint32_t> timestamps;
-    const auto deadline = Clock::now() + milliseconds(500);
-    while (timestamps.size() < 10 && Clock::now() < deadline) {
-        RTP::RTPPacket packet;
-        uint8_t buffer[2048];
-        if (ear.receive(packet, buffer, sizeof(buffer)) <= 0) {
-            std::this_thread::sleep_for(microseconds(100));
-            continue;
-        }
-        CHECK(packet.payloadSize == 16 * 2 * 2);
-        timestamps.push_back(packet.header.timestamp);
-    }
-    transmitter.stop();
-
-    REQUIRE(timestamps.size() == 10);
-    const auto late = static_cast<int32_t>(timestamps.front() - expected);
+    REQUIRE(packets.size() == 10);
+    const auto late = static_cast<int32_t>(packets.front().timestamp - expected);
     CHECK(late >= 0);
     CHECK(late < 48000 / 4);
-    for (size_t i = 1; i < timestamps.size(); ++i) {
-        CHECK(static_cast<uint32_t>(timestamps[i] - timestamps[i - 1]) == 16);
+    for (size_t i = 0; i < packets.size(); ++i) {
+        CHECK(packets[i].payloadSize == 16 * 2 * 2);
+        if (i > 0) CHECK(packets[i].timestamp - packets[i - 1].timestamp == 16u);
+    }
+}
+
+TEST_CASE("The transmitter starts from the reference clock it is given") {
+    // Two seconds after the epoch, for ever: 96000 samples, and the offset.
+    const std::vector<Sent> packets =
+        sentBy(stereo(15144, "1", "a=mediaclk:direct=1000\r\n"),
+               [] { return std::optional<uint64_t>(2'000'000'000); }, 5);
+    REQUIRE(packets.size() == 5);
+    for (size_t i = 0; i < packets.size(); ++i) CHECK(packets[i].timestamp == 97000 + 48 * i);
+}
+
+TEST_CASE("A reference clock that locks after the start is followed from then on") {
+    // Its time is nowhere near the system clock's: 2 s at the start.
+    const auto began = Clock::now();
+    const auto reference = [began](Clock::time_point at) {
+        return static_cast<uint64_t>(
+            2'000'000'000 + std::chrono::duration_cast<std::chrono::nanoseconds>(at - began).count());
+    };
+    const std::vector<Sent> packets = sentBy(
+        stereo(15145, "1", "a=mediaclk:direct=0\r\n"),
+        [&]() -> std::optional<uint64_t> {
+            const auto now = Clock::now();
+            if (now - began < milliseconds(150)) return std::nullopt;
+            return reference(now);
+        }, 400);
+    REQUIRE(packets.size() == 400);
+
+    size_t locked = 0;
+    for (size_t i = 1; i < packets.size(); ++i) {
+        CHECK(static_cast<uint16_t>(packets[i].sequence - packets[i - 1].sequence) == 1);
+        if (packets[i].timestamp - packets[i - 1].timestamp == 48u) continue;
+        CHECK(locked == 0);     // once, and between two packets
+        locked = i;
+    }
+    // Locked at 150 ms, looked at every 100 ms.
+    REQUIRE(locked > 0);
+    CHECK(packets[locked].at - began >= milliseconds(150));
+    CHECK(locked <= 300);
+
+    for (size_t i = locked; i < packets.size(); ++i) {
+        // Read back after it was sent, so the clock is a little further on.
+        const auto shown = static_cast<int64_t>(reference(packets[i].at) * 48 / 1'000'000);
+        const int64_t behind = shown - static_cast<int64_t>(packets[i].timestamp);
+        CHECK(behind >= -1);
+        CHECK(behind < 48000 / 20);
     }
 }
