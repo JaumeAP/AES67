@@ -962,7 +962,8 @@ set_tests_properties(ResourceCleanup PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
-set_tests_properties(StreamConformance PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
+# Its sockets are all on 127.0.0.1, so the sanitizer runs take it.
+set_tests_properties(StreamConformance PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(SourceFilterSet PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
 # Wall-clock waits (staleness has to actually elapse), no network.
