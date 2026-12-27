@@ -10,6 +10,7 @@
 #include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
+#include "Ravenna/HttpRequest.h"
 #include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
@@ -18,10 +19,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <atomic>
 #include <cctype>
-#include <chrono>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -49,31 +48,6 @@ constexpr int kClientTimeoutMs = 2000;
 /// thread answers no other IS-04 or IS-05 request, and stop() joins it before
 /// closing the listener, so driver teardown waits with it.
 constexpr int kRequestDeadlineMs = 10000;
-
-/// Offset of the value that follows a header name, matched without regard to
-/// case, or npos. `name` is lowercase; the head is searched line by line so a
-/// name appearing inside another header's value cannot be mistaken for one.
-size_t findHeader(const std::string& head, const std::string& name) {
-    size_t lineStart = 0;
-    while (lineStart < head.size()) {
-        size_t lineEnd = head.find("\r\n", lineStart);
-        if (lineEnd == std::string::npos) lineEnd = head.size();
-        const size_t colon = head.find(':', lineStart);
-        if (colon != std::string::npos && colon < lineEnd &&
-            colon - lineStart == name.size()) {
-            bool same = true;
-            for (size_t i = 0; i < name.size() && same; ++i) {
-                same = std::tolower(static_cast<unsigned char>(head[lineStart + i])) ==
-                       static_cast<unsigned char>(name[i]);
-            }
-            if (same) return colon + 1;
-        }
-        if (lineEnd == head.size()) break;
-        lineStart = lineEnd + 2;
-    }
-    return std::string::npos;
-}
-
 
 std::string jsonList(const std::vector<std::string>& entries) {
     std::ostringstream out;
@@ -678,45 +652,20 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
 
 void ConnectionAPIServer::Impl::serve(int client) {
     prepareSocket(client);
-    const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
+    const Ravenna::ReceivedRequest request = Ravenna::receiveRequest(
+        client, deadlineAfter(kRequestDeadlineMs), kClientTimeoutMs, kMaxRequestBytes);
+    if (request.text.empty()) return;
 
-    std::string request;
-    char chunk[4096];
-    size_t headEnd = std::string::npos;
-
-    // Head first, then as much body as Content-Length says. A request that does
-    // not come whole is not answered: half a patch can still read as one.
-    bool complete = false;
-    while (!complete && request.size() < kMaxRequestBytes) {
-        const ssize_t n = receiveBefore(std::min(deadline, deadlineAfter(kClientTimeoutMs)), client,
-                                        chunk, sizeof(chunk));
-        if (n <= 0) return;
-        request.append(chunk, static_cast<size_t>(n));
-        headEnd = request.find("\r\n\r\n");
-        if (headEnd == std::string::npos) continue;
-
-        const std::string head = request.substr(0, headEnd);
-        long declared = 0;
-        // Header names are case-insensitive (RFC 9110 §5.1) and curl sends
-        // "Content-Length" while plenty of controllers send "content-length";
-        // matching one spelling meant the body was never waited for.
-        const size_t lengthAt = findHeader(head, "content-length");
-        if (lengthAt != std::string::npos) {
-            declared = std::strtol(head.c_str() + lengthAt, nullptr, 10);
-            if (declared < 0 || static_cast<size_t>(declared) > kMaxRequestBytes) return;
-        }
-        complete = request.size() >= headEnd + 4 + static_cast<size_t>(declared);
-    }
-    if (!complete) return;
-
-    const std::string head = request.substr(0, headEnd);
-    const std::string body = request.substr(headEnd + 4);
+    // Nothing of one that did not come whole: half a patch can still read as one.
+    const bool isWhole = request.refusal == 0;
+    const std::string head = isWhole ? request.text.substr(0, request.bodyAt) : std::string{};
+    const std::string body = isWhole ? request.text.substr(request.bodyAt) : std::string{};
 
     const size_t firstSpace = head.find(' ');
     const size_t secondSpace = (firstSpace == std::string::npos)
                                    ? std::string::npos
                                    : head.find(' ', firstSpace + 1);
-    ConnectionAPIServer::Reply reply{400, "application/json", "[]"};
+    ConnectionAPIServer::Reply reply{isWhole ? 400 : request.refusal, "application/json", "[]"};
     std::string method;
     if (firstSpace != std::string::npos && secondSpace != std::string::npos) {
         method = head.substr(0, firstSpace);
@@ -754,7 +703,9 @@ void ConnectionAPIServer::Impl::serve(int client) {
     out << "Connection: close\r\n\r\n" << reply.body;
     const std::string answer = out.str();
     // Whoever went away or does not read goes without the rest.
-    (void)sendBefore(deadlineAfter(kClientTimeoutMs), client, answer.data(), answer.size());
+    const SocketDeadline deadline = deadlineAfter(kClientTimeoutMs);
+    (void)sendBefore(deadline, client, answer.data(), answer.size());
+    if (!isWhole) Ravenna::finishSending(client, deadline);
 }
 
 ConnectionAPIServer::ConnectionAPIServer(uint16_t port) : impl_(std::make_unique<Impl>(port)) {}

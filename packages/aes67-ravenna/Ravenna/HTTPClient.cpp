@@ -5,6 +5,7 @@
 
 #include "Ravenna/HTTPClient.h"
 
+#include "Ravenna/HttpRequest.h"
 #include "Ravenna/SocketDeadline.h"
 
 #include <unistd.h>
@@ -12,8 +13,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
-#include <cstdlib>
-#include <cstring>
 #include <sstream>
 
 namespace AES67 {
@@ -26,58 +25,14 @@ std::string toLower(std::string text) {
 
 namespace {
 
-/// A small unsigned number out of text, without exceptions: std::stoi
-/// throws on garbage and this runs inside coreaudiod.
-bool parseSmallNumber(const std::string& text, long& out) {
-    if (text.empty()) return false;
-    errno = 0;
-    char* end = nullptr;
-    const long value = std::strtol(text.c_str(), &end, 10);
-    if (end == text.c_str() || errno == ERANGE || value < 0) return false;
-    out = value;
-    return true;
-}
-
-/// One header's value, matched case-insensitively, out of a response head.
-/// Written line by line rather than by index arithmetic on a lowercased
-/// copy: the offsets in the two strings are the same only until somebody
-/// prepends something to one of them, which is exactly the bug this shape
-/// avoids.
-std::string headerValue(const std::string& head, const std::string& name) {
-    const std::string wanted = toLower(name);
-    size_t lineStart = head.find("\r\n");
-    if (lineStart == std::string::npos) return {};
-    lineStart += 2;
-
-    while (lineStart < head.size()) {
-        size_t lineEnd = head.find("\r\n", lineStart);
-        if (lineEnd == std::string::npos) lineEnd = head.size();
-
-        const std::string line = head.substr(lineStart, lineEnd - lineStart);
-        const size_t colon = line.find(':');
-        if (colon != std::string::npos && toLower(line.substr(0, colon)) == wanted) {
-            std::string value = line.substr(colon + 1);
-            const size_t first = value.find_first_not_of(" \t");
-            if (first == std::string::npos) return {};
-            const size_t last = value.find_last_not_of(" \t");
-            return value.substr(first, last - first + 1);
-        }
-
-        if (lineEnd == head.size()) break;
-        lineStart = lineEnd + 2;
-    }
-    return {};
-}
-
 /// How long an answer is, head and body, as far as it says so itself.
 size_t statedLength(const std::string& raw) {
-    const size_t headEnd = raw.find("\r\n\r\n");
-    long declared = 0;
-    if (headEnd == std::string::npos ||
-        !parseSmallNumber(headerValue(raw.substr(0, headEnd), "Content-Length"), declared)) {
-        return std::string::npos;
-    }
-    return headEnd + 4 + static_cast<size_t>(declared);
+    const size_t bodyAt = Ravenna::endOfHeaders(raw);
+    if (bodyAt == std::string::npos) return std::string::npos;
+    const auto stated = Ravenna::headerValue(raw, "Content-Length");
+    const auto length = stated ? Ravenna::digitsOnly(*stated) : std::nullopt;
+    if (!length || *length > HTTPClient::kMaxBodyBytes) return std::string::npos;
+    return bodyAt + *length;
 }
 
 } // namespace
@@ -137,42 +92,33 @@ HTTPResponse HTTPClient::perform(const std::string& method,
         return response;
     }
 
-    const size_t headEnd = raw.find("\r\n\r\n");
-    if (headEnd == std::string::npos) {
+    const size_t bodyAt = Ravenna::endOfHeaders(raw);
+    if (bodyAt == std::string::npos) {
         response.error = "malformed answer from " + host_;
         return response;
     }
-    const std::string head = raw.substr(0, headEnd);
-    response.body = raw.substr(headEnd + 4);
+    response.body = raw.substr(bodyAt);
 
-    const size_t firstSpace = head.find(' ');
-    if (firstSpace == std::string::npos) {
+    // "HTTP/1.1 200 OK", where the words after the number may be missing.
+    std::istringstream statusLine(raw.substr(0, raw.find('\n')));
+    std::string version;
+    std::string statusText;
+    statusLine >> version >> statusText;
+    const auto status = Ravenna::digitsOnly(statusText);
+    if (!status || *status < 100 || *status > 599) {
         response.error = "malformed status line from " + host_;
         return response;
     }
-    const size_t secondSpace = head.find(' ', firstSpace + 1);
-    const std::string statusText = head.substr(
-        firstSpace + 1,
-        secondSpace == std::string::npos ? std::string::npos : secondSpace - firstSpace - 1);
-    long status = 0;
-    if (!parseSmallNumber(statusText, status) || status < 100 || status > 599) {
-        response.error = "malformed status line from " + host_;
-        return response;
-    }
-    response.status = static_cast<int>(status);
+    response.status = static_cast<int>(*status);
 
-    const std::string lengthText = headerValue(head, "Content-Length");
-    if (!lengthText.empty()) {
-        long declared = 0;
-        if (!parseSmallNumber(lengthText, declared) ||
-            static_cast<size_t>(declared) > kMaxBodyBytes) {
+    if (const auto stated = Ravenna::headerValue(raw, "Content-Length")) {
+        const auto length = Ravenna::digitsOnly(*stated);
+        if (!length || *length > kMaxBodyBytes) {
             response.status = 0;
-            response.error = "the answer declares a body this will not read: " + lengthText;
+            response.error = "the answer declares a body this will not read: " + *stated;
             return response;
         }
-        if (response.body.size() > static_cast<size_t>(declared)) {
-            response.body.resize(static_cast<size_t>(declared));
-        }
+        if (response.body.size() > *length) response.body.resize(*length);
     }
 
     if (response.body.size() > kMaxBodyBytes) {

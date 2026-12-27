@@ -9,10 +9,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <cerrno>
-#include <cstdlib>
-#include <cstring>
 #include <sstream>
 
 namespace AES67::Ravenna {
@@ -35,6 +31,8 @@ std::string statusTextFor(int status) {
         case 400: return "Bad Request";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 408: return "Request Timeout";
+        case 413: return "Content Too Large";
         case 500: return "Internal Server Error";
         case 501: return "Not Implemented";
         default: return "Error";
@@ -86,15 +84,6 @@ std::string decodePath(const std::string& path) {
         i += 2;
     }
     return decoded;
-}
-
-/// Where the headers are over and the body begins, or npos. A line may end in
-/// a bare line feed (RFC 9112 sec 2.2).
-size_t endOfHeaders(const std::string& text) {
-    const auto blank = text.find("\r\n\r\n");
-    if (blank != std::string::npos) return blank + 4;
-    const auto bare = text.find("\n\n");
-    return bare != std::string::npos ? bare + 2 : std::string::npos;
 }
 
 }  // namespace
@@ -169,13 +158,15 @@ bool HttpServer::start(uint16_t port, std::string& error, ListenOn reach) {
     return true;
 }
 
-void HttpServer::answer(int client, const std::string& text) {
+void HttpServer::answer(int client, const ReceivedRequest& request) {
     std::string method;
     std::string path;
     std::string body;
 
     std::string response;
-    if (!parseHttpRequest(text, method, path, body)) {
+    if (request.refusal != 0) {
+        response = buildHttpResponse(request.refusal, "text/plain", "not a whole request\n");
+    } else if (!parseHttpRequest(request.text, method, path, body)) {
         response = buildHttpResponse(400, "text/plain", "not an HTTP request\n");
     } else if (method == "OPTIONS") {
         // The preflight a browser-based controller sends before a PATCH.
@@ -186,7 +177,9 @@ void HttpServer::answer(int client, const std::string& text) {
     }
 
     // Whoever went away or does not read goes without the rest.
-    (void)sendBefore(deadlineAfter(kAnswerTimeoutMs), client, response.data(), response.size());
+    const SocketDeadline deadline = deadlineAfter(kAnswerTimeoutMs);
+    (void)sendBefore(deadline, client, response.data(), response.size());
+    if (request.refusal != 0) finishSending(client, deadline);
 }
 
 size_t HttpServer::service() {
@@ -203,44 +196,10 @@ size_t HttpServer::service() {
         if (client < 0) break;
         prepareSocket(client);
 
-        std::string text;
-        size_t expectedBody = std::string::npos;
-
-        const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
-
-        // One that does not come whole is not answered: half a patch can still
-        // read as one.
-        bool complete = false;
-        while (!complete && text.size() < kMaxRequestBytes) {
-            char buffer[2048];
-            const ssize_t received =
-                receiveBefore(std::min(deadline, deadlineAfter(kRequestTimeoutMs)), client, buffer,
-                              sizeof(buffer));
-            if (received <= 0) break;
-            text.append(buffer, static_cast<size_t>(received));
-
-            const size_t headerEnd = endOfHeaders(text);
-            if (headerEnd == std::string::npos) continue;
-
-            if (expectedBody == std::string::npos) {
-                // Content-Length decides when a PATCH is complete: without it
-                // the loop would wait for the timeout on every request that
-                // has a body.
-                expectedBody = 0;
-                const std::string headers = text.substr(0, headerEnd);
-                const auto at = headers.find("Content-Length:");
-                const auto atLower = headers.find("content-length:");
-                const auto found = at != std::string::npos ? at : atLower;
-                if (found != std::string::npos) {
-                    expectedBody = static_cast<size_t>(
-                        std::strtoul(headers.c_str() + found + 15, nullptr, 10));
-                }
-            }
-            complete = text.size() - headerEnd >= expectedBody;
-        }
-
-        if (complete) {
-            answer(client, text);
+        const ReceivedRequest request = receiveRequest(
+            client, deadlineAfter(kRequestDeadlineMs), kRequestTimeoutMs, kMaxRequestBytes);
+        if (!request.text.empty()) {
+            answer(client, request);
             ++answered;
         }
         ::close(client);

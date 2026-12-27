@@ -217,8 +217,7 @@ private:
             const ssize_t got = receiveBefore(deadline, clientFd, buffer, sizeof(buffer));
             if (got <= 0) break;
             request.append(buffer, static_cast<size_t>(got));
-            complete = request.find("\r\n\r\n") != std::string::npos ||
-                       request.find("\n\n") != std::string::npos;  // lenient client
+            complete = Ravenna::hasCompleteHeaders(request);
         }
         if (!complete) return;  // cut short, its path may be half of one
 

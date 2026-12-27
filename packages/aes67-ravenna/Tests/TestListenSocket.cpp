@@ -175,8 +175,9 @@ TEST_CASE("A client that leaves or does not read ends neither server") {
     }
 }
 
-TEST_CASE("A request that does not come whole is not answered") {
+TEST_CASE("A request that does not come whole reaches no handler") {
     using AES67::TestSupport::askOnce;
+    const auto status = [](const std::string& answer) { return answer.substr(0, 12); };
     std::atomic<int> handled{0};
     HttpServer http([&handled](const std::string&, const std::string&, const std::string&) {
         ++handled;
@@ -186,17 +187,31 @@ TEST_CASE("A request that does not come whole is not answered") {
     REQUIRE(http.start(0, error));
     const Serving servingHttp(http);
     // What is there of the body is JSON already.
-    const std::string patch = "PATCH /x HTTP/1.1\r\nContent-Length: ";
-    for (const std::string length : {"3", "70000", "-1"}) {
-        CAPTURE(length);
-        CHECK(askOnce(http.port(), patch + length + "\r\n\r\n{}") == "");
-    }
-    CHECK(askOnce(http.port(), "PATCH /x HTTP/1.1\nContent-Length: 3\n\n{}") == "");
-    CHECK(askOnce(http.port(), "GET /x HTTP/1.1\r\n") == "");
+    const std::string patch = "PATCH /x HTTP/1.1\r\nContent-length: ";
+    const auto patched = [&](const std::string& length, const std::string& body) {
+        return status(askOnce(http.port(), patch + length + "\r\n\r\n" + body));
+    };
+    CHECK(patched("3", "{}") == "HTTP/1.1 408");
+    CHECK(patched("70000", "{}") == "HTTP/1.1 413");
+    CHECK(patched("99999999999999999999999", "{}") == "HTTP/1.1 413");
+    CHECK(patched("-1", "{}") == "HTTP/1.1 400");
+    CHECK(patched("two", "{}") == "HTTP/1.1 400");
+    CHECK(patched("", "{}") == "HTTP/1.1 400");
+    CHECK(status(askOnce(http.port(), "PATCH /x HTTP/1.1\nContent-Length: 3\n\n{}")) ==
+          "HTTP/1.1 408");
+    CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\r\n")) == "HTTP/1.1 408");
+    CHECK(status(askOnce(http.port(), std::string(70000, 'x'))) == "HTTP/1.1 413");
+    // More than any socket holds: the answer gets there all the same.
+    constexpr size_t kLong = 8 * 1024 * 1024;
+    CHECK(patched(std::to_string(kLong), std::string(kLong, 'x')) == "HTTP/1.1 413");
     CHECK(handled.load() == 0);
-    CHECK(askOnce(http.port(), patch + "2\r\n\r\n{}") != "");
-    CHECK(askOnce(http.port(), "GET /x HTTP/1.1\n\n") != "");
-    CHECK(handled.load() == 2);
+
+    CHECK(patched("2", "{}") == "HTTP/1.1 200");
+    CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\n\n")) == "HTTP/1.1 200");
+    CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\r\n"
+                                      "X-Uncompressed-Content-Length: 500\r\n\r\n")) ==
+          "HTTP/1.1 200");
+    CHECK(handled.load() == 3);
 
     const SessionCatalogue catalogue;
     RtspServer rtsp(catalogue);

@@ -660,16 +660,22 @@ TEST_CASE("A patch that does not come whole changes nothing") {
                              R"("activation":{"mode":"activate_immediate"}})";
     const std::string patch = "PATCH " + base() + "/single/receivers/" + kReceiverId +
                               "/staged HTTP/1.1\r\nContent-Length: ";
-    const std::string rest = "\r\n\r\n" + body;
-    for (const std::string& length :
-         {std::to_string(body.size() + 1), std::string("70000"), std::string("-1")}) {
-        CAPTURE(length);
-        CHECK(TestSupport::askOnce(server.boundPort(), patch + length + rest) == "");
-    }
+    const auto answered = [&](const std::string& length, const std::string& sent,
+                              const std::string& end = "\r\n") {
+        return TestSupport::askOnce(server.boundPort(), patch + length + end + end + sent)
+            .substr(0, 12);
+    };
+    CHECK(answered(std::to_string(body.size() + 1), body) == "HTTP/1.1 408");
+    CHECK(answered("70000", body) == "HTTP/1.1 413");
+    CHECK(answered("-1", body) == "HTTP/1.1 400");
+    CHECK(answered("soon", body) == "HTTP/1.1 400");
+    // More than any socket holds: the answer gets there all the same.
+    constexpr size_t kLong = 8 * 1024 * 1024;
+    CHECK(answered(std::to_string(kLong), std::string(kLong, 'x')) == "HTTP/1.1 413");
     CHECK(patched.load() == 0);
-    CHECK(TestSupport::askOnce(server.boundPort(),
-                               patch + std::to_string(body.size()) + rest) != "");
-    CHECK(patched.load() == 1);
+    CHECK(answered(std::to_string(body.size()), body) == "HTTP/1.1 200");
+    CHECK(answered(std::to_string(body.size()), body, "\n") == "HTTP/1.1 200");
+    CHECK(patched.load() == 2);
 }
 
 TEST_CASE("A client that leaves or does not read ends nothing") {

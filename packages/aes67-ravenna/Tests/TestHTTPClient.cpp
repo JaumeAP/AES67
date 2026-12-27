@@ -201,6 +201,28 @@ TEST_CASE("The body is cut to the length the server declared") {
     CHECK(response.body == "first");
 }
 
+TEST_CASE("An answer is read however its lines end, and without the words of its status") {
+    for (const std::string answer : {"HTTP/1.1 200 OK\nContent-Length: 5\n\nfirsttrailing",
+                                     "HTTP/1.1 200\r\nContent-Length: 5\r\n\r\nfirst"}) {
+        CAPTURE(answer);
+        FakeServer server(answer);
+        REQUIRE(server.start());
+        HTTPClient client("127.0.0.1", server.port(), 2000);
+        const HTTPResponse response = client.get("/");
+        CHECK(response.status == 200);
+        CHECK(response.body == "first");
+    }
+}
+
+TEST_CASE("A length that is not a number is refused") {
+    FakeServer server("HTTP/1.1 200 OK\r\nContent-Length: 5 bytes\r\n\r\nfirst");
+    REQUIRE(server.start());
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    const HTTPResponse response = client.get("/");
+    CHECK(response.status == 0);
+    CHECK_FALSE(response.error.empty());
+}
+
 TEST_CASE("A body larger than this will read is refused, not truncated") {
     // Declaring a gigabyte is how a hostile server would ask this to
     // allocate one. It is answered with an error and no status.
