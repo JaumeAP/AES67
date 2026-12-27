@@ -261,8 +261,10 @@ void patchAddresses(SDPSession& wanted, const ConnectionPatch& patch) {
     if (patch.port.has_value()) wanted.port = *patch.port;
     if (patch.sourceAddress.has_value()) {
         wanted.hearOnly(*patch.sourceAddress);
+        wanted.sourceChosen = true;
     } else if (moved) {
         wanted.hearOnly("");
+        wanted.sourceChosen = false;
     }
 }
 

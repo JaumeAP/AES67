@@ -251,6 +251,10 @@ std::string StreamConfigManager::sdpToJSON(const SDPSession& sdp) {
         json << '"' << jsonEscape(sdp.sourceFilters[i].toString()) << '"';
     }
     json << "],\n";
+    if (sdp.senderName) {
+        json << "        \"senderName\": \"" << jsonEscape(*sdp.senderName) << "\",\n";
+    }
+    if (sdp.sourceChosen) json << "        \"sourceChosen\": true,\n";
     json << "        \"ptpDomain\": " << sdp.ptpDomain << ",\n";
     json << "        \"ptpMasterMAC\": \"" << jsonEscape(sdp.ptpMasterMAC) << "\",\n";
     json << "        \"mediaClockType\": \"" << jsonEscape(sdp.mediaClockType) << "\",\n";
@@ -507,6 +511,8 @@ std::optional<SDPSession> StreamConfigManager::sdpFromJSON(const std::string& js
     for (const std::string& text : extractStringArray(json, "sourceFilters")) {
         if (const auto filter = SDPSourceFilter::parse(text)) sdp.sourceFilters.push_back(*filter);
     }
+    sdp.senderName = extractStringField(json, "senderName");
+    sdp.sourceChosen = extractBoolField(json, "sourceChosen").value_or(false);
     if (auto val = extractIntField(json, "ptpDomain")) sdp.ptpDomain = *val;
     if (auto val = extractStringField(json, "ptpMasterMAC")) sdp.ptpMasterMAC = *val;
     if (auto val = extractStringField(json, "mediaClockType")) sdp.mediaClockType = *val;

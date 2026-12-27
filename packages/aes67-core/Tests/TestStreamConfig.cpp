@@ -151,6 +151,25 @@ TEST_CASE("A stream with no meaningful name keeps it through the settings file")
     CHECK(parsed->sdp.sessionName == " ");
 }
 
+TEST_CASE("Whose stream a sink takes, and from which source, survive the settings file") {
+    auto config = StreamConfigManager::createConfig(
+        createTestSDP("Stream 1", 5004, 2, 48000), createTestMapping(2, 0), "");
+    const std::string plain = StreamConfigManager::configToJSON(config);
+    CHECK(plain.find("senderName") == std::string::npos);
+    const auto without = StreamConfigManager::configFromJSON(plain);
+    REQUIRE(without.has_value());
+    CHECK_FALSE(without->sdp.senderName.has_value());
+    CHECK_FALSE(without->sdp.sourceChosen);
+
+    config.sdp.senderName = "Stream \"2\"";
+    config.sdp.sourceChosen = true;
+    const auto with = StreamConfigManager::configFromJSON(StreamConfigManager::configToJSON(config));
+    REQUIRE(with.has_value());
+    CHECK(with->sdp.sessionName == "Stream 1");
+    CHECK(with->sdp.senderName == config.sdp.senderName);
+    CHECK(with->sdp.sourceChosen);
+}
+
 TEST_CASE("What the interface was set to is written, not the address found for it") {
     // "auto" is another address on another network; the one found for it today
     // is for this run only.

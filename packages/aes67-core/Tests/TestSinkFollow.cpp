@@ -104,11 +104,82 @@ TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
 }
 
 TEST_CASE("Sink Follow Channel Count Change") {
+    // Not a thing a sink can do, and not a thing to pass over either: whoever
+    // moves the sink refuses it and says so.
     SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
     SDPSession wider = stored;
-    wider.connectionAddress = "239.9.9.9";
-    wider.numChannels = 16; // moved AND re-widened
-    CHECK(evaluateSinkFollow(stored, wider) == SFD::ChannelCountChanged);
+    wider.numChannels = 16;
+    CHECK(evaluateSinkFollow(stored, wider) == SFD::Follow);
+    wider.connectionAddress = "239.9.9.9"; // moved AND re-widened
+    CHECK(evaluateSinkFollow(stored, wider) == SFD::Follow);
+}
+
+TEST_CASE("A Sink Follows Its Sender By The Sender's Name") {
+    // "Stream 1" here, pointed at a host's "Stream 2".
+    SDPSession stored = createTestSDP("Stream 1", 5004, 8, 48000);
+    stored.senderName = "Stream 2";
+
+    SDPSession second = stored;
+    second.senderName.reset();
+    second.sessionName = "Stream 2";
+    CHECK(evaluateSinkFollow(stored, second) == SFD::Unchanged);
+    second.connectionAddress = "239.9.9.9";
+    CHECK(evaluateSinkFollow(stored, second) == SFD::Follow);
+
+    // The same host's stream that is called what the sink is.
+    SDPSession first = second;
+    first.sessionName = "Stream 1";
+    CHECK(evaluateSinkFollow(stored, first) == SFD::NotBound);
+
+    // Without it, as in the files of earlier versions, the name is the sink's.
+    stored.senderName.reset();
+    CHECK(evaluateSinkFollow(stored, first) == SFD::Follow);
+    CHECK(evaluateSinkFollow(stored, second) == SFD::NotBound);
+}
+
+TEST_CASE("A Named Sink Follows A Nameless Sender By Its o= Line") {
+    SDPSession stored = createTestSDP("Stream 1", 5004, 8, 48000);
+    stored.senderName = "-";
+    stored.sessionID = 7;
+    SDPSession announced = stored;
+    announced.senderName.reset();
+    announced.sessionName = " ";
+    announced.connectionAddress = "239.9.9.9";
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::Follow);
+    announced.sessionID = 8;
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::NotBound);
+
+    // Its own name is no longer anybody's to announce.
+    announced.sessionName = "Stream 1";
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::NotBound);
+}
+
+TEST_CASE("A Source A Controller Chose Stays When The Sender Announces Another") {
+    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
+    stored.hearOnly("10.0.0.20");
+    stored.sourceChosen = true;
+
+    SDPSession announced = stored;
+    announced.sourceChosen = false;
+    announced.hearOnly("10.0.0.35");
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::Unchanged);
+
+    // The sender moves: the sink goes along, still with the one it was given.
+    announced.setDestination("239.9.9.9");
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::Follow);
+    const SDPSession followed = asFollowedBy(stored, announced);
+    CHECK(followed.connectionAddress == "239.9.9.9");
+    CHECK(followed.sourceAddress == "10.0.0.20");
+    REQUIRE(followed.sourceFilters.size() == 1);
+    CHECK(followed.sourceFilters[0].toString() == "incl IN IP4 239.9.9.9 10.0.0.20");
+    CHECK(followed.sourceChosen);
+
+    // Any source at all is a choice too.
+    stored.hearOnly("");
+    CHECK(asFollowedBy(stored, announced).sourceFilters.empty());
+    // And with none made, the sender's is the one.
+    stored.sourceChosen = false;
+    CHECK(asFollowedBy(stored, announced).sourceFilters == announced.sourceFilters);
 }
 
 TEST_CASE("A Made-Up Name Is Known For One") {

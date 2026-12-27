@@ -13,6 +13,7 @@
 #include "NetworkEngine/AmplifierUnitSettings.h"
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Ravenna/NetworkInterfaces.h"
@@ -601,9 +602,10 @@ void AES67Device::Initialize() {
                 nodeRouter_.reset();
             }
 
-            // A stream added or removed changes what the node describes: the
-            // Node API's versions move, and the registry, when there is one,
-            // is told from its own thread.
+            // A stream added, removed or changed in place (pointed at another
+            // sender, mapped to other channels) changes what the node
+            // describes: the Node API's versions move, and the registry, when
+            // there is one, is told from its own thread.
             //
             // Lock order. These callbacks call NodeAPIRouter::touch(), which
             // takes the router's mutex, and route() holds that same mutex
@@ -1001,7 +1003,11 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
         receiver.label = sdp.sessionName;
         receiver.multicastAddress = sdp.connectionAddress;
         receiver.port = sdp.port;
-        receiver.sdp = SDPParser::generateReceived(sdp);
+        // The sender's description, with the sender's name: a controller that
+        // changes one parameter hands the file back.
+        SDPSession sent = sdp;
+        sent.sessionName = nameOfSender(sdp);
+        receiver.sdp = SDPParser::generateReceived(sent);
         {
             // Whose stream this is: kept from the patch that pointed the
             // receiver here, because the stream itself carries an address
@@ -1081,12 +1087,15 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         const auto parsed = SDPParser::parseString(*patch.transportFile);
         if (!parsed) return false;
         wanted = *parsed;
-        // The sink keeps its own name: what changed is where it listens, not
-        // which receiver it is. The origin is the new sender's, because
-        // sink-follow matches on it: with the old one kept, the previous
-        // sender's next announcement would take the sink back.
-        wanted.sessionName = target.sessionName;
+        // The sink keeps its own name, which repointReceiveStream() sees to:
+        // what changed is where it listens, not which receiver it is. The
+        // name and the origin here are the new sender's, because sink-follow
+        // matches on them: with the old ones kept, the previous sender's next
+        // announcement would take the sink back.
         if (wanted.originAddress.empty()) wanted.originAddress = target.originAddress;
+        // The file may be the one this receiver listed, with the source a
+        // controller chose before; a file cannot say that it was chosen.
+        wanted.sourceChosen = target.sourceChosen && wanted.sourceFilters == target.sourceFilters;
     }
     patchAddresses(wanted, patch);
 

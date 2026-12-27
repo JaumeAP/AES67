@@ -294,13 +294,14 @@ public:
     // announcement, re-point any RECEIVE stream bound to that source onto the
     // source's new transport (multicast address, port, sample rate, encoding,
     // ptime, payload type, source filter) when it has changed, preserving the
-    // sink's device-channel mapping. Streams are matched by session name AND
-    // SDP origin address, both of which have to be known, plus the unicast
+    // sink's device-channel mapping, and its source filter too when a
+    // controller chose it. Streams are matched by the sender's session name
+    // AND SDP origin address, both of which have to be known, plus the unicast
     // source address when both sides carry one and neither has a filter. A
     // session with no name is matched by its whole o= identity instead. A
     // change in channel count is deliberately NOT followed (it would force a
     // device-channel re-map that could collide with neighbouring streams) —
-    // skipped and logged instead. The decision is evaluateSinkFollow()
+    // refused and logged instead. The decision is evaluateSinkFollow()
     // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
     // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
     size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
@@ -311,13 +312,18 @@ public:
     /// is replaced. Where it already listens there, it takes on whose stream
     /// that is and nothing is interrupted.
     ///
+    /// `wanted` has the sender's session name, which is what the stream is
+    /// followed by from then on.
+    ///
     /// This is what a controller's patch asks for, by naming the sink. It is
     /// held to no name and to no address, and setAutoSinkFollow() does not
     /// switch it off: somebody pressed a crosspoint.
     ///
     /// False, with the stream left as it was, when there is no such receive
     /// stream, the channel count is another one, this device cannot carry what
-    /// is described, or the new receiver does not start.
+    /// is described, or the new receiver does not start. In that last case the
+    /// old one is started again, which can fail as well: the stream is then
+    /// silent until audio restarts, and the log says so.
     bool repointReceiveStream(const StreamID& id, const SDPSession& wanted);
 
     // Effective DSCP for a transmit stream: the stream's own override when
@@ -422,7 +428,8 @@ private:
         /// so re-creating a flow without it puts two flows on one port.
         uint16_t sourcePort{0};
         /// What the saved file asked for, kept for a receiver that replaces
-        /// this one and for the next save. As in PersistedStreamConfig.
+        /// this one and for the next save. networkInterface is the address the
+        /// setting stood for when the receiver was made.
         size_t jitterBufferDepth{0};
         std::string networkInterface;
         std::string networkInterfaceSetting;
@@ -430,7 +437,14 @@ private:
         /// name and not its source. SAP repeats itself for as long as the
         /// session lasts, so each is logged once.
         std::string refusedOrigin;
+        /// Why it was last not moved, logged once for the same reason.
+        std::string refusedMove;
     };
+
+    /// Points `managed` at what `sdp` describes, as repointReceiveStream()
+    /// says. False with the stream as it was. Called with streamsMutex_ held;
+    /// who calls it reports the change and saves once it is let go.
+    bool moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
 
     // Validation helpers
     /// canAddStream(), or with `inPlaceOf` whether that stream could be

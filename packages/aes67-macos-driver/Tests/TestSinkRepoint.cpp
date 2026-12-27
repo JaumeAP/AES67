@@ -8,6 +8,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/StreamManager.h"
 #include "support/ConfigFile.h"
@@ -309,6 +310,107 @@ TEST_CASE("A Sink Patched Where It Already Listens Is The New Sender's") {
     CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(main) == 0);
     spare.connectionAddress = "239.69.6.3";
     CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(spare) == 1);
+}
+
+TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
+    // One host with "Stream 1" and "Stream 2", and a sink that is called like
+    // the first and was pointed at the second.
+    const ConfigFile file("other-name");
+    SDPSession first = createTestSDP("Stream 1", 5004, 2, 48000);
+    first.originAddress = "192.168.1.60";
+    first.connectionAddress = "239.69.6.1";
+    SDPSession second = first;
+    second.sessionName = "Stream 2";
+    second.connectionAddress = "239.69.6.2";
+    {
+        ManagerFixture fixture;
+        const StreamID id = fixture.manager.addStream(first);
+        REQUIRE_FALSE(id.isNull());
+        REQUIRE(fixture.manager.repointReceiveStream(id, second));
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(first) == 0);
+        second.connectionAddress = "239.69.6.3";
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(second) == 1);
+        CHECK(fixture.manager.getStreamInfo(id)->multicast.ip == "239.69.6.3");
+        CHECK(fixture.manager.getStreamInfo(id)->name == "Stream 1");
+    }
+
+    // And after a restart.
+    ManagerFixture restored;
+    REQUIRE(restored.manager.loadSavedStreams());
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(first) == 0);
+    second.connectionAddress = "239.69.6.4";
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(second) == 1);
+
+    // Pointed back at the one it is called after, it is that one's again.
+    const StreamID id = restored.manager.getActiveStreams().front().id;
+    REQUIRE(restored.manager.repointReceiveStream(id, first));
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(second) == 0);
+    first.connectionAddress = "239.69.6.5";
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(first) == 1);
+}
+
+TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Restart") {
+    const ConfigFile file("chosen-source");
+    SDPSession announced = createTestSDP("Cam1", 5004, 2, 48000);
+    announced.originAddress = "192.168.1.60";
+    announced.connectionAddress = "239.69.6.1";
+    announced.hearOnly("192.168.1.60");
+    const auto source = [](const ManagerFixture& fixture) {
+        return fixture.manager.getReceiveSessions().front().sourceAddress;
+    };
+    {
+        ManagerFixture fixture;
+        const StreamID id = fixture.manager.addStream(announced);
+        REQUIRE_FALSE(id.isNull());
+        SDPSession wanted = announced;
+        ConnectionPatch patch;
+        patch.sourceAddress = "192.168.1.61";
+        patchAddresses(wanted, patch);
+        REQUIRE(fixture.manager.repointReceiveStream(id, wanted));
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(announced) == 0);
+        CHECK(source(fixture) == "192.168.1.61");
+    }
+    ManagerFixture restored;
+    REQUIRE(restored.manager.loadSavedStreams());
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 0);
+    announced.setDestination("239.69.6.2");
+    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 1);
+    CHECK(source(restored) == "192.168.1.61");
+    CHECK(restored.manager.getReceiveSessions().front().sourceFilters.front().destination ==
+          "239.69.6.2");
+}
+
+TEST_CASE("Sinks Of One Source Have All Moved When The First Is Reported") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession session = createTestSDP("Mix", 5004, 2, 48000);
+    session.connectionAddress = "239.69.6.1";
+    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
+    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
+
+    std::vector<int> moved;
+    fixture.manager.setStreamStatusCallback([&](const StreamInfo&) {
+        int there = 0;
+        for (const SDPSession& sink : fixture.manager.getReceiveSessions()) {
+            there += sink.connectionAddress == "239.69.6.2";
+        }
+        moved.push_back(there);
+    });
+    session.connectionAddress = "239.69.6.2";
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 2);
+    CHECK(moved == std::vector<int>{2, 2});
+}
+
+TEST_CASE("A Source That Changes Its Channel Count Leaves The Sink As It Is") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession session = createTestSDP("Mix", 5004, 2, 48000);
+    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
+    session.numChannels = 4;
+    for (int announcement = 0; announcement < 2; ++announcement) {
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
+        CHECK(fixture.manager.getReceiveSessions().front().numChannels == 2);
+    }
 }
 
 TEST_CASE("A Transmit Stream Is Not A Sink") {

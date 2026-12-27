@@ -768,10 +768,9 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
 size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced) {
     if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
 
-    std::vector<StreamID> matches;
-
-    // Found under the lock and moved outside it: repointReceiveStream() takes
-    // the same one, and calls out when it is done.
+    // Matched and moved under one lock: a controller's patch in between would
+    // be undone by what was decided before it.
+    std::vector<StreamInfo> moved;
     {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         for (auto& pair : streams_) {
@@ -780,7 +779,7 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
 
             const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
             if (d == SinkFollowDecision::NotBound &&
-                s.sdp.sessionName == announced.sessionName &&
+                nameOfSender(s.sdp) == announced.sessionName &&
                 s.refusedOrigin != announced.originAddress) {
                 // Either a stranger using the name or our source on a new
                 // address, and nothing in the description tells which.
@@ -790,20 +789,16 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
                            s.sdp.sessionName.c_str(), announced.originAddress.c_str(),
                            s.sdp.originAddress.c_str());
             }
-            if (d == SinkFollowDecision::ChannelCountChanged) {
-                AES67_LOGF("StreamManager: source '%s' changed channel count "
-                           "(%u -> %u); not auto-following (needs manual re-map)",
-                           s.sdp.sessionName.c_str(), s.sdp.numChannels,
-                           announced.numChannels);
-                continue;
+            if (d == SinkFollowDecision::Follow &&
+                moveReceiver(pair.first, s, asFollowedBy(s.sdp, announced))) {
+                moved.push_back(s.info);
             }
-            if (d == SinkFollowDecision::Follow) matches.push_back(pair.first);
         }
     }
 
-    return static_cast<size_t>(std::count_if(
-        matches.begin(), matches.end(),
-        [&](const StreamID& id) { return repointReceiveStream(id, announced); }));
+    for (const StreamInfo& info : moved) notifyStreamStatusChanged(info);   // see addStream
+    if (!moved.empty()) autoSaveIfEnabled();
+    return moved.size();
 }
 
 bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& wanted) {
@@ -811,41 +806,69 @@ bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& w
 
     const auto it = streams_.find(id);
     if (it == streams_.end() || it->second.isTransmit) return false;
-    ManagedStream& managed = it->second;
+    if (!moveReceiver(id, it->second, wanted)) return false;
 
-    SDPSession sdp = wanted;
-    sdp.sessionName = managed.sdp.sessionName;   // the sink's, whoever sends
-    if (sdp.numChannels != managed.sdp.numChannels) {
-        AES67_LOGF("StreamManager: '%s' has %u channels and what it was pointed at has %u; "
-                   "not re-pointed (needs manual re-map)",
-                   sdp.sessionName.c_str(), managed.sdp.numChannels, sdp.numChannels);
+    const StreamInfo changed = it->second.info;
+    lock.unlock();   // see addStream
+
+    notifyStreamStatusChanged(changed);
+    autoSaveIfEnabled();
+    return true;
+}
+
+bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp) {
+    const auto refuse = [&managed](const std::string& why) {
+        if (managed.refusedMove != why) {
+            AES67_LOGF("StreamManager: '%s' not re-pointed: %s",
+                       managed.sdp.sessionName.c_str(), why.c_str());
+        }
+        managed.refusedMove = why;
         return false;
+    };
+
+    // The sink keeps its name, whoever sends, and remembers the sender's to
+    // follow it by.
+    if (!sdp.senderName && sdp.sessionName != managed.sdp.sessionName) {
+        sdp.senderName = sdp.sessionName;
+    }
+    sdp.sessionName = managed.sdp.sessionName;
+
+    if (sdp.numChannels != managed.sdp.numChannels) {
+        return refuse("it has " + std::to_string(managed.sdp.numChannels) +
+                      " channels and what it was pointed at has " +
+                      std::to_string(sdp.numChannels) + " (needs manual re-map)");
     }
 
     if (!sameTransport(managed.sdp, sdp)) {
         std::string error;
-        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) {
-            AES67_LOGF("StreamManager: '%s' stays where it is: %s",
-                       sdp.sessionName.c_str(), error.c_str());
-            return false;
+        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) return refuse(error);
+
+        // The address of the interface, again: it may have another one by now.
+        // Only what a file asked for; a stream added here listens on them all.
+        std::string interfaceIP = managed.networkInterface;
+        if (!interfaceIP.empty()) {
+            const std::string& setting = managed.networkInterfaceSetting;
+            const std::string now =
+                NetworkUtils::resolveInterfaceToIP(setting == "auto" ? "" : setting);
+            if (!now.empty()) interfaceIP = now;
         }
 
-        auto receiver = createReceiver(sdp, managed.mapping, managed.jitterBufferDepth,
-                                       managed.networkInterface);
+        auto receiver = createReceiver(sdp, managed.mapping, managed.jitterBufferDepth, interfaceIP);
         if (ioActive_.load()) {
             // The old one first: both write to the same rings, and a ring has
             // one writer.
             managed.receiver->stop();
             if (!receiver->start()) {
                 const bool back = managed.receiver->start();
-                AES67_LOGF("StreamManager: '%s' could not listen at %s:%u; %s",
-                           sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
-                           back ? "it stays where it was"
-                                : "nor again where it was, so it is silent until audio restarts");
-                return false;
+                return refuse("could not listen at " + sdp.connectionAddress + ":" +
+                              std::to_string(sdp.port) +
+                              (back ? "; it stays where it was"
+                                    : ", nor again where it was, so it is silent until "
+                                      "audio restarts"));
             }
         }
         managed.receiver = std::move(receiver);
+        managed.networkInterface = interfaceIP;
         AES67_LOGF("StreamManager: sink '%s' re-pointed to %s:%u (%s %u ch @ %u Hz)",
                    sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
                    sdp.encoding.c_str(), sdp.numChannels, sdp.sampleRate);
@@ -855,15 +878,10 @@ bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& w
     // and that is who it follows from here on.
     managed.sdp = sdp;
     managed.refusedOrigin.clear();
+    managed.refusedMove.clear();
     describe(managed.info, sdp);
     recomputeActiveGrandmaster();
     ensurePTPClockForDomain(sdp.ptpDomain);
-
-    const StreamInfo changed = managed.info;
-    lock.unlock();   // see addStream
-
-    notifyStreamStatusChanged(changed);
-    autoSaveIfEnabled();
     return true;
 }
 
@@ -1495,8 +1513,9 @@ bool StreamManager::saveAllStreamsInternal() {
 
 void StreamManager::autoSaveIfEnabled() {
     // Every real caller (addStream/removeStream/createTxStream/
-    // updateMapping) explicitly unlock()s streamsMutex_ before reaching this
-    // -- "see addStream" at each call site -- specifically so a callback and
+    // updateMapping/repointReceiveStream/
+    // updateReceiveStreamsFromAnnouncement) lets streamsMutex_ go before
+    // reaching this -- "see addStream" at each call site -- specifically so a callback and
     // the disk write happen outside the lock. This used to assume the
     // opposite ("we're already holding streamsMutex_") and called
     // saveAllStreamsInternal(), which iterates streams_ with no lock of its

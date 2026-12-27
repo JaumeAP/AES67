@@ -131,6 +131,14 @@ struct SDPSession {
     // it lets one stream be marked differently from the profile default.
     int dscp{-1};
 
+    // Two things about a stream this host receives that are not in the wire
+    // SDP either, and that a saved file keeps (NetworkEngine/SinkFollow.h).
+    //
+    // The s= of the sender it is taken from, when the stream goes by another
+    // name here, and whether a controller said which source to take it from.
+    std::optional<std::string> senderName;
+    bool sourceChosen{false};
+
     // Additional attributes
     std::string direction{"recvonly"};  // sendonly, recvonly, sendrecv, inactive
     std::map<std::string, std::string> customAttributes;

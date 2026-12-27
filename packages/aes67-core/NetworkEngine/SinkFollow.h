@@ -25,13 +25,20 @@ inline bool isMadeUpName(const std::string& name) {
            SDPFields::parseDecimal(place.substr(colon + 1), 65535).has_value();
 }
 
-/// Whether a session announced without a name is the one a stream was made
-/// from. The stream goes by a made-up name, which nobody announces, so what
-/// tells is the o= line: its user name, session id and address are what
-/// identifies a session (RFC 4566 sec 5.2). An id of 0 is what a sender that
-/// never chose one writes, and identifies nothing.
+/// The name a stream's sender announces it under, as far as anybody knows: the
+/// stream's own unless it was pointed at a session called something else.
+inline const std::string& nameOfSender(const SDPSession& stored) {
+    return stored.senderName ? *stored.senderName : stored.sessionName;
+}
+
+/// Whether a session announced without a name is the one a stream is taken
+/// from. The stream goes by a name of its own or a made-up one, which nobody
+/// announces, so what tells is the o= line: its user name, session id and
+/// address are what identifies a session (RFC 4566 sec 5.2). An id of 0 is what
+/// a sender that never chose one writes, and identifies nothing.
 inline bool isSameNamelessSession(const SDPSession& stored, const SDPSession& announced) {
-    return isMadeUpName(stored.sessionName) &&
+    const std::string& name = nameOfSender(stored);
+    return (stored.senderName ? !SDPFields::isMeaningfulSessionName(name) : isMadeUpName(name)) &&
            announced.sessionID != 0 &&
            stored.sessionID == announced.sessionID &&
            stored.originUsername == announced.originUsername &&
@@ -39,7 +46,7 @@ inline bool isSameNamelessSession(const SDPSession& stored, const SDPSession& an
 }
 
 /// Whether a receiver of one description takes the other's packets as they
-/// are. The channel count is not part of it: no stream here changes that.
+/// are, given as many channels.
 inline bool sameTransport(const SDPSession& a, const SDPSession& b) {
     return a.connectionAddress == b.connectionAddress &&
            a.port == b.port &&
@@ -51,18 +58,30 @@ inline bool sameTransport(const SDPSession& a, const SDPSession& b) {
            a.sourceFilters == b.sourceFilters;
 }
 
+/// What `announced` is for a sink that has `stored`. The source a controller
+/// chose is not the sender's to change: the filter goes along to where the
+/// sender is now, and stays what it was.
+inline SDPSession asFollowedBy(const SDPSession& stored, const SDPSession& announced) {
+    SDPSession followed = announced;
+    if (!stored.sourceChosen) return followed;
+    SDPSession chosen = stored;
+    chosen.setDestination(announced.connectionAddress);
+    followed.sourceAddress = chosen.sourceAddress;
+    followed.sourceFilters = chosen.sourceFilters;
+    followed.sourceChosen = true;
+    return followed;
+}
+
 /// Outcome of matching a SAP announcement against one stored receive stream:
-///   NotBound            - announcement isn't this sink's source
-///   Unchanged           - same source, identical transport: nothing to do
-///   ChannelCountChanged - source moved but changed channel count; not
-///                         auto-followed (would force a device re-map)
-///   Follow              - source moved; re-subscribe to the new transport
-enum class SinkFollowDecision { NotBound, Unchanged, ChannelCountChanged, Follow };
+///   NotBound  - announcement isn't this sink's source
+///   Unchanged - same source, identical transport and channel count
+///   Follow    - the source changed; re-subscribe, or say why not
+enum class SinkFollowDecision { NotBound, Unchanged, Follow };
 
 inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
                                              const SDPSession& announced) {
     const bool sameSession = announced.isNamed()
-        ? stored.sessionName == announced.sessionName
+        ? nameOfSender(stored) == announced.sessionName
         : isSameNamelessSession(stored, announced);
     if (!sameSession) return SinkFollowDecision::NotBound;
     // The origin address (SDP "o=") has to be known on BOTH sides and
@@ -87,11 +106,10 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
         stored.sourceAddress != announced.sourceAddress) {
         return SinkFollowDecision::NotBound;
     }
-    if (sameTransport(stored, announced)) return SinkFollowDecision::Unchanged;
-    if (stored.numChannels != announced.numChannels) {
-        return SinkFollowDecision::ChannelCountChanged;
-    }
-    return SinkFollowDecision::Follow;
+    return sameTransport(stored, asFollowedBy(stored, announced)) &&
+                   stored.numChannels == announced.numChannels
+               ? SinkFollowDecision::Unchanged
+               : SinkFollowDecision::Follow;
 }
 
 } // namespace AES67
