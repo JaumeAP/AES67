@@ -303,7 +303,7 @@ bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b
     if (a.sessionName != b.sessionName) return false;
     if (SDPFields::isMeaningfulSessionName(a.sessionName)) return true;
 
-    return !a.originIdentity.empty() && a.originIdentity == b.originIdentity;
+    return !a.origin.isEmpty() && a.origin == b.origin;
 }
 
 SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
@@ -423,7 +423,7 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     }
 
     announcement.sessionDescription = sdpContent;
-    announcement.originIdentity = SessionDirectory::originIdentity(sdpContent);
+    announcement.origin = SessionDirectory::originOf(sdpContent);
 
     // Parse basic SDP information
     parseSDPInfo(sdpContent, announcement);

@@ -31,7 +31,10 @@ public:
     /// which announcers send indefinitely, is not: the description that is
     /// listed, whose time was not over, and the last one its host sent of that
     /// session. One that changes and changes back is announced under two hashes
-    /// (RFC 2974 sec 3), and its first description is listed still.
+    /// (RFC 2974 sec 3), and its first description is listed still: that one
+    /// was overtaken, and stays so when the second is withdrawn or expires.
+    ///
+    /// Every case is in the table of TestSAPSessionList.cpp.
     bool take(const SAPAnnouncement& heard) {
         // Here too and not only on reading: the driver never reads the list.
         dropExpired(heard.lastSeen);
@@ -47,13 +50,17 @@ public:
             return false;
         }
         if (existing != sessions_.end()) {
-            const bool isRepeat = existing->sessionDescription == heard.sessionDescription &&
-                                  !saidOtherwiseSince(*existing);
+            const bool isNews = existing->sessionDescription != heard.sessionDescription ||
+                                isBackAgain(*existing);
+            const bool isOvertaken = !isNews && existing->isOvertaken;
+            if (isNews) overtakeOthers(heard);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
             existing->isRepeat = true;  // in the list: heard more than once
-            return !isRepeat;
+            existing->isOvertaken = isOvertaken;
+            return isNews;
         }
+        overtakeOthers(heard);
         if (sessions_.size() >= kMost) {
             // One heard only once, and of those the LEAST-recently-seen, not
             // the earliest-inserted: a live session that keeps refreshing must
@@ -88,25 +95,31 @@ private:
                         sessions_.end());
     }
 
-    /// Whether the host has announced the same session, by its `o=` line, with
-    /// another description after this one. Not for a session id of 0, which is
-    /// what a sender that never chose one writes for all it has (see
-    /// sameOrigin() in SinkFollow.h): its sessions would each be news in turns.
-    bool saidOtherwiseSince(const SAPAnnouncement& known) const {
-        return hasSessionId(known.originIdentity) &&
-               std::any_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
-                   return other.lastSeen > known.lastSeen &&
-                          other.sourceAddress == known.sourceAddress &&
-                          other.originIdentity == known.originIdentity &&
-                          other.sessionDescription != known.sessionDescription;
-               });
+    /// Whether the two are one session of one host, by its `o=` line, with two
+    /// descriptions.
+    static bool isOtherVersion(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return a.sourceAddress == b.sourceAddress && !a.origin.isEmpty() && a.origin == b.origin &&
+               a.sessionDescription != b.sessionDescription;
     }
 
-    /// Of SessionDirectory::originIdentity(), "o:<user> <sess-id> <address>".
-    static bool hasSessionId(const std::string& identity) {
-        const size_t id = identity.find(' ');
-        return id != std::string::npos &&
-               identity.find_first_not_of('0', id + 1) != identity.find(' ', id + 1);
+    /// `heard` is news, so what else its host said of that session is not what
+    /// it says now.
+    void overtakeOthers(const SAPAnnouncement& heard) {
+        for (SAPAnnouncement& known : sessions_) {
+            if (isOtherVersion(known, heard)) known.isOvertaken = true;
+        }
+    }
+
+    /// Whether the host, announcing this one again, has gone back to it. With a
+    /// session id of 0 the other description may be of another session: while
+    /// that one is listed, the two are taken for two that are both there, or
+    /// they would each be news in turns.
+    bool isBackAgain(const SAPAnnouncement& known) const {
+        return known.isOvertaken &&
+               (known.origin.hasSessionId() ||
+                std::none_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
+                    return isOtherVersion(other, known);
+                }));
     }
 
     std::vector<SAPAnnouncement> sessions_;

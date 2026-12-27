@@ -41,6 +41,25 @@ enum class DiscoverySource {
 
 const char* discoverySourceName(DiscoverySource source);
 
+/// Whose session a description is, as its `o=` line says: its user name,
+/// session id and address, and not its version, which changes with the
+/// description (RFC 4566 SS 5.2). All empty when there is no usable line.
+struct SessionOrigin {
+    std::string user;
+    std::string sessionId;
+    std::string address;
+
+    bool isEmpty() const { return address.empty(); }
+
+    /// An id of 0 identifies nothing: it is what a sender that never chose one
+    /// writes for each session it has.
+    bool hasSessionId() const { return sessionId.find_first_not_of('0') != std::string::npos; }
+
+    bool operator==(const SessionOrigin& other) const {
+        return user == other.user && sessionId == other.sessionId && address == other.address;
+    }
+};
+
 /// One session, as the Manager app needs it: enough to show, and the SDP so
 /// that subscribing to it needs nothing re-derived.
 struct DiscoveredSessionEntry {
@@ -99,13 +118,15 @@ public:
     /// the session id and the origin address -- not the version, or an
     /// updated description would arrive as a second session. When there is no
     /// usable `o=` line, the destination the audio is on is the next best
-    /// thing: two announcements for one address and port are one flow.
+    /// thing: two announcements for one address and port are one flow. With a
+    /// session id of 0 it is the origin and the destination together: a host
+    /// writes that id for all it sends, and several write "0 0" and 127.0.0.1.
+    /// Such a session is another one when its destination changes, and the one
+    /// it was stays listed for its time.
     static std::string identityOf(const std::string& sdp,
                                   const std::string& multicastAddress, int port);
 
-    /// The part of identityOf() that comes from the `o=` line, empty when
-    /// there is no usable one.
-    static std::string originIdentity(const std::string& sdp);
+    static SessionOrigin originOf(const std::string& sdp);
 
     /// Records a sighting: a new session, or a refresh of one already here.
     ///

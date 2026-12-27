@@ -42,8 +42,8 @@ std::vector<std::string> originFields(const std::string& sdp) {
 
 /// Whether the host that told of the session is the one its `o=` line names.
 bool isToldByItsOrigin(const DiscoveredSessionEntry& entry) {
-    const std::vector<std::string> origin = originFields(entry.sessionDescription);
-    return origin.size() >= 6 && isFromItsOrigin(origin[5], entry.sourceAddress);
+    return isFromItsOrigin(SessionDirectory::originOf(entry.sessionDescription).address,
+                           entry.sourceAddress);
 }
 
 /// What an announcement from another host than the listed one does.
@@ -73,19 +73,20 @@ OtherHost whatAnotherHostDoes(const DiscoveredSessionEntry& known,
 
 } // namespace
 
-std::string SessionDirectory::originIdentity(const std::string& sdp) {
+SessionOrigin SessionDirectory::originOf(const std::string& sdp) {
     const std::vector<std::string> origin = originFields(sdp);
-    // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>:
-    // everything but the version, which changes with the description.
+    // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
     if (origin.size() < 6) return {};
-    return "o:" + origin[0] + " " + origin[1] + " " + origin[5];
+    return {origin[0], origin[1], origin[5]};
 }
 
 std::string SessionDirectory::identityOf(const std::string& sdp,
                                          const std::string& multicastAddress, int port) {
-    std::string origin = originIdentity(sdp);
-    if (!origin.empty()) return origin;
-    return "c:" + multicastAddress + ":" + std::to_string(port);
+    const std::string destination = "c:" + multicastAddress + ":" + std::to_string(port);
+    const SessionOrigin origin = originOf(sdp);
+    if (origin.isEmpty()) return destination;
+    const std::string named = "o:" + origin.user + " " + origin.sessionId + " " + origin.address;
+    return origin.hasSessionId() ? named : named + " " + destination;
 }
 
 void SessionDirectory::offer(const DiscoveredSessionEntry& entry,

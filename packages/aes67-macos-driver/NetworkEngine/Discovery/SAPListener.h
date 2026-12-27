@@ -1,6 +1,8 @@
 #ifndef SAP_LISTENER_H
 #define SAP_LISTENER_H
 
+#include "NetworkEngine/Discovery/SessionDirectory.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -56,9 +58,13 @@ struct SAPAnnouncement {
     uint16_t msgIdHash{0};
     std::array<uint8_t, 16> originatingSource{};
 
-    /// SessionDirectory::originIdentity() of the description. Kept, because it
-    /// is compared with that of every listed session at each packet.
-    std::string originIdentity;
+    /// SessionDirectory::originOf() the description. Kept, because it is
+    /// compared with that of every listed session.
+    SessionOrigin origin;
+
+    /// Of a listed session: its host has announced the same one since, with
+    /// another description. See SAPSessionList::take().
+    bool isOvertaken{false};
 
     SAPAnnouncement()  {}
 };

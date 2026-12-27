@@ -252,6 +252,12 @@ target_link_libraries(TestSAPListener PRIVATE aes67_net)
 target_link_libraries(TestSAPListener PRIVATE doctest_headers)
 target_compile_features(TestSAPListener PRIVATE cxx_std_17)
 
+# Test: which announcements are news, and what the list of them holds.
+add_executable(TestSAPSessionList TestSAPSessionList.cpp)
+target_include_directories(TestSAPSessionList PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestSAPSessionList PRIVATE aes67_net doctest_headers)
+target_compile_features(TestSAPSessionList PRIVATE cxx_std_17)
+
 # Test: the same listener on its socket, over the loopback.
 add_executable(TestSAPListenerSocket TestSAPListenerSocket.cpp)
 target_include_directories(TestSAPListenerSocket PRIVATE ${PROJECT_SOURCE_DIR})
@@ -915,6 +921,7 @@ add_test(NAME NMOSHeartbeat COMMAND TestNMOSHeartbeat)
 add_test(NAME ConnectionAPI COMMAND TestConnectionAPI)
 add_test(NAME NodeAPI COMMAND TestNodeAPI)
 add_test(NAME SAPListener COMMAND TestSAPListener)
+add_test(NAME SAPSessionList COMMAND TestSAPSessionList)
 add_test(NAME SAPListenerSocket COMMAND TestSAPListenerSocket)
 add_test(NAME RTCPMonitor COMMAND TestRTCPMonitor)
 add_test(NAME RTSPClient COMMAND TestRTSPClient)
@@ -979,6 +986,7 @@ set_tests_properties(NMOSHeartbeat PROPERTIES LABELS "unit;timing;network" TIMEO
 set_tests_properties(ConnectionAPI PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NodeAPI PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SAPListener PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SAPSessionList PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SAPListenerSocket PROPERTIES LABELS "network" TIMEOUT 60)
 set_tests_properties(RTCPMonitor PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(RTSPClient PROPERTIES LABELS "unit" TIMEOUT 60)
