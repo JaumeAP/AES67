@@ -7,6 +7,7 @@
 // descriptions real equipment writes is in TestSDPParser and TestInteropSDP.
 //
 
+#include "Driver/RefusalLog.h"
 #include "Driver/SDPParser.h"
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -530,6 +531,45 @@ TEST_CASE("A dash is no more of a session name than a space") {
     CHECK_FALSE(dash->isNamed());
     CHECK(SDPFields::sessionLabel("-", "239.69.0.1", 5004) == "239.69.0.1:5004");
     CHECK(SDPFields::sessionLabel("A-B", "239.69.0.1", 5004) == "A-B");
+}
+
+TEST_CASE("A refusal says which line it was and what it should have been") {
+    const auto why = [](const std::string& sdp) {
+        std::string refusal;
+        CHECK_FALSE(SDPParser::parseString(sdp, &refusal).has_value());
+        return refusal;
+    };
+    const std::string rest = "c=IN IP4 239.69.0.1/32\r\nt=0 0\r\n" + kAudio;
+    CHECK(why("v=0\r\no=- 1 1 IN IP4\r\ns=A\r\n" + rest) ==
+          "line \"o=- 1 1 IN IP4\": expected "
+          "<username> <sess-id> <sess-version> IN IP4|IP6 <address>");
+    CHECK(why(kSessionHead + kAudio + "a=rtpmap:96 L24/48000/\r\n").rfind(
+              "line \"a=rtpmap:96 L24/48000/\": ", 0) == 0);
+    CHECK(why(kSessionHead) == "no audio media (m=audio)");
+    CHECK(why(kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n") ==
+          "Invalid encoding: opus");
+
+    // It came from the network: no control characters, and not all of a long one.
+    const std::string hostile = why("v=0\r\ns=A\r\nc=\x1B[2J\r\n");
+    CHECK(hostile.find('\x1B') == std::string::npos);
+    CHECK(hostile.rfind("line \"c=?[2J\"", 0) == 0);
+    CHECK(why("v=0\r\ns=A\r\nc=" + std::string(5000, 'x') + "\r\n").size() < 300);
+
+    // Nothing to say about one that is accepted.
+    std::string untouched = "before";
+    CHECK(SDPParser::parseString(kSessionHead + kAudio, &untouched).has_value());
+    CHECK(untouched == "before");
+}
+
+TEST_CASE("A refused description is logged once, and only so many are") {
+    RefusalLog log;
+    CHECK(log.next("first") == RefusalLog::Answer::Log);
+    CHECK(log.next("first") == RefusalLog::Answer::Skip);
+    for (size_t i = 2; i < RefusalLog::kMaxDescriptions; ++i) {
+        CHECK(log.next(std::to_string(i)) == RefusalLog::Answer::Log);
+    }
+    CHECK(log.next("last") == RefusalLog::Answer::LogAndSayItIsTheLast);
+    CHECK(log.next("one more") == RefusalLog::Answer::Skip);
 }
 
 } // namespace Tests

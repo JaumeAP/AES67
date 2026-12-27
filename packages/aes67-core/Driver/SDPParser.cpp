@@ -6,6 +6,8 @@
 
 #include "SDPParser.h"
 
+#include "DebugLog.h"
+#include "RefusalLog.h"
 #include "SDPFields.h"
 
 #include "NetworkEngine/RTP/RTPHeader.h"
@@ -58,6 +60,28 @@ bool isCarriedEncoding(const std::string& encoding) {
 bool isDirection(const std::string& attribute) {
     return attribute == "recvonly" || attribute == "sendonly" ||
            attribute == "sendrecv" || attribute == "inactive";
+}
+
+/// `text` as one short line of a log: it came from the network.
+std::string printable(const std::string& text) {
+    constexpr size_t kLongest = 120;
+    std::string out = text.substr(0, kLongest);
+    std::replace_if(out.begin(), out.end(), [](char c) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7F;
+    }, '?');
+    if (text.size() > kLongest) out += "...";
+    return out;
+}
+
+void logRefusal(const std::string& sdp, const std::string& why) {
+    static RefusalLog log;
+    const RefusalLog::Answer answer = log.next(sdp);
+    if (answer == RefusalLog::Answer::Skip) return;
+    AES67_LOGF("SDPParser: description refused, %s", why.c_str());
+    if (answer == RefusalLog::Answer::LogAndSayItIsTheLast) {
+        AES67_LOG("SDPParser: no further refused descriptions will be logged");
+    }
 }
 
 } // namespace
@@ -167,7 +191,13 @@ std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
     return kept;
 }
 
-std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
+std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
+    const auto refuse = [&sdp, refusal](const std::string& why) {
+        if (refusal != nullptr) *refusal = why;
+        logRefusal(sdp, why);
+        return std::nullopt;
+    };
+
     SDPSession session;
     bool inMedia = false;
     bool mediaNamedClock = false;
@@ -183,6 +213,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
         char type = line[0];
         std::string value = line.substr(2);
+        const char* expected = nullptr;  // what a refused line should have been
 
         switch (type) {
             case 'v':  // Version. RFC 4566 defines one, and it is 0.
@@ -191,14 +222,12 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                 // parser understands. Whatever a v=1 turns out to mean, the
                 // lines under it are not this format, and reading them as
                 // though they were is worse than refusing the session.
-                if (trim(value) != "0") {
-                    return std::nullopt;
-                }
+                if (trim(value) != "0") expected = "version 0";
                 break;
 
             case 'o':  // Origin
                 if (!parseOriginLine(value, session)) {
-                    return std::nullopt;
+                    expected = "<username> <sess-id> <sess-version> IN IP4|IP6 <address>";
                 }
                 break;
 
@@ -219,19 +248,17 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 'c':  // Connection
                 if (!parseConnectionLine(value, session)) {
-                    return std::nullopt;
+                    expected = "IN IP4 <address>[/<ttl>[/<count>]] or IN IP6 <address>[/<count>]";
                 }
                 break;
 
             case 't':  // Timing
-                if (!parseTimingLine(value, session)) {
-                    return std::nullopt;
-                }
+                if (!parseTimingLine(value, session)) expected = "<start-time> <stop-time>";
                 break;
 
             case 'm':  // Media
                 if (!parseMediaLine(value, session)) {
-                    return std::nullopt;
+                    expected = "audio <port>[/<count>] <proto> <payload type 0-127>";
                 }
                 inMedia = true;
                 break;
@@ -239,7 +266,7 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
             case 'a':  // Attribute
                 if (inMedia) replaceSessionClock(value, mediaNamedClock, session);
                 if (!parseAttributeLine(value, session)) {
-                    return std::nullopt;
+                    expected = "a value this attribute can have";
                 }
                 break;
 
@@ -247,13 +274,17 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                 // Unknown line type, ignore
                 break;
         }
+
+        if (expected != nullptr) {
+            return refuse("line \"" + printable(line) + "\": expected " + expected);
+        }
     }
 
     // Validate parsed session. Without an audio media everything the stream is
     // made of is still this struct's defaults, which nobody described.
-    if (!inMedia || !session.isValid()) {
-        return std::nullopt;
-    }
+    if (!inMedia) return refuse("no audio media (m=audio)");
+    const auto errors = session.getValidationErrors();
+    if (!errors.empty()) return refuse(printable(errors.front()));
 
     return session;
 }

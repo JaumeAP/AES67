@@ -124,9 +124,12 @@ public:
     static std::optional<SDPSession> parseFile(const std::string& filepath);
 
     //
-    // Parse SDP from string
+    // Parse SDP from string. When it is refused, `refusal` says which line was
+    // and what it should have been; the same goes to the log, once for each
+    // description (see RefusalLog).
     //
-    static std::optional<SDPSession> parseString(const std::string& sdp);
+    static std::optional<SDPSession> parseString(const std::string& sdp,
+                                                 std::string* refusal = nullptr);
 
     /// The lines of `sdp` that describe the stream this driver would open: the
     /// session-level ones and those of one audio media, in order. That media is
