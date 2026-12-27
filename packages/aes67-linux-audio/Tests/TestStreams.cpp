@@ -14,6 +14,8 @@
 #include "Engines.h"
 #include "NetworkEngine/RTP/RingGuard.h"
 #include "PlaybackStream.h"
+#include "Settings.h"
+#include "StreamSlots.h"
 #include "support/Sine.h"
 
 #include <algorithm>
@@ -98,6 +100,10 @@ std::vector<float> lastSecond(const std::vector<float>& signal, size_t frames = 
     return {signal.end() - static_cast<std::ptrdiff_t>(frames), signal.end()};
 }
 
+bool sounds(const std::vector<float>& signal) {
+    return std::any_of(signal.begin(), signal.end(), [](float sample) { return sample != 0.0F; });
+}
+
 }  // namespace
 
 TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrupts it") {
@@ -126,7 +132,6 @@ TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrup
         }
         CHECK(sender.interruptions == 0);
         CHECK(stream.meter().restarts.load() == 0);
-        CHECK(stream.meter().running.load());
         CHECK(std::abs(stream.meter().driftPpm.load() - ppm) < 2.0);
         const SineFit fit = worstTenth(lastSecond(left), 1000.0 * (1.0 + ppm * 1e-6), kRate);
         MESSAGE(ppm << " ppm: THD+N " << fit.residual << " dB with the loop at work");
@@ -172,15 +177,14 @@ TEST_CASE("A sender that stops is silence, and comes back at the level it had") 
         }
     };
     run(2000, true);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(out));
     run(100, false);
-    CHECK_FALSE(stream.meter().running.load());
+    CHECK_FALSE(sounds(out));
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
 
     sender.next = period * 256 / kRate;
     run(2000, true);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().restarts.load() == 1);
     // One packet and 4 ms left after a read, a period before it.
     CHECK(std::abs(static_cast<int>(stream.meter().fill.load()) - (48 + 192 + 256)) <= 48);
@@ -200,10 +204,11 @@ TEST_CASE("A card that stood still does not leave its delay behind") {
     now += 0.030;  // 1440 frames
     for (int i = 0; i < 40; ++i, now += 256 / kRate) {
         sender.until(now);
+        std::fill(out.begin(), out.end(), 0.0F);
         stream.render(out.data(), 512);
     }
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
 }
 
@@ -217,17 +222,18 @@ TEST_CASE("A sender that was held up and catches up costs the gap and no delay")
     const auto run = [&](int periods, double behind) {
         for (int i = 0; i < periods; ++i, now += 256 / kRate) {
             sender.until(now - behind);
+            std::fill(out.begin(), out.end(), 0.0F);
             stream.render(out.data(), 512);
         }
     };
     run(1000, 0.0);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(out));
     // 25 ms behind, and then what was missing in two halves.
     run(3, 0.025);
     run(1, 0.012);
     run(200, 0.0);
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
 }
 
@@ -257,12 +263,14 @@ public:
         step();
         return static_cast<size_t>(std::max(0.0, queued()));
     }
-    bool write(const float*) override {
+    bool write(const float* samples) override {
         written_ += 256.0;
+        last.assign(samples, samples + 256);
         return true;
     }
 
     std::atomic<bool> finished{false};
+    std::vector<float> last;  ///< what was written last
     double least{1024.0};
 
 private:
@@ -296,7 +304,7 @@ int interruptedBy(double late) {
     while (!card.finished.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     engine.stop();
     CHECK(card.least > 0.0);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(card.last));
     return static_cast<int>(stream.meter().restarts.load()) + sender.interruptions;
 }
 
@@ -321,11 +329,37 @@ TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the
     CHECK(reason->find("1024") != std::string::npos);
 }
 
+TEST_CASE("On a card that turned out not to go with the packets a stream is silent") {
+    // 192 kHz in packets of 1 ms goes with a period of 128, and not with the
+    // 256 a card may make of it: those are 1024 of the stream's frames.
+    REQUIRE_FALSE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 128)));
+    REQUIRE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 256)));
+    auto rings = makeRings();
+    PlaybackStream stream(*rings, {0}, 192000, 192);
+    stream.prepare(cardOf(48000, 1, 256));
+    (*rings)[0].write(std::vector<float>(8000, 0.5F).data(), 8000);
+    std::vector<float> out(256);
+    for (int period = 0; period < 20; ++period) {
+        stream.render(out.data(), 512);
+        REQUIRE(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
+    }
+}
+
+TEST_CASE("There is room for a stream on every channel a card can have") {
+    StreamSlots<int> slots;
+    std::vector<int> streams(Settings::kMostChannels);
+    for (int& one : streams) REQUIRE(slots.add(&one));
+    int oneMore = 0;
+    CHECK_FALSE(slots.add(&oneMore));
+    slots.remove(&streams[5]);
+    CHECK(slots.add(&oneMore));
+}
+
 TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
     for (const double ppm : {100.0, -100.0}) {
         auto rings = makeRings();
         Transmitter transmitter{*rings, 8, 2, 48, ppm};
-        CaptureStream stream(*rings, 8, {2, 0}, 48000, 48);
+        CaptureStream stream(*rings, {8, 9}, {2, 0}, 48000, 48);
         stream.prepare(cardOf(48000, 3, 256));
         std::vector<float> interleaved(256 * 3);
         const int periods = 600 * 48000 / 256;
@@ -357,7 +391,7 @@ TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
 TEST_CASE("Channels that a dry ring left a packet apart are together again before audio goes in") {
     auto rings = makeRings();
     Transmitter transmitter{*rings, 0, 2, 48};
-    CaptureStream stream(*rings, 0, {0, 1}, 48000, 48);
+    CaptureStream stream(*rings, {0, 1}, {0, 1}, 48000, 48);
     stream.prepare(cardOf(48000, 2, 256));
     std::vector<float> interleaved(512);
     size_t position = 0;
@@ -374,7 +408,7 @@ TEST_CASE("Channels that a dry ring left a packet apart are together again befor
         }
     };
     run(400);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(lastSecond(transmitter.heard[0], 256)));
 
     // The card is late by 50 ms, and what goes in next falls between the
     // transmitter's reads of the first ring and of the second.
@@ -387,7 +421,6 @@ TEST_CASE("Channels that a dry ring left a packet apart are together again befor
     REQUIRE((*rings)[0].available() != (*rings)[1].available());
 
     run(400);
-    CHECK(stream.meter().running.load());
     CHECK(stream.meter().restarts.load() == 1);
     CHECK((*rings)[0].available() == (*rings)[1].available());
     const auto left = lastSecond(transmitter.heard[0]);
@@ -403,7 +436,7 @@ TEST_CASE("The ring covers for a card thread as late as the card's own buffer al
     const auto dryWhenLate = [](size_t late) {
         auto rings = makeRings();
         Transmitter transmitter{*rings, 0, 1, 48};
-        CaptureStream stream(*rings, 0, {0}, 48000, 48);
+        CaptureStream stream(*rings, {0}, {0}, 48000, 48);
         CardFormat card = cardOf(48000, 1, 256);
         card.buffer = 1024;
         stream.prepare(card);
@@ -430,7 +463,7 @@ TEST_CASE("The ring covers for a card thread as late as the card's own buffer al
 TEST_CASE("Between two rates on the way out as well") {
     auto rings = makeRings();
     Transmitter transmitter{*rings, 0, 1, 48};
-    CaptureStream stream(*rings, 0, {0}, 48000, 48);
+    CaptureStream stream(*rings, {0}, {0}, 48000, 48);
     stream.prepare(cardOf(44100, 1, 256));
     std::vector<float> in(256);
     for (int period = 1; period <= 60 * 44100 / 256; ++period) {

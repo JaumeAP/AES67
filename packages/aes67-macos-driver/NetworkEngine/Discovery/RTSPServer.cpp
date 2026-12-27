@@ -22,6 +22,7 @@
 #include "NetworkEngine/Discovery/RTSPServer.h"
 
 #include "Ravenna/RtspMessages.h"
+#include "Ravenna/SocketDeadline.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <arpa/inet.h>
@@ -43,7 +44,9 @@ namespace AES67 {
 namespace {
 
 constexpr int kSelectTimeoutMs = 250;   ///< stop() responsiveness, as elsewhere.
-constexpr int kClientTimeoutMs = 2000;  ///< A client that says nothing is dropped.
+/// For a client's whole request, and again for the answer: one that says
+/// nothing is dropped, and so is one that does not read.
+constexpr int kClientTimeoutMs = 2000;
 
 /// RTSP is CRLF-delimited and case-sensitive in its method names
 /// (RFC 2326 §6.1). Headers end at a blank line.
@@ -204,19 +207,19 @@ private:
     /// is what makes this endpoint safe to expose: no session table for a
     /// peer to grow, nothing to leak between connections.
     void serve(int clientFd) {
-        struct timeval tv{kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000};
-        setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        prepareSocket(clientFd);
+        const SocketDeadline deadline = deadlineAfter(kClientTimeoutMs);
 
         std::string request;
         char buffer[1024];
-        while (request.size() < RTSPServer::kMaxRequestBytes) {
-            const ssize_t got = recv(clientFd, buffer, sizeof(buffer), 0);
+        bool complete = false;
+        while (!complete && request.size() < RTSPServer::kMaxRequestBytes) {
+            const ssize_t got = receiveBefore(deadline, clientFd, buffer, sizeof(buffer));
             if (got <= 0) break;
             request.append(buffer, static_cast<size_t>(got));
-            if (request.find("\r\n\r\n") != std::string::npos) break;
-            if (request.find("\n\n") != std::string::npos) break; // lenient client
+            complete = Ravenna::hasCompleteHeaders(request);
         }
-        if (request.empty()) return;
+        if (!complete) return;  // cut short, its path may be half of one
 
         requestCount_.fetch_add(1, std::memory_order_relaxed);
 
@@ -263,12 +266,8 @@ private:
     }
 
     void send(int fd, const std::string& text) const {
-        size_t sent = 0;
-        while (sent < text.size()) {
-            const ssize_t wrote = ::send(fd, text.data() + sent, text.size() - sent, 0);
-            if (wrote <= 0) return; // peer went away mid-response
-            sent += static_cast<size_t>(wrote);
-        }
+        // Whoever went away or does not read goes without the rest.
+        (void)sendBefore(deadlineAfter(kClientTimeoutMs), fd, text.data(), text.size());
     }
 
     const uint16_t requestedPort_;

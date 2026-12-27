@@ -12,9 +12,10 @@ the service around them.
 
 ## Installing
 
-Every push builds a `.deb` for arm64 and for amd64 inside Debian 12. Take
-`aes67-audiod-arm64` or `aes67-audiod-amd64` from the newest green run of the
-`linux-audio` workflow, unzip it, and:
+A push that touches this package or the shared code it is built from makes a
+`.deb` for arm64 and for amd64 inside Debian 12. Take `aes67-audiod-arm64` or
+`aes67-audiod-amd64` from the newest green run of the `linux-audio` workflow,
+unzip it, and:
 
     sudo apt install ./aes67-audiod_0.1.0_arm64.deb
     sudo mkdir -p /etc/aes67
@@ -42,10 +43,10 @@ the right to real-time priority up to 50. It can write nowhere.
 ## The configuration
 
 `/etc/aes67/aes67-audiod.json`, or the file `--config` names.
-[`examples/aes67-audiod.json`](examples/aes67-audiod.json) has everything in it
-once. A key that is not known, a value out of range or a card channel given to
-two receivers is refused, with the line or the key that is wrong. `--check`
-does only that.
+[`examples/aes67-audiod.json`](examples/aes67-audiod.json) shows every key but
+`tai_offset` and `grandmaster`, which go with `"clock": "system"`. A key that is
+not known, a value out of range or a card channel given to two receivers is
+refused, with the line or the key that is wrong. `--check` does only that.
 
 | Key | |
 |-----|---|
@@ -73,12 +74,12 @@ where its channels go:
 
 | Key | |
 |-----|---|
-| `session` | a session name to wait for in the SAP announcements |
+| `session` | a session name to wait for in the SAP announcements, of which only those count that come from the host they name as their origin |
 | `sdp` | an SDP file |
 | `url` | an `http://` or `rtsp://` address that gives the SDP |
 | `name` | for the log and the status |
 | `channels` | `{"3": 1, "4": 2}`: on the card's channel 3 the stream's 1, on 4 its 2 |
-| `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly |
+| `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly; up to 1000, and less with short packets, 256 with 0.125 ms |
 
 A sender is announced over SAP (RFC 2974) under its name:
 
@@ -88,7 +89,7 @@ A sender is announced over SAP (RFC 2974) under its name:
 | `address`, `port` | where to; 5004 |
 | `encoding` | `L24` or `L16` (RFC 3190, RFC 3551); L24 |
 | `rate` | 44100, 48000 or 96000, whatever the card runs at; 48000 |
-| `ptime_ms` | 0.125, 0.25, 0.333, 1 or 4, the packet times of AES67-2018 section 7.2; 1 |
+| `ptime_ms` | 0.125, 0.25, 0.333, 1 or 4, the packet times of AES67-2018 section 7.2; 1. At 44100 a packet has as many frames as at 48000 and lasts that much longer, 1.088 ms for 1, as the SDP then says |
 | `channels` | the card's channels in the stream's order, `[1, 2]` |
 
 The stream's rate and the card's need not be the same: the resampler is there
@@ -194,11 +195,11 @@ One line in the journal for each change of state. For the rest, with
 The page answers this host only and is only for looking: nothing can be changed
 over HTTP. It has the clock (`state`, `grandmaster`, `offset_ns`,
 `deviation_ns`, `note`), both sides of the card (`state`, format, `xruns`,
-`error`) and for every stream its
-`state`, `error`, `packets`, `lost`, `refused` (not what the SDP describes),
-`late`, `interruptions` (how often this program had to start the stream again),
-`drift_ppm` (how much faster the network's clock is than the
-card's), `ring_frames` and `ring_target`.
+`error`) and for every stream its `state`, `error`, `packets`, `lost`,
+`refused` (packets that came and are not what the SDP describes, or that a
+sender could not get onto the network), `late`, `interruptions` (how often this
+program had to start the stream again), `drift_ppm` (how much faster the
+network's clock is than the card's), `ring_frames` and `ring_target`.
 
 A card that is unplugged or busy is tried again every two seconds. A stream
 that cannot be played, for its format or its address, says why and leaves the

@@ -31,18 +31,23 @@ inline const std::string& nameOfSender(const SDPSession& stored) {
     return stored.senderName ? *stored.senderName : stored.sessionName;
 }
 
+/// Whether the o= lines of two descriptions are of one session: its user name,
+/// session id and address identify it, and its version does not (RFC 4566 sec
+/// 5.2). An id of 0 is what a sender that never chose one writes, and
+/// identifies nothing: it has to be told apart by something else.
+inline bool sameOrigin(const SDPSession& a, const SDPSession& b) {
+    return a.sessionID == b.sessionID &&
+           a.originUsername == b.originUsername &&
+           a.originAddress == b.originAddress;
+}
+
 /// Whether a session announced without a name is the one a stream is taken
 /// from. The stream goes by a name of its own or a made-up one, which nobody
-/// announces, so what tells is the o= line: its user name, session id and
-/// address are what identifies a session (RFC 4566 sec 5.2). An id of 0 is what
-/// a sender that never chose one writes, and identifies nothing.
+/// announces, so what tells is the o= line.
 inline bool isSameNamelessSession(const SDPSession& stored, const SDPSession& announced) {
     const std::string& name = nameOfSender(stored);
     return (stored.senderName ? !SDPFields::isMeaningfulSessionName(name) : isMadeUpName(name)) &&
-           announced.sessionID != 0 &&
-           stored.sessionID == announced.sessionID &&
-           stored.originUsername == announced.originUsername &&
-           stored.originAddress == announced.originAddress;
+           announced.sessionID != 0 && sameOrigin(stored, announced);
 }
 
 /// Whether a receiver of one description takes the other's packets as they
@@ -56,6 +61,19 @@ inline bool sameTransport(const SDPSession& a, const SDPSession& b) {
            a.ptimeUs == b.ptimeUs &&
            a.framecount == b.framecount &&
            a.sourceFilters == b.sourceFilters;
+}
+
+/// Whether an announcement came from the host it claims to describe: `sender`
+/// is the address its packet came from. Without this, any machine on the
+/// network can re-point a live receiver at its own multicast group by
+/// announcing a session that borrows the name and origin of a real one
+/// (2026-09-04 audit). It does not survive a spoofed source IP, but it removes
+/// the case that needs nothing but a socket.
+inline bool isFromItsOrigin(const std::string& originAddress, const std::string& sender) {
+    return !originAddress.empty() && originAddress == sender;
+}
+inline bool isFromItsOrigin(const SDPSession& announced, const std::string& sender) {
+    return isFromItsOrigin(announced.originAddress, sender);
 }
 
 /// What `announced` is for a sink that has `stored`. The source a controller
@@ -93,9 +111,10 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     // with the same name, and the sourceAddress check below never fired
     // because no SDP parse populates that field — only a config reload
     // does (2026-09-04 audit). "o=" is mandatory in a well-formed SDP, so
-    // requiring it costs nothing against a real source; SAPListener
-    // separately refuses an announcement whose origin disagrees with the
-    // host that sent it.
+    // requiring it costs nothing against a real source. That the origin
+    // is also the host that sent the announcement is for the caller to
+    // check, with isFromItsOrigin(): SAPListener passes on whatever it
+    // hears.
     if (stored.originAddress.empty() || announced.originAddress.empty() ||
         stored.originAddress != announced.originAddress) {
         return SinkFollowDecision::OtherOrigin;

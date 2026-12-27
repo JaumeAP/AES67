@@ -14,6 +14,7 @@
 #pragma once
 
 #include "Ravenna/ConnectionApi.h"
+#include "Ravenna/HttpRequest.h"
 #include "Ravenna/ListenSocket.h"
 
 #include <cstdint>
@@ -46,7 +47,7 @@ public:
     uint16_t port() const { return port_; }
 
 private:
-    void answer(int client, const std::string& request);
+    void answer(int client, const ReceivedRequest& request);
 
     Handler handler_;
     int listener_ = -1;

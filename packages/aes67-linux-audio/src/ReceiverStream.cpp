@@ -1,5 +1,6 @@
 #include "ReceiverStream.h"
 
+#include "Driver/SDPFields.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 
 #include <algorithm>
@@ -14,23 +15,33 @@ uint32_t packetFrames(const SDPSession& session) {
     return PacketBudget::framesPerPacket(session.sampleRate, session.ptimeUs, session.framecount);
 }
 
+/// Of the receiver's jitter buffer, one packet in each: what this program lets
+/// it take, which with packets of 1 ms is a delay of two seconds.
+constexpr size_t kMostSlots = 4096;
+
 /// The receiver holds the delay in slots of one packet each, 256 of them
 /// unless told otherwise, and needs as many again for what arrives early.
 size_t jitterSlots(uint32_t delayFrames, uint32_t frames) {
-    return std::clamp<size_t>(2 * static_cast<size_t>(delayFrames) / frames, 256, 4096);
+    return std::clamp<size_t>(2 * static_cast<size_t>(delayFrames) / frames, 256, kMostSlots);
+}
+
+/// The longest delay there are slots for.
+uint64_t mostDelayMs(uint32_t frames, uint32_t rate) {
+    return kMostSlots / 2 * uint64_t{frames} * 1000 / rate;
 }
 
 }  // namespace
 
 ReceiverStream::ReceiverStream(ReceiverSettings settings, const CardSettings& card,
                                PlaybackEngine& engine, Rings& rings, std::string interfaceIP,
-                               DescriptionSource::Announced announced)
+                               const SessionBook* book)
     : settings_(std::move(settings)),
-      card_{card.rate, card.channels, SampleFormat::S32, card.period, 3UL * card.period},
+      asked_{card.rate, card.channels, SampleFormat::S32, card.period,
+             card.bufferFor(card.period)},
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),
-      source_(settings_.describedBy, settings_.source, std::move(announced)) {}
+      source_(settings_.describedBy, settings_.source, book) {}
 
 ReceiverStream::~ReceiverStream() { stop(); }
 
@@ -43,7 +54,16 @@ void ReceiverStream::stop() {
     playback_.reset();
 }
 
+void ReceiverStream::restart() {
+    stop();
+    nextStart_ = {};
+}
+
 std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) const {
+    if (!SDPFields::isIPv4Literal(session.connectionAddress)) {
+        return "it is sent to \"" + session.connectionAddress +
+               "\", and only IPv4 addresses are received on";
+    }
     if (session.encoding != "L16" && session.encoding != "L24") {
         return "its samples are " + session.encoding + ", and only L16 and L24 are played";
     }
@@ -53,6 +73,10 @@ std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) con
                std::to_string(session.sampleRate) + " Hz, " + std::to_string(session.ptimeUs) +
                " us";
     }
+    if (const uint64_t most = mostDelayMs(frames, session.sampleRate); settings_.delayMs > most) {
+        return "\"delay_ms\" can be at most " + std::to_string(most) + " with its packets of " +
+               std::to_string(frames) + " frames";
+    }
     for (const ChannelRoute& route : settings_.routes) {
         if (route.streamChannel >= session.numChannels) {
             return "it has " + std::to_string(session.numChannels) +
@@ -60,7 +84,8 @@ std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) con
                    std::to_string(route.streamChannel + 1);
         }
     }
-    return PlaybackStream::whyNot(session.sampleRate, frames, card_);
+    const CardFormat real = engine_.status().format;
+    return PlaybackStream::whyNot(session.sampleRate, frames, real.period != 0 ? real : asked_);
 }
 
 void ReceiverStream::start(Clock::time_point now) {
@@ -69,6 +94,9 @@ void ReceiverStream::start(Clock::time_point now) {
 
     std::vector<size_t> channels;
     for (const ChannelRoute& route : settings_.routes) channels.push_back(route.deviceChannel);
+    // No two receivers share a channel, and the last one that had these was
+    // taken from the audio thread before this one was made.
+    emptyRings(rings_, channels);
     playback_ = std::make_unique<PlaybackStream>(rings_, channels, session_->sampleRate, frames);
     if (!engine_.add(*playback_)) {
         playback_.reset();
@@ -100,12 +128,20 @@ void ReceiverStream::tick(Clock::time_point now) {
     if (auto session = source_.poll(session_, heard, now)) {
         stop();
         session_ = std::move(session);
-        error_ = whyNot(*session_).value_or("");
-        // Kept although it is refused: it is what a later announcement is
-        // compared with, so the same one is not taken for a new one.
-        nextStart_ = error_.empty() ? now : Clock::time_point::max();
+        nextStart_ = now;
     }
-    if (session_ && !receiver_ && now >= nextStart_) start(now);
+    if (!session_) return;
+    // Asked every time, because a card may turn out to be another than the one
+    // that was asked for, and then only once it is open. The session is kept
+    // although it is refused: it is what a later announcement is compared
+    // with, so the same one is not taken for a new one.
+    if (auto reason = whyNot(*session_)) {
+        stop();
+        error_ = std::move(*reason);
+        nextStart_ = now;
+        return;
+    }
+    if (!receiver_ && now >= nextStart_) start(now);
 }
 
 StreamStatus ReceiverStream::status() const {

@@ -223,7 +223,7 @@ struct Rig {
                              return std::make_unique<FakeClock>(ClockStatus{
                                  ClockState::Locked, "00-1D-C1-FF-FE-12-34-56", 0, ""});
                          },
-                         [](const std::string&) { return std::string("127.0.0.1"); }});
+                         [](const std::string&) { return NetworkPlace{"127.0.0.1", 1}; }});
     }
     ~Rig() { std::remove(path.c_str()); }
 
@@ -241,7 +241,8 @@ struct Rig {
         within(seconds, [this] { tick(); }, [] { return false; });
     }
     void tick() {
-        service->tick(Service::Clock::now());        for (const auto& line : log.changes(service->status())) std::cout << line << std::endl;
+        service->tick(Service::Clock::now());
+        for (const auto& line : log.changes(service->status())) std::cout << line << std::endl;
     }
     StreamStatus receiver() const { return service->status().receivers.at(0); }
     StreamStatus sender() const { return service->status().senders.at(0); }

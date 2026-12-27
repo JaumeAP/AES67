@@ -276,9 +276,6 @@ void RTPTransmitter::transmitLoop() {
 
         // Update timestamp (increment by samples per packet)
         timestamp_.advance();
-
-        // Update statistics
-        stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
     }
 }
 
@@ -412,7 +409,9 @@ void RTPTransmitter::sendPacket(const uint8_t* payload, size_t payloadSize, uint
                        (unsigned long long)count, sequenceNumber_ - 1,
                        errno, strerror(errno), sdp_.sessionName.c_str());
         }
+        return;
     }
+    stats_.bytesSent.fetch_add(payloadSize, std::memory_order_relaxed);
 }
 
 } // namespace AES67

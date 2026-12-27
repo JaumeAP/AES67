@@ -215,6 +215,12 @@ TEST_CASE("A reader that takes whatever there is gets nothing put in front") {
     CHECK(guard.next(0, 48).silence == 0);
 }
 
+TEST_CASE("The room for a reader is two of its blocks, and 2048 frames at least") {
+    CHECK(RingGuard::roomFor(256) == 2048);
+    CHECK(RingGuard::roomFor(1024) == 2048);
+    CHECK(RingGuard::roomFor(1500) == 3000);
+}
+
 TEST_CASE("A full ring gives up whole packets until it is back in the middle") {
     RingGuard guard(2048);
     CHECK_FALSE(guard.next(0, 1024).drop);

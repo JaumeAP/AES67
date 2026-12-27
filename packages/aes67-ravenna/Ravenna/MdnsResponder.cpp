@@ -1,6 +1,7 @@
 #include "Ravenna/MdnsResponder.h"
 #include "Ravenna/ApiReplies.h"
 
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "Ravenna/DnsSd.h"
 
 #include <arpa/inet.h>
@@ -83,6 +84,7 @@ bool MdnsResponder::start(const std::string& interfaceName, const std::string& h
         return false;
     }
 
+    hearOwnMulticastOnly(socket_);
     struct ip_mreq join {};
     ::inet_pton(AF_INET, kMdnsGroup, &join.imr_multiaddr);
     join.imr_interface.s_addr = htonl(addressV4);

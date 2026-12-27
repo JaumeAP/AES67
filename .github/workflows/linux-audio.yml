@@ -14,6 +14,10 @@ on:
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/aes67-profiles/**'
+      - 'packages/t41-ptp'
+      - 'external/doctest'
+      - 'scripts/check-tidy.sh'
       - '.github/workflows/linux-audio.yml'
   pull_request:
     paths:
@@ -23,6 +27,11 @@ on:
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/aes67-profiles/**'
+      - 'packages/t41-ptp'
+      - 'external/doctest'
+      - 'scripts/check-tidy.sh'
+      - '.github/workflows/linux-audio.yml'
 
 jobs:
   build:
@@ -95,11 +104,12 @@ jobs:
     container: debian:bookworm
     steps:
       # Before the checkout: without git the action falls back to the REST
-      # API, which does not bring the submodules.
+      # API, which does not bring the submodules. `file` is what CPack finds the
+      # programs with whose libraries it asks dpkg-shlibdeps for.
       - name: Dependencies
         run: |
           apt-get update
-          apt-get install -y build-essential cmake git libasound2-dev
+          apt-get install -y build-essential cmake file git libasound2-dev
 
       - uses: actions/checkout@v4
         with:

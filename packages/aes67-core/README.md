@@ -28,6 +28,11 @@ claimed — `scripts/check-platform-free.sh` fails on an Apple framework or a
 socket header anywhere in the library, following includes rather than trusting
 the `.cpp` files.
 
+One header is here and is not of the library: `NetworkEngine/
+OwnMulticastOnly.h`, one socket option that everything opening a multicast
+socket on Linux needs, in the one package all of them link. The check names it,
+and fails if anything of the library includes it.
+
 ## Why it exists
 
 This code was written inside `aes67-macos-driver` and lived there. That made

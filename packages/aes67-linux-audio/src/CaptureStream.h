@@ -15,8 +15,9 @@
 #pragma once
 
 #include "AudioCard.h"
+#include "BlockResampler.h"
+#include "LevelWatch.h"
 #include "RateLoop.h"
-#include "Resampler.h"
 #include "Rings.h"
 #include "StreamMeter.h"
 
@@ -29,9 +30,9 @@ namespace AES67::LinuxAudio {
 class CaptureStream {
 public:
     /// Channel i of the stream is the card's `cardChannels[i]` and goes into
-    /// ring `firstRing` + i, which is this stream's alone: two streams may
-    /// send the same channel of the card.
-    CaptureStream(Rings& rings, size_t firstRing, std::vector<size_t> cardChannels,
+    /// ring `ringNumbers[i]`, which is this stream's alone: two streams may
+    /// send the same channel of the card. As many of the one as of the other.
+    CaptureStream(Rings& rings, std::vector<size_t> ringNumbers, std::vector<size_t> cardChannels,
                   unsigned rate, size_t packetFrames);
 
     /// For this card. Allocates; while the audio thread does not know the
@@ -63,15 +64,9 @@ private:
     CardFormat card_;
     double outPerIn_{1.0};
     size_t before_{0};     ///< frames in the ring before a write, on average
-    size_t mostExtra_{0};
-    int settlePeriods_{1};
-    int periodsOver_{0};   ///< in a row with too much waiting
-    std::optional<Resampler> resampler_;
+    std::optional<BlockResampler> resampler_;
     std::optional<RateLoop> loop_;
-    std::vector<std::vector<float>> in_;
-    std::vector<std::vector<float>> out_;
-    std::vector<const float*> inPointers_;
-    std::vector<float*> outPointers_;
+    std::optional<LevelWatch> watch_;
     std::vector<float> silence_;
     bool running_{false};
     int timesLevel_{0};

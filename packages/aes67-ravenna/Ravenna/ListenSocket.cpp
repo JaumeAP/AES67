@@ -23,7 +23,7 @@ bool openListenSocket(uint16_t& port, int& fd, std::string& error, const char* b
 
     struct sockaddr_in address {};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = 
+    address.sin_addr.s_addr =
         htonl(reach == ListenOn::ThisHostOnly ? INADDR_LOOPBACK : INADDR_ANY);
     address.sin_port = htons(port);
 

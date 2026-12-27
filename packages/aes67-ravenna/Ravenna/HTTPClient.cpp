@@ -5,18 +5,14 @@
 
 #include "Ravenna/HTTPClient.h"
 
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
+#include "Ravenna/HttpRequest.h"
+#include "Ravenna/SocketDeadline.h"
+
 #include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
-#include <cstdlib>
-#include <cstring>
 #include <sstream>
 
 namespace AES67 {
@@ -29,105 +25,73 @@ std::string toLower(std::string text) {
 
 namespace {
 
-/// A small unsigned number out of text, without exceptions: std::stoi
-/// throws on garbage and this runs inside coreaudiod.
-bool parseSmallNumber(const std::string& text, long& out) {
-    if (text.empty()) return false;
-    errno = 0;
-    char* end = nullptr;
-    const long value = std::strtol(text.c_str(), &end, 10);
-    if (end == text.c_str() || errno == ERANGE || value < 0) return false;
-    out = value;
-    return true;
+using Framing = Ravenna::BodyFraming::Kind;
+
+/// Of an answer in all, with its headers and the sizes of its chunks.
+constexpr size_t kMostToRead = HTTPClient::kMaxBodyBytes + 8192;
+
+/// The status of an answer, or 0 when its first line gives none: "HTTP/1.1 200
+/// OK", where the words after the number may be missing.
+int statusOf(const std::string& raw) {
+    std::istringstream line(raw.substr(0, raw.find('\n')));
+    std::string version;
+    std::string text;
+    line >> version >> text;
+    const auto status = Ravenna::digitsOnly(text);
+    return status && *status >= 100 && *status <= 599 ? static_cast<int>(*status) : 0;
 }
 
-/// One header's value, matched case-insensitively, out of a response head.
-/// Written line by line rather than by index arithmetic on a lowercased
-/// copy: the offsets in the two strings are the same only until somebody
-/// prepends something to one of them, which is exactly the bug this shape
-/// avoids.
-std::string headerValue(const std::string& head, const std::string& name) {
-    const std::string wanted = toLower(name);
-    size_t lineStart = head.find("\r\n");
-    if (lineStart == std::string::npos) return {};
-    lineStart += 2;
+/// The body of an answer whose headers are there, as far as it has come.
+struct ReadBody {
+    bool isWhole{false};  ///< Nothing more of it is wanted.
+    std::string body;
+    std::string error;    ///< Why it will not be read, or nothing when it will.
+};
 
-    while (lineStart < head.size()) {
-        size_t lineEnd = head.find("\r\n", lineStart);
-        if (lineEnd == std::string::npos) lineEnd = head.size();
+ReadBody readBody(const std::string& raw) {
+    // Whatever their headers say (RFC 9112 sec 6.3).
+    const int status = statusOf(raw);
+    if (status == 204 || status == 304) return {true, {}, {}};
 
-        const std::string line = head.substr(lineStart, lineEnd - lineStart);
-        const size_t colon = line.find(':');
-        if (colon != std::string::npos && toLower(line.substr(0, colon)) == wanted) {
-            std::string value = line.substr(colon + 1);
-            const size_t first = value.find_first_not_of(" \t");
-            if (first == std::string::npos) return {};
-            const size_t last = value.find_last_not_of(" \t");
-            return value.substr(first, last - first + 1);
+    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(raw);
+    std::string body = raw.substr(Ravenna::endOfHeaders(raw));
+    switch (framing.kind) {
+        case Framing::NotStated:
+            break;
+        case Framing::Length:
+            if (framing.length > HTTPClient::kMaxBodyBytes) {
+                return {true, {}, "the answer declares a body this will not read: " +
+                                      std::to_string(framing.length) + " bytes"};
+            }
+            if (body.size() < framing.length) break;
+            body.resize(framing.length);
+            return {true, std::move(body), {}};
+        case Framing::Chunked: {
+            Ravenna::ChunkedBody chunks =
+                Ravenna::decodeChunked(body, HTTPClient::kMaxBodyBytes);
+            if (chunks.state == Ravenna::ChunkedBody::State::NotWhole) break;
+            if (chunks.state == Ravenna::ChunkedBody::State::Whole) {
+                return {true, std::move(chunks.body), {}};
+            }
+            return {true, {}, "the answer is in chunks that are malformed or too long"};
         }
-
-        if (lineEnd == head.size()) break;
-        lineStart = lineEnd + 2;
+        case Framing::Coded:
+            return {true, {}, "the answer is in a transfer coding this will not read: " +
+                                  framing.coding};
+        case Framing::Malformed:
+            return {true, {}, "the answer does not say in one way how long its body is"};
     }
-    return {};
+    return {false, std::move(body), {}};
 }
 
-int connectTo(const std::string& host, uint16_t port, int timeoutMs, std::string& error) {
-    struct addrinfo hints {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* result = nullptr;
-    const std::string portText = std::to_string(port);
-    if (::getaddrinfo(host.c_str(), portText.c_str(), &hints, &result) != 0 || result == nullptr) {
-        error = "cannot resolve " + host;
-        return -1;
+/// Takes off what comes before the answer itself: "100 Continue" and its like
+/// are complete messages without a body (RFC 9110 sec 15.2).
+void dropInterim(std::string& raw) {
+    while (true) {
+        const size_t end = Ravenna::endOfHeaders(raw);
+        if (end == std::string::npos || statusOf(raw) / 100 != 1) return;
+        raw.erase(0, end);
     }
-
-    const int fd = ::socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if (fd < 0) {
-        ::freeaddrinfo(result);
-        error = "cannot create a socket";
-        return -1;
-    }
-
-    struct timeval timeout {};
-    timeout.tv_sec = timeoutMs / 1000;
-    timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(timeoutMs % 1000) * 1000;
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-    // SO_SNDTIMEO does not bound connect(): a host that answers nothing at
-    // all -- unplugged, firewalled, an address with nobody behind it -- takes
-    // the operating system's own retry sequence, over a minute, and whatever
-    // asked for this waits the whole of it. So the connect is made
-    // non-blocking and given the same timeout as the rest of the exchange.
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-
-    bool connected = ::connect(fd, result->ai_addr, result->ai_addrlen) == 0;
-    if (!connected && errno == EINPROGRESS) {
-        struct pollfd waiting {};
-        waiting.fd = fd;
-        waiting.events = POLLOUT;
-        if (::poll(&waiting, 1, timeoutMs) > 0) {
-            // Writable is not the same as connected: the error has to be read
-            // off the socket, or a refused connection looks like a good one.
-            int failure = 0;
-            socklen_t length = sizeof(failure);
-            connected = ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &length) == 0 &&
-                        failure == 0;
-        }
-    }
-    ::fcntl(fd, F_SETFL, flags);
-
-    if (!connected) {
-        ::close(fd);
-        ::freeaddrinfo(result);
-        error = "cannot connect to " + host + ":" + portText;
-        return -1;
-    }
-    ::freeaddrinfo(result);
-    return fd;
 }
 
 } // namespace
@@ -141,13 +105,12 @@ HTTPResponse HTTPClient::perform(const std::string& method,
                                  const std::string& contentType) {
     HTTPResponse response;
 
-    std::string error;
-    const int fd = connectTo(host_, port_, timeoutMs_, error);
-    if (fd < 0) {
-        response.error = error;
-        return response;
-    }
+    SocketDeadline deadline;
+    const int fd = connectTo(host_, port_, timeoutMs_, deadline, response.error);
+    if (fd < 0) return response;
 
+    // Not 1.0, though a server must not answer that in chunks (RFC 9112 sec
+    // 6.1): there are front ends that refuse it with 426.
     std::ostringstream request;
     request << method << " " << path << " HTTP/1.1\r\n"
             << "Host: " << host_ << ":" << port_ << "\r\n"
@@ -159,20 +122,25 @@ HTTPResponse HTTPClient::perform(const std::string& method,
             << body;
     const std::string requestText = request.str();
 
-    if (::send(fd, requestText.data(), requestText.size(), 0) < 0) {
+    if (!sendBefore(deadline, fd, requestText.data(), requestText.size())) {
         ::close(fd);
         response.error = "cannot send the request to " + host_;
         return response;
     }
 
-    // Read until the server closes, bounded: a server that keeps talking
-    // is cut off rather than followed.
+    // Read until it is all there or the server closes, bounded in size and in
+    // time: a server that keeps talking is cut off rather than followed.
     std::string raw;
     char chunk[4096];
-    while (raw.size() <= kMaxBodyBytes + 8192) {
-        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+    ReadBody read;
+    int failure = 0;
+    while (!read.isWhole && raw.size() <= kMostToRead) {
+        const ssize_t n = receiveBefore(deadline, fd, chunk, sizeof(chunk));
+        if (n < 0) failure = errno;
         if (n <= 0) break;
         raw.append(chunk, static_cast<size_t>(n));
+        dropInterim(raw);
+        if (Ravenna::endOfHeaders(raw) != std::string::npos) read = readBody(raw);
     }
     ::close(fd);
 
@@ -180,51 +148,30 @@ HTTPResponse HTTPClient::perform(const std::string& method,
         response.error = "no answer from " + host_;
         return response;
     }
+    if (failure != 0) {
+        response.error = "the answer from " + host_ +
+                         (failure == ETIMEDOUT
+                              ? " was not over within " + std::to_string(timeoutMs_) + " ms"
+                              : " broke off");
+        return response;
+    }
 
-    const size_t headEnd = raw.find("\r\n\r\n");
-    if (headEnd == std::string::npos) {
+    if (Ravenna::endOfHeaders(raw) == std::string::npos) {
         response.error = "malformed answer from " + host_;
-        return response;
-    }
-    const std::string head = raw.substr(0, headEnd);
-    response.body = raw.substr(headEnd + 4);
-
-    const size_t firstSpace = head.find(' ');
-    if (firstSpace == std::string::npos) {
+    } else if (statusOf(raw) == 0) {
         response.error = "malformed status line from " + host_;
-        return response;
-    }
-    const size_t secondSpace = head.find(' ', firstSpace + 1);
-    const std::string statusText = head.substr(
-        firstSpace + 1,
-        secondSpace == std::string::npos ? std::string::npos : secondSpace - firstSpace - 1);
-    long status = 0;
-    if (!parseSmallNumber(statusText, status) || status < 100 || status > 599) {
-        response.error = "malformed status line from " + host_;
-        return response;
-    }
-    response.status = static_cast<int>(status);
-
-    const std::string lengthText = headerValue(head, "Content-Length");
-    if (!lengthText.empty()) {
-        long declared = 0;
-        if (!parseSmallNumber(lengthText, declared) ||
-            static_cast<size_t>(declared) > kMaxBodyBytes) {
-            response.status = 0;
-            response.error = "the answer declares a body this will not read: " + lengthText;
-            return response;
-        }
-        if (response.body.size() > static_cast<size_t>(declared)) {
-            response.body.resize(static_cast<size_t>(declared));
-        }
-    }
-
-    if (response.body.size() > kMaxBodyBytes) {
-        response.status = 0;
+    } else if (!read.error.empty()) {
+        response.error = read.error;
+    } else if (!read.isWhole && (read.body.size() > kMaxBodyBytes || raw.size() > kMostToRead)) {
         response.error = "body larger than " + std::to_string(kMaxBodyBytes) + " bytes";
-        return response;
+    } else if (!read.isWhole && Ravenna::bodyFraming(raw).kind != Framing::NotStated) {
+        // Closed before the end (RFC 9112 sec 8): part of a description can
+        // still read as one.
+        response.error = "the answer from " + host_ + " broke off";
+    } else {
+        response.status = statusOf(raw);
+        response.body = std::move(read.body);
     }
-
     return response;
 }
 

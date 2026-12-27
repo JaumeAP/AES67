@@ -1,22 +1,14 @@
 #include "PlaybackStream.h"
 
+#include "NetworkEngine/RTP/RingGuard.h"
+
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <utility>
 
 namespace AES67::LinuxAudio {
 namespace {
-
-constexpr double kMarginSeconds = 0.004;
-constexpr double kMostExtraSeconds = 0.010;
-
-/// How long the level has to stay too high before some is left out, and to
-/// stay calm before a stream starts: a thread that was held up and now catches
-/// up does so well within this.
-constexpr double kSettleSeconds = 0.050;
-
-/// See RingGuard.h: two of the reader's blocks, and 2048 frames at least.
-constexpr size_t kGuardLeastRoom = 2048;
 
 struct Levels {
     size_t left;      ///< in the ring after a read, on average
@@ -26,10 +18,10 @@ struct Levels {
 
 std::optional<Levels> levelsFor(unsigned rate, size_t packetFrames, const CardFormat& card) {
     Levels levels{};
-    levels.left = packetFrames + static_cast<size_t>(kMarginSeconds * rate);
+    levels.left = packetFrames + static_cast<size_t>(LevelWatch::kMarginSeconds * rate);
     levels.block = static_cast<size_t>(
         std::ceil(static_cast<double>(card.period) * rate / card.rate));
-    const size_t room = std::max(kGuardLeastRoom, 2 * levels.block);
+    const size_t room = RTP::RingGuard::roomFor(levels.block);
     const size_t highest = levels.left + levels.block + packetFrames;
     if (highest + packetFrames > room || room > kRingFrames) return std::nullopt;
     levels.headroom = room - highest;
@@ -55,30 +47,20 @@ std::optional<std::string> PlaybackStream::whyNot(unsigned rate, size_t packetFr
 void PlaybackStream::prepare(const CardFormat& card) {
     card_ = card;
     inPerOut_ = static_cast<double>(rate_) / card.rate;
-    const Levels levels = levelsFor(rate_, packetFrames_, card)
-                              .value_or(Levels{packetFrames_, card.period, 0});
-    mostExtra_ = std::min(levels.headroom / 2, static_cast<size_t>(kMostExtraSeconds * rate_));
-
-    // One period more than nominal: at most the correction and the rounding.
-    const size_t maxInput = 2 * levels.block + FilterTable::kPhases / 8;
-    resampler_.emplace(inPerOut_, channels_.size(), maxInput);
-    loop_.emplace(rate_,
-                  static_cast<double>(levels.left) + static_cast<double>(card.buffer) * inPerOut_,
-                  static_cast<double>(packetFrames_));
-    block_ = levels.block;
-    settlePeriods_ = 1 + static_cast<int>(kSettleSeconds * card.rate) / static_cast<int>(card.period);
-    periodsOver_ = 0;
-    periodsCalm_ = 0;
-    in_.assign(channels_.size(), std::vector<float>(maxInput));
-    out_.assign(channels_.size(), std::vector<float>(card.period));
-    inPointers_.clear();
-    outPointers_.clear();
-    for (size_t i = 0; i < channels_.size(); ++i) {
-        inPointers_.push_back(in_[i].data());
-        outPointers_.push_back(out_[i].data());
-    }
     running_ = false;
-    meter_.target.store(static_cast<uint32_t>(levels.left + levels.block));
+    resampler_.reset();
+    const auto levels = levelsFor(rate_, packetFrames_, card);
+    if (!levels || channels_.empty()) return;  // render() is silence from here on
+
+    const double target =
+        static_cast<double>(levels->left) + static_cast<double>(card.buffer) * inPerOut_;
+    const double mostExtra = std::min(static_cast<double>(levels->headroom) / 2.0,
+                                      LevelWatch::kMostExtraSeconds * rate_);
+    resampler_ = BlockResampler::toCard(card.period, inPerOut_, channels_.size());
+    loop_.emplace(rate_, target, static_cast<double>(packetFrames_));
+    watch_.emplace(card, target + mostExtra);
+    block_ = levels->block;
+    meter_.target.store(static_cast<uint32_t>(levels->left + levels->block));
 }
 
 void PlaybackStream::restart() {
@@ -87,7 +69,6 @@ void PlaybackStream::restart() {
 
 void PlaybackStream::stop() {
     running_ = false;
-    meter_.running.store(false, std::memory_order_relaxed);
     meter_.restarts.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -101,19 +82,22 @@ bool PlaybackStream::wantsMore() const {
 }
 
 void PlaybackStream::readRings(size_t frames) {
-    for (size_t i = 0; i < channels_.size(); ++i) rings_[channels_[i]].read(in_[i].data(), frames);
+    assert(frames <= resampler_->mostIn());
+    for (size_t i = 0; i < channels_.size(); ++i) {
+        rings_[channels_[i]].read(resampler_->in(i), frames);
+    }
 }
 
 void PlaybackStream::discard(size_t frames) {
     while (frames > 0) {
-        const size_t now = std::min(frames, in_.front().size());
+        const size_t now = std::min(frames, resampler_->mostIn());
         readRings(now);
         frames -= now;
     }
 }
 
 void PlaybackStream::render(float* interleaved, size_t queued) {
-    if (!resampler_ || channels_.empty()) return;
+    if (!resampler_) return;
 
     // The rings are written one after another, so for a moment some have a
     // packet the others do not: what all of them have is what there is, and
@@ -123,12 +107,10 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
     const double inCard = static_cast<double>(queued) * inPerOut_;
     double total = static_cast<double>(level) + inCard;
 
-    const bool tooMuch = total > loop_->target() + static_cast<double>(mostExtra_);
-    periodsOver_ = tooMuch ? periodsOver_ + 1 : 0;
-    if (running_ && periodsOver_ >= settlePeriods_) stop();
+    if (watch_->tooHigh(total) && running_) stop();
     if (!running_) {
         if (total < loop_->target()) {
-            periodsCalm_ = 0;
+            watch_->settled(false);
             return;
         }
         const auto extra = std::min(static_cast<size_t>(total - loop_->target()), level);
@@ -137,13 +119,10 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
         total -= static_cast<double>(extra);
         // What was held up somewhere comes all at once: starting in the middle
         // of that would keep the rest of it as delay.
-        periodsCalm_ = extra > block_ + packetFrames_ ? 0 : periodsCalm_ + 1;
-        if (periodsCalm_ < settlePeriods_) return;
-        periodsCalm_ = 0;
+        if (!watch_->settled(extra <= block_ + packetFrames_)) return;
         resampler_->reset();
         loop_->restart();
         running_ = true;
-        meter_.running.store(true, std::memory_order_relaxed);
     }
 
     resampler_->setCorrection(
@@ -151,15 +130,16 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
     meter_.driftPpm.store(static_cast<float>(loop_->driftPpm()), std::memory_order_relaxed);
 
     const size_t needed = resampler_->inputFor(card_.period);
-    if (needed > level) {
+    if (needed > std::min(level, resampler_->mostIn())) {
         stop();
         return;
     }
     readRings(needed);
-    resampler_->process(inPointers_.data(), needed, outPointers_.data(), card_.period);
+    resampler_->process(needed, card_.period);
     for (size_t i = 0; i < channels_.size(); ++i) {
+        const float* samples = resampler_->out(i);
         for (size_t frame = 0; frame < card_.period; ++frame) {
-            interleaved[frame * card_.channels + channels_[i]] = out_[i][frame];
+            interleaved[frame * card_.channels + channels_[i]] = samples[frame];
         }
     }
 }

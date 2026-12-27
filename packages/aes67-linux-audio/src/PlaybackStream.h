@@ -18,8 +18,9 @@
 #pragma once
 
 #include "AudioCard.h"
+#include "BlockResampler.h"
+#include "LevelWatch.h"
 #include "RateLoop.h"
-#include "Resampler.h"
 #include "Rings.h"
 #include "StreamMeter.h"
 
@@ -42,7 +43,8 @@ public:
                                              const CardFormat& card);
 
     /// For this card. Allocates; while the audio thread does not know the
-    /// stream yet, or does not run.
+    /// stream yet, or does not run. On a card that whyNot() refuses the stream
+    /// is silent.
     void prepare(const CardFormat& card);
 
     /// Playing, and without a period and a packet in its rings at the moment. While
@@ -70,17 +72,10 @@ private:
 
     CardFormat card_;
     double inPerOut_{1.0};
-    size_t mostExtra_{0};
-    size_t block_{0};        ///< a period of the card's, in the stream's frames
-    int settlePeriods_{1};
-    int periodsOver_{0};     ///< in a row with too much waiting
-    int periodsCalm_{0};     ///< in a row ready to start
-    std::optional<Resampler> resampler_;
+    size_t block_{0};  ///< a period of the card's, in the stream's frames
+    std::optional<BlockResampler> resampler_;  ///< none on a card this does not go with
     std::optional<RateLoop> loop_;
-    std::vector<std::vector<float>> in_;
-    std::vector<std::vector<float>> out_;
-    std::vector<const float*> inPointers_;
-    std::vector<float*> outPointers_;
+    std::optional<LevelWatch> watch_;
     bool running_{false};
     StreamMeter meter_;
 };

@@ -19,7 +19,7 @@ namespace {
 
 using Ravenna::JsonValue;
 
-constexpr long kMostChannels = 128;
+constexpr long kMostChannels = Settings::kMostChannels;
 constexpr std::array<long, 3> kRates{44100, 48000, 96000};
 
 /// The packet times of AES67-2018 sec 7.2: 1 ms, and the four recommended
@@ -48,9 +48,11 @@ CardSettings cardFrom(const JsonValue& json, const std::string& path) {
         }
     }
     card.period = static_cast<unsigned>(keys.number("period", 16, 4096, 256));
-    card.buffer = static_cast<unsigned>(keys.number("buffer", 32, 65536, 3L * card.period));
-    if (card.buffer < 2 * card.period) {
-        throw SettingsFault(keys.pathOf("buffer"), "has to hold two periods at least");
+    if (keys.has("buffer")) {
+        card.buffer = static_cast<unsigned>(keys.number("buffer", 32, 65536, 0));
+        if (card.buffer < 2 * card.period) {
+            throw SettingsFault(keys.pathOf("buffer"), "has to hold two periods at least");
+        }
     }
     keys.refuseOthers();
     return card;
@@ -155,6 +157,15 @@ uint32_t packetTimeOf(JsonKeys& keys) {
     throw SettingsFault(keys.pathOf("ptime_ms"), "has to be 0.125, 0.25, 0.333, 1 or 4");
 }
 
+/// How long the packets of these times really last. At 44.1 kHz they have as
+/// many frames as at 48 (AES67-2018 sec 7.2), 48 for 1 ms, and that takes a
+/// little longer, 1.088 ms, which is what the description says.
+uint32_t realPacketTime(uint32_t ptimeUs, uint32_t rate) {
+    if (rate != 44100) return ptimeUs;
+    const uint32_t frames = PacketBudget::framesPerPacket(48000, ptimeUs, 0);
+    return (frames * 1'000'000 + rate / 2) / rate;
+}
+
 SenderSettings senderFrom(const JsonValue& json, const std::string& path,
                           const CardSettings& card) {
     JsonKeys keys(json, path);
@@ -170,7 +181,7 @@ SenderSettings senderFrom(const JsonValue& json, const std::string& path,
         throw SettingsFault(keys.pathOf("encoding"), "has to be L24 or L16");
     }
     sender.rate = rateOf(keys);
-    sender.ptimeUs = packetTimeOf(keys);
+    sender.ptimeUs = realPacketTime(packetTimeOf(keys), sender.rate);
 
     const JsonValue& channels = keys.value("channels");
     if (!channels.isArray() || channels.asArray().empty()) {
@@ -275,7 +286,7 @@ std::string withLine(const std::string& text, const std::string& error) {
 
 std::optional<Settings> parseSettings(const std::string& text, std::string& error) {
     JsonValue json;
-    if (!Ravenna::parseJson(text, json, error)) {
+    if (!Ravenna::parseJson(text, json, error, Ravenna::RepeatedNames::Refused)) {
         error = withLine(text, error);
         return std::nullopt;
     }

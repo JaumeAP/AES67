@@ -8,7 +8,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/RTP/PacketBudget.h"
 #include "Options.h"
+#include "SenderStream.h"
 #include "Settings.h"
 
 #include <string>
@@ -71,7 +73,9 @@ TEST_CASE("A good file gives what it says, and its defaults") {
     CHECK(settings->playback->device == "hw:0,0");
     CHECK(settings->playback->channels == 8);
     CHECK(settings->playback->period == 128);
-    CHECK(settings->playback->buffer == 384);
+    // Three periods, but of those the card gives, which may be others.
+    CHECK(settings->playback->buffer == 0);
+    CHECK(settings->playback->bufferFor(256) == 768);
     CHECK_FALSE(settings->playback->format);
     REQUIRE(settings->capture);
     CHECK(settings->capture->rate == 48000);
@@ -94,6 +98,10 @@ TEST_CASE("A good file gives what it says, and its defaults") {
 
 TEST_CASE("What is not JSON is refused with its line") {
     CHECK(refusal("\"domain\": 3,", "\"domain\": 3").find("line 5: ") == 0);
+    // A second list of the same name would take the place of the first.
+    const std::string twice = refusal("\"senders\"", "\"receivers\": [],\n  \"senders\"");
+    CHECK(twice.find("line 12: ") == 0);
+    CHECK(twice.find("\"receivers\"") != std::string::npos);
     std::string error;
     CHECK_FALSE(parseSettings("", error));
     CHECK_FALSE(error.empty());
@@ -153,6 +161,31 @@ TEST_CASE("A packet that does not fit in an Ethernet frame is refused") {
     CHECK(names(refusal(old, three), "senders[0].channels"));
 }
 
+TEST_CASE("At 44.1 kHz a packet has as many frames as at 48, and its real time is told") {
+    // AES67-2018 sec 7.2.
+    struct Row {
+        const char* asked;
+        uint32_t frames48;
+        const char* told;
+    };
+    for (const Row& row : {Row{"0.125", 6, "a=ptime:0.136"}, Row{"0.25", 12, "a=ptime:0.272"},
+                           Row{"0.333", 16, "a=ptime:0.363"}, Row{"1", 48, "a=ptime:1.088"},
+                           Row{"4", 192, "a=ptime:4.354"}}) {
+        INFO("ptime_ms ", row.asked);
+        std::string error;
+        const auto settings = parseSettings(
+            with("0.125", std::string(row.asked) + ", \"rate\": 44100"), error);
+        REQUIRE_MESSAGE(settings, error);
+        const std::string text = AES67::SDPParser::generate(
+            describeSender(settings->senders[0], "192.0.2.1", 0, "", 1));
+        CHECK(text.find(std::string(row.told) + "\r\n") != std::string::npos);
+        // What a receiver makes of it, from the packet time alone.
+        const auto heard = AES67::SDPParser::parseString(text);
+        REQUIRE(heard);
+        CHECK(AES67::PacketBudget::framesPerPacket(44100, heard->ptimeUs, 0) == row.frames48);
+    }
+}
+
 TEST_CASE("The grandmaster of a system clock is written the way SDP has it") {
     std::string error;
     const auto settings =
@@ -171,8 +204,10 @@ TEST_CASE("A change of streams alone is told from any other") {
     const auto one = parseSettings(with("", ""), error);
     const auto streams = parseSettings(with("\"delay_ms\": 5", "\"delay_ms\": 6"), error);
     const auto card = parseSettings(with("\"period\": 128", "\"period\": 256"), error);
-    REQUIRE((one && streams && card));
+    const auto page = parseSettings(with("9080", "9081"), error);
+    REQUIRE((one && streams && card && page));
     CHECK(one->sameButForStreams(*streams));
+    CHECK(one->sameButForStreams(*page));  // no audio depends on it
     CHECK_FALSE(one->sameButForStreams(*card));
 }
 

@@ -14,6 +14,7 @@
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
 #include "NetworkEngine/SinkFollow.h"
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Ravenna/NetworkInterfaces.h"
@@ -287,37 +288,14 @@ void AES67Device::Initialize() {
             [this](const SAPAnnouncement& a) {
                 // Every announcement reaches the one directory, whether or
                 // not there is a receive stream to re-point: that list is
-                // what the Manager app offers to subscribe to, and a
-                // deletion is the announcer saying the session is finished.
-                if (a.isDeletion) {
-                    sessionDirectory_.forget(SessionDirectory::identityOf(
-                        a.sessionDescription, a.multicastAddress, a.port));
-                    return;
-                }
-                if (a.sessionDescription.empty()) return;
+                // what the Manager app offers to subscribe to.
+                offerAnnouncement(sessionDirectory_, a);
 
-                DiscoveredSessionEntry entry;
-                entry.sessionName = a.sessionName;
-                entry.sourceAddress = a.sourceAddress;
-                entry.multicastAddress = a.multicastAddress;
-                entry.port = a.port;
-                entry.ptpDomain = a.ptpDomain;
-                entry.sessionDescription = a.sessionDescription;
-                entry.sources = {DiscoverySource::SAP};
-                sessionDirectory_.offer(entry);
-
-                if (!streamManager_) return;
+                // A repeat keeps the entry and says nothing new to a stream.
+                if (a.isDeletion || a.isRepeat || !streamManager_) return;
                 auto parsed = SDPParser::parseString(a.sessionDescription);
                 if (!parsed) return;
-                // The announcement has to come from the host it claims to
-                // describe. Without this, any machine on the network can
-                // re-point a live receiver at its own multicast group by
-                // announcing a session that borrows the name and origin of a
-                // real one (2026-09-04 audit). It does not survive a spoofed
-                // source IP, but it removes the case that needs nothing but a
-                // socket.
-                if (parsed->originAddress.empty() ||
-                    parsed->originAddress != a.sourceAddress) {
+                if (!isFromItsOrigin(*parsed, a.sourceAddress)) {
                     AES67_LOGF("AES67Device: SAP announcement from %s claims origin '%s' "
                                "— ignored for sink-follow",
                                a.sourceAddress.c_str(), parsed->originAddress.c_str());
@@ -674,6 +652,11 @@ void AES67Device::Initialize() {
                     });
                     requestNMOSSync();
                 } else {
+                    if (registry.has_value()) {
+                        AES67_LOGF("AES67Device: the NMOS registry at %s:%u did not take the node: %s",
+                                   registry->host.c_str(), registry->port,
+                                   nmosClient_->lastRefusal().c_str());
+                    }
                     AES67_LOG("AES67Device: no NMOS registry registered with - continuing without it");
                     nmosClient_.reset();
                 }

@@ -47,6 +47,10 @@ public:
         bool overrun{false};   ///< the ring ran full, for the first time since
     };
 
+    /// How full a ring may get for a reader that takes `block` frames at a time,
+    /// once that is known and if the ring holds as much.
+    static constexpr size_t roomFor(size_t block) { return std::max(kLeastRoom, 2 * block); }
+
     /// `capacity` is how many frames the ring holds.
     explicit RingGuard(size_t capacity = 0) : capacity_(capacity) {}
 
@@ -71,8 +75,7 @@ public:
         // All of it once somebody reads and nobody knows yet how much at a
         // time. Not before: what waits for the first read is played late.
         const bool unknown = beingRead_ && largest_ == 0;
-        const size_t room =
-            unknown ? capacity_ : std::min(capacity_, std::max(kLeastRoom, 2 * largest_));
+        const size_t room = unknown ? capacity_ : std::min(capacity_, roomFor(largest_));
         const size_t margin = (room - std::min(block_, room)) / 2;
 
         if (dropping_) {

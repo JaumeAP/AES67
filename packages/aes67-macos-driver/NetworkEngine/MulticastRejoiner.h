@@ -14,6 +14,11 @@
 // it: re-joining a group that is still joined simply returns EADDRINUSE and is
 // harmless, while re-joining after a flap brings reception back on its own.
 //
+// Linux allows a socket twenty memberships (net.ipv4.igmp_max_memberships). An
+// adapter that is taken out and put back is a new interface, on which each
+// group is one membership more, as those on the interface that is gone still
+// count. Whoever may see that many times needs a new socket for each.
+//
 // A component registers each (socket, group, interface) it joined and calls
 // maybeRejoin() from the loop it already runs; the rejoiner only acts every
 // kInterval, so the cost is one setsockopt per membership every few seconds.

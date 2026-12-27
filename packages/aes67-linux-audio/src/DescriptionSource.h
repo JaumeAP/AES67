@@ -8,14 +8,13 @@
 #pragma once
 
 #include "Driver/SDPParser.h"
+#include "SessionBook.h"
 #include "Settings.h"
 
 #include <chrono>
-#include <functional>
 #include <future>
 #include <optional>
 #include <string>
-#include <vector>
 
 namespace AES67::LinuxAudio {
 
@@ -23,13 +22,12 @@ class DescriptionSource {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /// What was announced over SAP and is still.
-    using Announced = std::function<const std::vector<SDPSession>&()>;
-
     /// How often a file or a URL that gave nothing is tried again.
     static constexpr std::chrono::seconds kRetryEvery{10};
 
-    DescriptionSource(DescribedBy kind, std::string source, Announced announced);
+    /// `book` has what is announced over SAP. Only a session's name is looked
+    /// up in it: for a file or a URL it may be null.
+    DescriptionSource(DescribedBy kind, std::string source, const SessionBook* book);
 
     /// A description to change to, or nothing while the one in use stands.
     /// `inUse` is that one, if there is one, and `heard` whether its packets
@@ -53,7 +51,7 @@ private:
 
     DescribedBy kind_;
     std::string source_;
-    Announced announced_;
+    const SessionBook* book_;
     std::string note_;
     Clock::time_point nextFetch_{};
     std::future<Fetched> fetching_;

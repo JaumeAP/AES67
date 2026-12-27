@@ -57,9 +57,10 @@ fixes it.
 - **Moved to another group or port by the parameters alone, a sink can be taken
   back.** An IS-05 patch with a `multicast_ip` or a `destination_port` and no
   transport file does not say who sends there, so the sink keeps the origin of
-  the sender it left. If that sender announces itself with SAP, its next
-  announcement points the sink at the old place again. The sink has to forget
-  its origin, and what depends on it has to do without one.
+  the sender it left. What that sender repeats over SAP changes nothing, but
+  when it announces something new, or is heard again after its time was over,
+  the sink goes back to it. The sink has to forget its origin, and what depends
+  on it has to do without one.
 
 - **Two sinks of one name are one receiver to a controller.** The NMOS id of a
   receive stream is made from its name (`AES67Device::connectionReceivers` and
@@ -82,16 +83,16 @@ fixes it.
   then a test that saves has to make its file first, as
   `Tests/support/ConfigFile.h` does.
 
-- **A move that cannot be made is tried at every announcement.** When the new
-  receiver of a followed sink does not start, `StreamManager` starts the old one
-  again and keeps only the reason, `refusedMove`, so as to log it once. The next
-  announcement of the same description stops the old receiver once more, with a
-  gap in the audio each time. A move that `canCarry` refuses is tried again too.
-  That does not touch the audio, but `NetworkUtils::hasMulticastRoute` runs
-  `netstat` in a shell for each try, with
-  `streamsMutex_` held and everything that wants the streams waiting. The
-  description that was refused has to be remembered until it changes, or until
-  something on this side does.
+- **A move that was refused is not tried again until the session says something
+  new.** When `canCarry` refuses the new description of a followed sink, or its
+  new receiver does not start, `StreamManager` goes on with the old one and keeps
+  only the reason, `refusedMove`. A repeat of the announcement does not reach it,
+  so the sink stays where its sender no longer is, also after what was in the way
+  on this side is gone: a route, a clock, channels in use. The description that
+  was refused has to be kept, and tried again when one of those changes; not at
+  every repeat, since each try stops the old receiver for a moment and
+  `NetworkUtils::hasMulticastRoute` runs `netstat` in a shell with
+  `streamsMutex_` held.
 
 - **A settings file edited by hand can still lose streams.** With a stray quote
   and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
@@ -212,19 +213,22 @@ fixes it.
   again from the mapping for each packet, with bounds checks of its own. Let the first keep pairs of stream and device channel, in stream
   order, and the second go through them.
 
-## Comparing nameless SAP announcements reads both descriptions again
+- **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
+  makes both sets of rings, hands them to the engines and to the streams, and
+  has to outlive both. Let each engine own its set and give out what is free.
 
-**Where:** `SAPListener::sameSession`
-(`packages/aes67-macos-driver/NetworkEngine/Discovery/SAPListener.cpp`).
+- **Two things of `aes67-linux-audio` are in the shared code already.**
+  `systemNanoseconds` (`PtpStreamClock.cpp`) is `ptpSystemTimeNs` (`PTPTime.h`)
+  with a sign, and the FNV hash of `SenderStream.cpp` is also in
+  `SAPAnnouncer.cpp`. One of each is enough.
 
-**What happens:** with no message id hash and no name, the `o=` lines are read
-from both texts for every listed entry, under the lock: 0.8 ms a packet with 50
-entries. About 1250 such packets a second keep the listener busy and real
-announcements are lost. Audio does not take this lock.
+- **`AlsaPcm::read` and `AlsaPcm::write` are the same loop twice.** Only the
+  call to ALSA and the side the conversion is on differ. One function that
+  takes the call can hold the waiting and the recovery.
 
-**Suggested fix:** work out the origin identity once in `parseAnnouncement()`
-and keep it in `SAPAnnouncement`. Moving `originIdentity` to `SDPFields` at the
-same time takes `SessionDirectory` out of the packet reader.
+- **`CardRunner` says why a card stopped with two flags.** `lost_` and `stuck_`
+  can be set in three ways that mean something and one that does not. One
+  atomic enumeration (running, failed, stuck) says it.
 
 ## A SAP deletion without a hash removes nothing
 
@@ -237,14 +241,41 @@ the session stays listed until its timeout of 300 seconds.
 **Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
 and compare it as an announcement's.
 
-## A session heard only by SAP leaves the list while it is still announced
+## A session heard over SAP is listed with PTP domain 0
 
-**Where:** `SAPListener`, which calls its callbacks for new sessions only, and
-`SessionDirectory`, which drops an entry 300 seconds after it last heard of it.
-The directory has no limit of size either, and drops old entries only when the
-list is read.
+**Where:** `parseSDPInfo` in `SAPListener.cpp`, which copies the name, the
+address and the port of a parsed description and not its domain.
 
-**Suggested fix:** pass repeats on as a refresh, and bound the directory.
+**What happens:** a session heard over SAP only is listed with domain 0 whatever
+its description says. One described over RTSP carries its real domain.
+
+**Suggested fix:** copy `ptpDomain` there, one line, and let
+`SessionDirectory::offer` take a domain of 0 from news, so that a session can go
+back to it.
+
+**To decide first:** it changes which sessions the macOS driver accepts. The
+Manager adds a listed session with the domain of the list, so one on another
+domain than 0 would then be refused by the two profiles that fix the domain at 0
+(`CompatibilityProfile::validate`), and, where the installation requires PTP
+lock, as long as that domain is not locked (`StreamManager`). Today both let it
+in. Sessions heard over RTSP are refused that way already.
+
+## A session withdrawn over SAP stays in the directory
+
+**Where:** `SAPListener`, which takes a session off its own list on a deletion
+and calls no callback, though `offerAnnouncement` in `SAPToDirectory.h`, which
+those of `AES67Device` and `DiscoveryBridge` use, has a branch for it. The
+branch could not find the entry either: it asks for the identity of a
+description that a deletion does not carry.
+
+**What happens:** `SessionDirectory` lists the session for up to 300 seconds
+more.
+
+**Suggested fix:** let the list tell the directory what has left it, withdrawn
+or expired, and the directory check that it was that host's. The callbacks then
+get the announcement that was withdrawn, marked as a deletion. What stands in
+for it in the list goes with that: `SAPAnnouncement::isReplaced` and
+`SAPSessionList::haveOneEntry`.
 
 ## An HTTP import writes the path of its URL as it came
 
@@ -270,6 +301,64 @@ request. The RTSP client escapes its path; this one does not.
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
   `RTSPClient::parseURL` returns.
+- A sender of `aes67-audiod` may have as many channels as its packets hold, up
+  to 64, and nothing says that more than 8 are not for everybody: an AES67
+  receiver only has to take streams of 1 to 8 (AES67-2018 sec 7). A warning
+  when the configuration is read does.
+- `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
+  periods out in almost every case, and `TestDebugLog.cpp` and
+  `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
+- The deadline of an HTTP or RTSP exchange does not bound the lookup of a host
+  name: `getaddrinfo()` takes no time limit, so a DNS server that does not
+  answer holds the caller for as long as the resolver is set to try.
+- `NetworkUtils::joinMulticastGroup` and `leaveMulticastGroup` are called by
+  tests only.
+- `HTTPClient::perform` works the whole answer out again for every piece it
+  receives: the head, the framing and all the chunks from the first one. The
+  deadline bounds it, but a server that sends 1 MiB of tiny chunks and then
+  single bytes costs a full core until then. Read to the end of the head, take
+  the framing once, and let `decodeChunked` go on from where it was, as
+  `RTSPClient::readResponse` does without the chunks. A body whose chunk lines
+  alone take it over the limit is refused as "larger than 1048576 bytes", which
+  is then not true, and no test sends one over the limit without a length.
+- Text from the network reaches the log as it came: the host of a registry found
+  over mDNS, in `AES67Device.cpp`, and the name of a transfer coding, through the
+  error of `HTTPClient`. Either can hold line feeds and terminal escapes. The
+  rule of `printable()` in `SDPParser.cpp` does, from a header they share.
+- The reason a registry refused the node is logged at start-up only. `postNode()`
+  sets it on the heartbeat thread as well, after a 404 or in a failover, where
+  nobody reads it, and leaves the last one when no registry is valid. Log it in
+  `postNode()` when it changes.
+- `RTSPClient` takes an answer that states no length for as much body as came
+  with its head, so a description sent in two pieces is cut. RFC 2326 sec 12.14
+  has a missing length mean none.
+- An answer with two `Transfer-Encoding` lines is refused with the name of the
+  first only, which may be `chunked`.
+- `Ravenna::headerValue()` is called by tests only.
+- `RTSPClient.h` does not list a transfer coding among the answers it refuses,
+  and two comments of `SAPSessionList.h` speak of a session id of 0 where no
+  `o=` line counts too.
+- The three optionals of `PlaybackStream` and of `CaptureStream` that are set
+  together could be one struct.
+- `SessionDirectory` and `SAPSessionList` each have the ageing of a list written
+  out: what expires, how many it holds and which goes first.
+- `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
+  platform code, as an exemption by name in its check.
+- `RTSPServer` and `RtspServer` each have the loop that reads a request within its
+  time written out, as `receiveRequest()` has it for HTTP. One would do for all.
+- `SapPacket.h` of the driver's tests and `TestSessionBook.cpp` each write a SAP
+  packet by hand to announce something over the loopback.
+- `SessionOrigin` and `sameOrigin` are two forms of one rule: whose session an
+  announcement is about.
+- `SAPAnnouncement::isRepeat` has a second meaning in the listed copies, heard
+  more than once, which nobody reads there but the list itself. Nor are
+  `isOvertaken` and `isReplaced` anybody else's: all three are notes of
+  `SAPSessionList` on the public type of a packet, and belong in an entry of its
+  own.
+- `ConnectionAPIServer::serve` and `HttpServer` still write the same exchange:
+  receive, refuse, parse, OPTIONS, the handler, send, finish.
+- Three cases about what `SAPSessionList` keeps are still in
+  `TestSAPListener.cpp`, whose `buildSAP` builds a packet as `SapPacket.h` does.
 
 ## PTP
 

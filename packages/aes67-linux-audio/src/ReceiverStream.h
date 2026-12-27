@@ -29,12 +29,18 @@ public:
     /// `card` is what was asked for: a card that is not there yet does not
     /// keep a stream from being received.
     ReceiverStream(ReceiverSettings settings, const CardSettings& card, PlaybackEngine& engine,
-                   Rings& rings, std::string interfaceIP, DescriptionSource::Announced announced);
+                   Rings& rings, std::string interfaceIP, const SessionBook* book);
     ~ReceiverStream();
     ReceiverStream(const ReceiverStream&) = delete;
     ReceiverStream& operator=(const ReceiverStream&) = delete;
 
     void tick(Clock::time_point now);
+
+    /// The next tick() receives the same session on a new socket. For an
+    /// interface that was put back: the old socket would join its group there
+    /// by itself within five seconds, but not any number of times (see
+    /// MulticastRejoiner.h).
+    void restart();
 
     const ReceiverSettings& settings() const { return settings_; }
     StreamStatus status() const;
@@ -47,7 +53,7 @@ private:
     std::optional<std::string> whyNot(const SDPSession& session) const;
 
     ReceiverSettings settings_;
-    CardFormat card_;
+    CardFormat asked_;  ///< of the card, for as long as it has never been open
     PlaybackEngine& engine_;
     Rings& rings_;
     std::string interfaceIP_;

@@ -57,6 +57,19 @@ TEST_CASE("What is not JSON is refused, and says where") {
     CHECK(parseJson(R"({"a":1} and then some)", value, error) == false);
 }
 
+TEST_CASE("A name that comes twice is refused only where that is asked for") {
+    // RFC 8259 sec 4 leaves open what it means. From the network the last one
+    // counts, as ever; in a file somebody wrote, it is a mistake to be told of.
+    const std::string twice = R"({"a": 1, "b": {"c": 1, "c": 2}})";
+    JsonValue value;
+    std::string error;
+    REQUIRE(parseJson(twice, value, error));
+    CHECK(value["b"]["c"].asNumber() == 2);
+    CHECK_FALSE(parseJson(twice, value, error, RepeatedNames::Refused));
+    CHECK(error == "\"c\" for the second time at offset 23");
+    CHECK(parseJson(R"({"a": {"c": 1}, "b": {"c": 2}})", value, error, RepeatedNames::Refused));
+}
+
 TEST_CASE("Nesting past a sane depth is refused rather than recursed into") {
     // This parser is reached from unauthenticated network bodies inside
     // coreaudiod, and parseValue recurses one C++ stack frame per nesting

@@ -6,7 +6,14 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Ravenna/MdnsResponder.h"
 #include "Ravenna/RegistryBrowser.h"
+
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <string>
 
 using namespace AES67::Ravenna;
 
@@ -89,3 +96,37 @@ TEST_CASE("A priority that is not a number does not order anything") {
     CHECK(registries[0].port == 8011);
     CHECK(registries[1].priority == 100);
 }
+
+#ifdef IP_MULTICAST_ALL
+TEST_CASE("The two on the mDNS port hear no groups but their own") {
+    // On Linux a socket on the port would otherwise get every group that any
+    // program on the host has joined there, on whatever interface.
+    const auto nextFile = [] {
+        const int fd = ::dup(0);
+        REQUIRE(fd >= 0);
+        ::close(fd);
+        return fd;
+    };
+    const auto hearsAll = [](int fd) {
+        int all = -1;
+        socklen_t length = sizeof(all);
+        REQUIRE(::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, &all, &length) == 0);
+        return all != 0;
+    };
+    std::string error;
+
+    const int browsing = nextFile();
+    RegistryBrowser browser("lo", INADDR_LOOPBACK);
+    if (!browser.start(error)) {
+        MESSAGE("no multicast on this host (" << error << "); nothing was checked");
+        return;
+    }
+    CHECK_FALSE(hearsAll(browsing));
+
+    const SessionCatalogue nothing;
+    const int answering = nextFile();
+    MdnsResponder responder(nothing);
+    REQUIRE(responder.start("lo", "test", INADDR_LOOPBACK, 8554, error));
+    CHECK_FALSE(hearsAll(answering));
+}
+#endif

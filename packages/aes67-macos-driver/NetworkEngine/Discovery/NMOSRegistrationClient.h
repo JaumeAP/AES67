@@ -175,6 +175,10 @@ public:
     /// new node, 200 when it already knew this id.
     bool registerWith(const NMOSRegistry& registry);
 
+    /// Why the registry did not take the node the last time it was asked: its
+    /// status or what went wrong on the way. Empty when it did.
+    std::string lastRefusal() const;
+
     /// One heartbeat. False when the registry is gone or refuses; the
     /// caller decides whether that is worth re-registering for.
     bool heartbeat();
@@ -336,6 +340,7 @@ private:
 
     NMOSNodeInfo node_;
     NMOSRegistry registry_;
+    std::string refusal_;
     /// What the registry currently holds because of us, so the next sync
     /// knows what to take away. Type to ids.
     std::vector<std::pair<std::string, std::string>> published_;

@@ -18,6 +18,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace AES67::LinuxAudio {
 
@@ -31,9 +32,9 @@ class SenderStream {
 public:
     using Clock = std::chrono::steady_clock;
 
-    /// Rings `firstRing` and on, one for each channel, are this stream's.
-    SenderStream(SenderSettings settings, size_t firstRing, CaptureEngine& engine, Rings& rings,
-                 std::string interfaceIP, int domain, StreamClock& clock);
+    /// The rings of these numbers, one for each channel, are this stream's.
+    SenderStream(SenderSettings settings, std::vector<size_t> ringNumbers, CaptureEngine& engine,
+                 Rings& rings, std::string interfaceIP, int domain, StreamClock& clock);
     ~SenderStream();
     SenderStream(const SenderStream&) = delete;
     SenderStream& operator=(const SenderStream&) = delete;
@@ -41,19 +42,20 @@ public:
     void tick(Clock::time_point now);
 
     const SenderSettings& settings() const { return settings_; }
-    size_t firstRing() const { return firstRing_; }
+    const std::vector<size_t>& ringNumbers() const { return ringNumbers_; }
     StreamStatus status() const;
 
     /// What is announced, empty while nothing is.
     const std::string& announcement() const { return announcement_; }
 
 private:
-    void start(const ClockStatus& clock);
+    void start(const ClockStatus& clock, Clock::time_point now);
     void stop();
-    void announce(const std::string& grandmaster);
+    void announce(const std::string& grandmaster, Clock::time_point now);
+    void startAnnouncer(Clock::time_point now);
 
     SenderSettings settings_;
-    size_t firstRing_;
+    std::vector<size_t> ringNumbers_;
     CaptureEngine& engine_;
     Rings& rings_;
     std::string interfaceIP_;
@@ -66,7 +68,10 @@ private:
     Clock::time_point nextStart_{};
     std::unique_ptr<CaptureStream> capture_;
     std::unique_ptr<RTPTransmitter> transmitter_;
-    std::unique_ptr<SAPAnnouncer> announcer_;
+    StatisticsSnapshot counted_;  ///< by the transmitter, as of the last tick
+    bool dead_{false};            ///< nothing it sent since has gone out
+    std::unique_ptr<SAPAnnouncer> announcer_;  ///< null when it did not start
+    Clock::time_point nextAnnouncer_{};
 };
 
 }  // namespace AES67::LinuxAudio

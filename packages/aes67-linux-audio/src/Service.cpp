@@ -1,13 +1,10 @@
 #include "Service.h"
 
 #include <algorithm>
-#include <iostream>
 #include <utility>
 
 namespace AES67::LinuxAudio {
 namespace {
-
-const std::vector<SDPSession> kNothingAnnounced;
 
 /// Takes out the streams that `wanted` does not have as they are, and gives
 /// the settings of those that are still to be made. The old go first: what
@@ -68,51 +65,33 @@ void Service::matchReceivers() {
     const bool bySession =
         std::any_of(settings_.receivers.begin(), settings_.receivers.end(),
                     [](const auto& one) { return one.describedBy == DescribedBy::Session; });
-    if (bySession && !book_) {
-        book_ = std::make_unique<SessionBook>();
-        if (!book_->open(address_)) {
-            std::cerr << "cannot listen for announcements (SAP) on " << address_ << '\n';
-        }
-    }
+    if (bySession && !book_) book_ = std::make_unique<SessionBook>(place_.address);
     for (const auto& settings : missingAfterRemoving(receivers_, settings_.receivers)) {
         receivers_.push_back(std::make_unique<ReceiverStream>(
-            settings, *settings_.playback, *playback_, *playbackRings_, address_,
-            [this]() -> const std::vector<SDPSession>& {
-                return book_ ? book_->sessions() : kNothingAnnounced;
-            }));
+            settings, *settings_.playback, *playback_, *playbackRings_, place_.address,
+            book_.get()));
     }
 }
 
-std::optional<size_t> Service::freeRings(size_t count) const {
+std::vector<size_t> Service::freeRings(size_t count) const {
     std::vector<bool> taken(std::tuple_size_v<Rings>);
     for (const auto& sender : senders_) {
-        std::fill_n(taken.begin() + static_cast<std::ptrdiff_t>(sender->firstRing()),
-                    sender->settings().channels.size(), true);
+        for (const size_t ring : sender->ringNumbers()) taken[ring] = true;
     }
-    const auto at = std::search_n(taken.begin(), taken.end(), static_cast<long>(count), false);
-    if (at == taken.end()) return std::nullopt;
-    return static_cast<size_t>(at - taken.begin());
+    std::vector<size_t> free;
+    for (size_t ring = 0; ring < taken.size() && free.size() < count; ++ring) {
+        if (!taken[ring]) free.push_back(ring);
+    }
+    return free;
 }
 
 void Service::matchSenders() {
-    const auto make = [&](const SenderSettings& settings, size_t firstRing) {
-        return std::make_unique<SenderStream>(settings, firstRing, *capture_, *captureRings_,
-                                              address_, settings_.clock.domain, *clock_);
-    };
+    // There are enough rings: the configuration has no more channels than that.
     for (const auto& settings : missingAfterRemoving(senders_, settings_.senders)) {
-        if (const auto first = freeRings(settings.channels.size())) {
-            senders_.push_back(make(settings, *first));
-            continue;
-        }
-        // Enough rings, the configuration saw to that, but not side by side:
-        // from the start, in order, they fit.
-        senders_.clear();
-        size_t next = 0;
-        for (const SenderSettings& each : settings_.senders) {
-            senders_.push_back(make(each, next));
-            next += each.channels.size();
-        }
-        return;
+        senders_.push_back(std::make_unique<SenderStream>(
+            settings, freeRings(settings.channels.size()), *capture_, *captureRings_,
+            place_.address,
+            settings_.clock.domain, *clock_));
     }
 }
 
@@ -121,16 +100,26 @@ void Service::tick(Clock::time_point now) {
     if (capture_) capture_->tick(now);
 
     // An address that goes is waited for: the streams stay as they are, and
-    // join again when it is back. Another one is another place to be.
-    const std::string address = parts_.addressOf(settings_.interfaceName);
-    if (!address.empty() && address != address_) {
-        stopNetwork();
-        address_ = address;
+    // join again when it is back. Another place is another matter.
+    NetworkPlace place = parts_.placeOf(settings_.interfaceName);
+    if (!place.address.empty() && place != place_) {
+        if (place.address == place_.address) {
+            // The same adapter, put back: every socket has to be opened again.
+            // What was heard over SAP still holds, and may not be repeated for
+            // minutes, so the book keeps it and each receiver its session.
+            senders_.clear();
+            clock_.reset();
+            if (book_) book_->reopen();
+            for (const auto& receiver : receivers_) receiver->restart();
+        } else {
+            stopNetwork();
+        }
+        place_ = std::move(place);
         startNetwork();
     }
     if (!clock_) return;
     clock_->tick();
-    if (book_) book_->tick();
+    if (book_) book_->tick(now);
     for (const auto& receiver : receivers_) receiver->tick(now);
     for (const auto& sender : senders_) sender->tick(now);
 }
@@ -141,7 +130,7 @@ bool Service::apply(Settings settings) {
     settings_ = std::move(settings);
     if (!onlyStreams) {
         openCards();
-        address_.clear();  // the next tick() starts the rest
+        place_ = {};  // the next tick() starts the rest
         return true;
     }
     if (clock_) {
@@ -154,7 +143,7 @@ bool Service::apply(Settings settings) {
 ServiceStatus Service::status() const {
     ServiceStatus status;
     status.interfaceName = settings_.interfaceName;
-    status.address = address_;
+    status.address = place_.address;
     if (clock_) {
         status.clock = clock_->status();
     } else {

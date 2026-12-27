@@ -8,6 +8,8 @@
 //
 #pragma once
 
+#include "NetworkEngine/StreamChannelMapper.h"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -20,7 +22,8 @@ namespace AES67::LinuxAudio {
 template <typename Stream>
 class StreamSlots {
 public:
-    static constexpr size_t kMost = 64;
+    /// One stream on each channel of a card.
+    static constexpr size_t kMost = StreamChannelMapper::kMaxDeviceChannels;
 
     /// False when all are taken.
     bool add(Stream* stream) {

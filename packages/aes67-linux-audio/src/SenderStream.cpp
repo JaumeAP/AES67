@@ -47,10 +47,11 @@ SDPSession describeSender(const SenderSettings& settings, const std::string& int
     return session;
 }
 
-SenderStream::SenderStream(SenderSettings settings, size_t firstRing, CaptureEngine& engine,
-                           Rings& rings, std::string interfaceIP, int domain, StreamClock& clock)
+SenderStream::SenderStream(SenderSettings settings, std::vector<size_t> ringNumbers,
+                           CaptureEngine& engine, Rings& rings, std::string interfaceIP, int domain,
+                           StreamClock& clock)
     : settings_(std::move(settings)),
-      firstRing_(firstRing),
+      ringNumbers_(std::move(ringNumbers)),
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),
@@ -66,31 +67,39 @@ void SenderStream::stop() {
     announcer_.reset();
     transmitter_.reset();
     capture_.reset();
+    counted_ = {};
+    dead_ = false;
     announcement_.clear();
 }
 
-void SenderStream::announce(const std::string& grandmaster) {
+void SenderStream::announce(const std::string& grandmaster, Clock::time_point now) {
     // Seconds since 1970, as RFC 4566 sec 5.2 suggests, and one more than the
     // last when that was this same second.
-    const auto now = static_cast<uint64_t>(systemNanoseconds() / 1'000'000'000);
+    const auto seconds = static_cast<uint64_t>(systemNanoseconds() / 1'000'000'000);
     session_ = describeSender(settings_, interfaceIP_, domain_, grandmaster,
-                              std::max(now, session_.sessionVersion + 1));
+                              std::max(seconds, session_.sessionVersion + 1));
     announcement_ = SDPParser::generate(session_);
     // The announcer looks for changes every 30 s. A new one says this now,
     // after the old one has withdrawn what it said.
     if (announcer_) announcer_->stop();
-    announcer_ = std::make_unique<SAPAnnouncer>();
-    if (!announcer_->initialize(interfaceIP_) ||
-        !announcer_->start([text = announcement_] { return std::vector<std::string>{text}; })) {
-        announcer_.reset();
-        error_ = "sends, but cannot announce it over SAP on " + interfaceIP_;
+    announcer_.reset();
+    startAnnouncer(now);
+}
+
+void SenderStream::startAnnouncer(Clock::time_point now) {
+    nextAnnouncer_ = now + kStartEvery;
+    auto announcer = std::make_unique<SAPAnnouncer>();
+    if (announcer->initialize(interfaceIP_) &&
+        announcer->start([text = announcement_] { return std::vector<std::string>{text}; })) {
+        announcer_ = std::move(announcer);
     }
 }
 
-void SenderStream::start(const ClockStatus& clock) {
+void SenderStream::start(const ClockStatus& clock, Clock::time_point now) {
     error_.clear();
     const uint32_t frames = PacketBudget::framesPerPacket(settings_.rate, settings_.ptimeUs, 0);
-    capture_ = std::make_unique<CaptureStream>(rings_, firstRing_, settings_.channels,
+    emptyRings(rings_, ringNumbers_);  // or what another stream left there goes out first
+    capture_ = std::make_unique<CaptureStream>(rings_, ringNumbers_, settings_.channels,
                                                settings_.rate, frames);
     if (!engine_.add(*capture_)) {
         capture_.reset();
@@ -102,8 +111,11 @@ void SenderStream::start(const ClockStatus& clock) {
     mapping.streamID = StreamID::generate();
     mapping.streamName = settings_.name;
     mapping.streamChannelCount = static_cast<uint16_t>(settings_.channels.size());
-    mapping.deviceChannelStart = static_cast<uint16_t>(firstRing_);
     mapping.deviceChannelCount = mapping.streamChannelCount;
+    for (size_t i = 0; i < ringNumbers_.size(); ++i) {
+        mapping.routes.push_back(
+            {static_cast<uint16_t>(i), static_cast<uint16_t>(ringNumbers_[i])});
+    }
     transmitter_ = std::make_unique<RTPTransmitter>(
         describeSender(settings_, interfaceIP_, domain_, clock.grandmaster, 1), mapping, rings_,
         interfaceIP_, 0, kMediaDscp, clock_.reference());
@@ -113,7 +125,7 @@ void SenderStream::start(const ClockStatus& clock) {
                  " from " + interfaceIP_;
         return;
     }
-    announce(clock.grandmaster);
+    announce(clock.grandmaster, now);
 }
 
 void SenderStream::tick(Clock::time_point now) {
@@ -123,10 +135,21 @@ void SenderStream::tick(Clock::time_point now) {
         // receives it lines it up with the others by it.
         if (clock.state != ClockState::Locked || now < nextStart_) return;
         nextStart_ = now + kStartEvery;
-        start(clock);
+        start(clock, now);
         return;
     }
-    if (clock.grandmaster != session_.ptpMasterMAC) announce(clock.grandmaster);
+    const StatisticsSnapshot counted = transmitter_->getStatistics();
+    if (counted.bytesSent != counted_.bytesSent) {
+        dead_ = false;
+    } else if (counted.malformedPackets != counted_.malformedPackets) {
+        dead_ = true;
+    }
+    counted_ = counted;
+    if (clock.grandmaster != session_.ptpMasterMAC) {
+        announce(clock.grandmaster, now);
+    } else if (!announcer_ && now >= nextAnnouncer_) {
+        startAnnouncer(now);
+    }
 }
 
 StreamStatus SenderStream::status() const {
@@ -143,7 +166,12 @@ StreamStatus SenderStream::status() const {
         if (error_.empty()) status.error = "the clock is not locked";
         return status;
     }
-    status.state = "sending";
+    status.state = dead_ ? "failed" : "sending";
+    if (dead_) {
+        status.error = "the network takes none of its packets from " + interfaceIP_;
+    } else if (!announcer_) {
+        status.error = "sends, but cannot announce it over SAP on " + interfaceIP_;
+    }
     const StatisticsSnapshot counted = transmitter_->getStatistics();
     const size_t packetBytes =
         frames * settings_.channels.size() * PacketBudget::bytesPerSample(settings_.encoding);

@@ -11,6 +11,7 @@
 
 #include "NetworkEngine/PTP/PTPDInterface.h"
 #include "NetworkEngine/PTP/PTPService.h"
+#include "support/RudeClient.h"
 
 #include <poll.h>
 #include <sys/socket.h>
@@ -86,6 +87,23 @@ TEST_CASE("A Published Status Reaches The Reader") {
 
     client.stop();
     server.stop();
+}
+
+TEST_CASE("A reader that has gone does not end the daemon") {
+    const std::string path = TempSocketPath("gone");
+    CHECK(TestSupport::inOwnProcess([&path] {
+              PTPServiceServer server(path);
+              PTPServiceClient client(path);
+              if (!server.start() || !client.start()) return false;
+              const auto connected = [&server](int count) {
+                  return waitFor([&] { return server.clientCount() == count; },
+                                 std::chrono::milliseconds(2000));
+              };
+              if (!connected(1)) return false;
+              client.stop();
+              server.publish(PTPServiceStatus{});
+              return connected(0);
+          }) == "");
 }
 
 TEST_CASE("Nothing Is Reported Before The Daemon Is There") {

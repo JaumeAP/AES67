@@ -1,5 +1,7 @@
 #include "PTPService.h"
 
+#include "Ravenna/SocketDeadline.h"
+
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -113,8 +115,10 @@ void PTPServiceServer::acceptLoop() {
         const int fd = ::accept(listenFd_, nullptr, nullptr);
         if (fd >= 0) {
             // A reader that stops reading must not block the daemon's
-            // publish(): its writes fail instead and it gets dropped.
-            ::fcntl(fd, F_SETFL, O_NONBLOCK);
+            // publish(): its writes fail instead and it gets dropped. Nor may
+            // one that has gone end the daemon with a SIGPIPE: on macOS this
+            // prevents that, on Linux only the flag of the send in publish().
+            prepareSocket(fd);
             std::lock_guard<std::mutex> lock(clientsMutex_);
             if (clients_.size() >= PTPServiceServer::kMaxClients) {
                 // The list is in accept order, so the front is the oldest

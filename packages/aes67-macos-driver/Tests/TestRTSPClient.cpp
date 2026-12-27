@@ -159,32 +159,27 @@ TEST_CASE("A failure status is read as one") {
     CHECK_FALSE(unimplemented->isSuccess());
 }
 
-TEST_CASE("A Content-Length this will not honour leaves the body empty") {
-    // The header arrives from an unauthenticated server and drives a
-    // resize(). A gigabyte is a request to allocate one, and garbage is not
-    // a number to trust; both end with the response returned and no body,
-    // rather than an exception out of coreaudiod.
-    const auto huge = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nContent-Length: 1073741824\r\n\r\nv=0\r\n");
-    REQUIRE(huge.has_value());
-    CHECK(huge->statusCode == 200);
-    CHECK(huge->body.empty());
-
-    const auto garbage = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nContent-Length: soon\r\n\r\nv=0\r\n");
-    REQUIRE(garbage.has_value());
-    CHECK(garbage->body.empty());
-
-    const auto negative = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nContent-Length: -1\r\n\r\nv=0\r\n");
-    REQUIRE(negative.has_value());
-    CHECK(negative->body.empty());
+TEST_CASE("A response with a Content-Length this will not honour is none") {
+    // The header arrives from an unauthenticated server. A gigabyte is a
+    // request to allocate one, garbage is not a number to trust, and of two
+    // lengths neither is; all end without a response, rather than with part of
+    // a body or an exception out of coreaudiod.
+    for (const std::string length : {"1073741824", "soon", "-1", "5x", "",
+                                     "5\r\nContent-Length: 3", "3\r\nContent-Length: 5"}) {
+        CAPTURE(length);
+        CHECK_FALSE(RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: " + length +
+                                              "\r\n\r\nv=0\r\n")
+                        .has_value());
+    }
+    const auto twice = RTSPClient::parseResponse(
+        "RTSP/1.0 200 OK\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nv=0\r\nmore");
+    REQUIRE(twice.has_value());
+    CHECK(twice->body == "v=0\r\n");
 }
 
 TEST_CASE("A body shorter than declared is what arrived, not zero padding") {
-    // resize() to the declared length and a short read leaves the rest as
-    // NULs, which an SDP parser would then be handed as if the server had
-    // sent them.
+    // The parser is only handed what the reader took for a whole answer. It
+    // adds nothing to one that is not.
     const auto response = RTSPClient::parseResponse(
         "RTSP/1.0 200 OK\r\nContent-Length: 64\r\n\r\nv=0\r\n");
     REQUIRE(response.has_value());

@@ -64,6 +64,19 @@ allowed="$allowed unistd.h sys/stat.h sys/time.h time.h stdio.h"
 # the membership test below matches on " $inc ".
 allowed="$(echo $allowed)"
 
+# The one header here that is not for this library but for those that open
+# sockets on top of it: a socket option that every one of them has to set, in
+# the one package they all link. It may include socket headers, and nothing of
+# the library may include it.
+socket_header="NetworkEngine/OwnMulticastOnly.h"
+using="$(grep -Hn "OwnMulticastOnly" $files | grep -v "^$socket_header:" || true)"
+if [ -n "$using" ]; then
+  echo "FAIL: $socket_header is for the packages that open sockets, not for this one:
+$using" >&2
+  exit 1
+fi
+files="$(echo "$files" | grep -vx "$socket_header")"
+
 for f in $files; do
   for inc in $(grep -ho '#include <[^>]*>' "$f" 2>/dev/null | sed 's/#include <\(.*\)>/\1/'); do
     case " $allowed " in

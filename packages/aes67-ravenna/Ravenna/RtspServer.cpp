@@ -2,6 +2,7 @@
 #include "Ravenna/RtspServer.h"
 
 #include "Ravenna/RtspMessages.h"
+#include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -9,8 +10,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 
 namespace AES67::Ravenna {
@@ -25,10 +26,12 @@ constexpr size_t kMaxRequestBytes = 8192;
 /// Long enough for a device on the same link, short enough that a connection
 /// that says nothing cannot hold the loop.
 constexpr int kRequestTimeoutMs = 200;
-/// A ceiling on the whole connection, not just on one silent poll(): a peer
+/// A ceiling on the whole request, not just on one silence: a peer
 /// sending one byte just inside kRequestTimeoutMs never trips it, and this
 /// loop serves one connection at a time.
 constexpr int kRequestDeadlineMs = 5000;
+/// And one for the answer, for a client that does not read it.
+constexpr int kAnswerTimeoutMs = 1000;
 
 }  // namespace
 
@@ -88,7 +91,8 @@ void RtspServer::answer(int client, const std::string& text) {
             break;
     }
 
-    ::send(client, response.data(), response.size(), 0);
+    // Whoever went away or does not read goes without the rest.
+    (void)sendBefore(deadlineAfter(kAnswerTimeoutMs), client, response.data(), response.size());
 }
 
 size_t RtspServer::service() {
@@ -103,25 +107,21 @@ size_t RtspServer::service() {
 
         const int client = ::accept(listener_, nullptr, nullptr);
         if (client < 0) break;
+        prepareSocket(client);
 
         std::string text;
-        const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::milliseconds(kRequestDeadlineMs);
+        const SocketDeadline deadline = deadlineAfter(kRequestDeadlineMs);
         while (text.size() < kMaxRequestBytes) {
-            if (std::chrono::steady_clock::now() >= deadline) break;
-            struct pollfd reading {};
-            reading.fd = client;
-            reading.events = POLLIN;
-            if (::poll(&reading, 1, kRequestTimeoutMs) <= 0) break;
-
             char buffer[1024];
-            const ssize_t received = ::recv(client, buffer, sizeof(buffer), 0);
+            const ssize_t received =
+                receiveBefore(std::min(deadline, deadlineAfter(kRequestTimeoutMs)), client, buffer,
+                              sizeof(buffer));
             if (received <= 0) break;
             text.append(buffer, static_cast<size_t>(received));
             if (hasCompleteHeaders(text)) break;
         }
 
-        if (!text.empty()) {
+        if (hasCompleteHeaders(text)) {  // cut short, its path may be half of one
             answer(client, text);
             ++answered;
         }

@@ -30,6 +30,7 @@ inline double toneOf(size_t channel) { return 1000.0 + 100.0 * static_cast<doubl
 struct FakeDevice {
     std::atomic<bool> present{true};
     std::atomic<int> opened{0};
+    std::atomic<size_t> period{0};        ///< what the card makes of any period asked for
     std::vector<float> played;            ///< interleaved, as far as playedSamples
     std::atomic<size_t> playedSamples{0};
 
@@ -51,7 +52,7 @@ public:
     FakeCard(const CardSettings& settings, std::shared_ptr<FakeDevice> device)
         : device_(std::move(device)),
           format_{settings.rate, settings.channels, SampleFormat::S32, settings.period,
-                  settings.buffer != 0 ? settings.buffer : 3UL * settings.period} {}
+                  settings.bufferFor(settings.period)} {}
 
     bool open(std::string& error) override {
         if (!device_->present.load()) {
@@ -59,6 +60,10 @@ public:
             return false;
         }
         device_->opened.fetch_add(1);
+        if (const size_t rounded = device_->period.load(); rounded != 0) {
+            format_.buffer = format_.buffer / format_.period * rounded;
+            format_.period = rounded;
+        }
         begin();
         return true;
     }

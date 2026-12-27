@@ -63,7 +63,7 @@ inline SelectOutcome waitReadable(int maxFd, fd_set* readfds, int timeoutMs) noe
     if (maxFd < 0 || maxFd >= FD_SETSIZE) return SelectOutcome::Failed;
     struct timeval tv;
     tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
+    tv.tv_usec = static_cast<suseconds_t>((timeoutMs % 1000) * 1000);
     const int ready = ::select(maxFd + 1, readfds, nullptr, nullptr, &tv);
     if (ready > 0) return SelectOutcome::Ready;
     if (ready == 0) return SelectOutcome::Timeout;

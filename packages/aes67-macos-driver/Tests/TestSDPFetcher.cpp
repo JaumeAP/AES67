@@ -21,11 +21,15 @@
 #include "NetworkEngine/Discovery/RTSPServer.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -34,6 +38,34 @@
 #include <vector>
 
 using namespace AES67;
+
+namespace {
+
+/// How long looking up a name takes, and how many times it was done.
+std::chrono::milliseconds lookupTakes{0};
+std::atomic<int> lookups{0};
+
+/// Makes it slow for as long as it is there.
+struct SlowLookup {
+    explicit SlowLookup(std::chrono::milliseconds time) {
+        lookups = 0;
+        lookupTakes = time;
+    }
+    ~SlowLookup() { lookupTakes = std::chrono::milliseconds(0); }
+};
+
+} // namespace
+
+/// The library calls this one, as the program's own functions come before the
+/// system's: the system's answer, after a while.
+extern "C" int getaddrinfo(const char* host, const char* service, const struct addrinfo* hints,
+                           struct addrinfo** result) {
+    ++lookups;
+    std::this_thread::sleep_for(lookupTakes);
+    static const auto real =
+        reinterpret_cast<decltype(&getaddrinfo)>(::dlsym(RTLD_NEXT, "getaddrinfo"));
+    return real(host, service, hints, result);
+}
 
 namespace {
 
@@ -216,6 +248,22 @@ TEST_CASE("HTTP Without Content-Length Still Reads To The Close") {
     CHECK(result.text == kSDP);
 }
 
+TEST_CASE("HTTP In Chunks Brings Back The Whole Description") {
+    // RFC 9112 sec 7.1, cut in the middle of a line.
+    OneShotHTTP server("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n" +
+                       kSDP.substr(0, 10) + "\r\n" + [] {
+                           char size[16];
+                           std::snprintf(size, sizeof(size), "%zx", kSDP.size() - 10);
+                           return std::string(size);
+                       }() + "\r\n" + kSDP.substr(10) + "\r\n0\r\n\r\n");
+    REQUIRE(server.start());
+
+    const auto result = SDPFetcher::fetch(
+        "http://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK(result.error == "");
+    CHECK(result.text == kSDP);
+}
+
 TEST_CASE("HTTP Failures Come Back Named") {
     SUBCASE("a 404 is not a description") {
         OneShotHTTP server(httpAnswer("nothing here", "404 Not Found"));
@@ -302,6 +350,100 @@ TEST_CASE("RTSP DESCRIBE Is A Source Like Any Other") {
     CHECK(refused.error.find("not a URL") != std::string::npos);
 
     server.stop();
+}
+
+TEST_CASE("RTSP Lines May End In A Bare Line Feed") {
+    OneShotHTTP server("RTSP/1.0 200 OK\nCSeq: 1\nContent-Length: " +
+                       std::to_string(kSDP.size()) + "\n\n" + kSDP);
+    REQUIRE(server.start());
+    const auto result = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK(result.error == "");
+    CHECK(result.text == kSDP);
+}
+
+TEST_CASE("An RTSP Answer That Breaks Off Is Not A Description") {
+    // What did come reads as a whole one.
+    std::string length = std::to_string(kSDP.size() + 10);
+    SUBCASE("it is shorter than it says") {}
+    SUBCASE("it says two lengths") { length += "\r\nContent-Length: 60"; }
+    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: " + length + "\r\n\r\n" +
+                       kSDP);
+    REQUIRE(server.start());
+    const auto result = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK_FALSE(result.ok());
+    CHECK(result.text.empty());
+    CHECK(result.error.find("no usable answer") != std::string::npos);
+}
+
+TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
+    // Each byte is well within the timeout, and all of them together are not.
+    std::signal(SIGPIPE, SIG_IGN);
+    std::string scheme;
+    std::string answer;
+    SUBCASE("http, in the body") {
+        scheme = "http";
+        answer = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+    }
+    SUBCASE("http, in the head") {
+        scheme = "http";
+        answer = "HTTP/1.1 200 OK\r\nX: ";
+    }
+    SUBCASE("rtsp, in the body") {
+        scheme = "rtsp";
+        answer = "RTSP/1.0 200 OK\r\nContent-Length: 1000\r\n\r\n";
+    }
+    SUBCASE("rtsp, in the head") {
+        scheme = "rtsp";
+        answer = "RTSP/1.0 200 OK\r\nX: ";
+    }
+    TestSupport::LoopbackListener listener;
+    REQUIRE(listener.open(1));
+    std::thread server([&] {
+        const int client = ::accept(listener.fd(), nullptr, nullptr);
+        if (client < 0) return;
+        char scratch[2048];
+        ::recv(client, scratch, sizeof(scratch), 0);
+        ::send(client, answer.data(), answer.size(), 0);
+        for (int i = 0; i < 40; ++i) {  // four seconds of it
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (::send(client, "v", 1, 0) < 0) break;
+        }
+        ::close(client);
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    const auto result = SDPFetcher::fetch(
+        scheme + "://127.0.0.1:" + std::to_string(listener.port()) + "/", 400);
+    const auto took = std::chrono::steady_clock::now() - begun;
+    server.join();
+    CHECK_FALSE(result.ok());
+    CHECK_FALSE(result.error.empty());
+    CHECK(took >= std::chrono::milliseconds(400));
+    CHECK(took < std::chrono::milliseconds(2000));
+}
+
+TEST_CASE("A Slow Lookup Does Not Use Up The Time For The Exchange") {
+    const SlowLookup slow(std::chrono::milliseconds(400));
+    SUBCASE("http") {
+        OneShotHTTP server(httpAnswer(kSDP));
+        REQUIRE(server.start());
+        const auto result = SDPFetcher::fetch(
+            "http://127.0.0.1:" + std::to_string(server.port()) + "/", 300);
+        CHECK(result.error == "");
+        CHECK(result.text == kSDP);
+    }
+    SUBCASE("rtsp") {
+        RTSPServer server(0);
+        REQUIRE(server.start(rtspProvider));
+        const auto result = SDPFetcher::fetch(
+            "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/", 300);
+        CHECK(result.error == "");
+        CHECK(result.text.find("s=Studio Mic 1") != std::string::npos);
+        server.stop();
+    }
+    // Or the slow one was never asked, and nothing was tested.
+    REQUIRE(lookups >= 1);
 }
 
 TEST_CASE("HTTPS Says So Instead Of Failing Late") {

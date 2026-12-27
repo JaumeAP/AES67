@@ -29,7 +29,8 @@ endif()
 # and the README. Nothing here may include an Apple framework, a socket header
 # or anything else that assumes an operating system -- that is the whole reason
 # this library was split out of aes67-macos-driver rather than being consumed
-# from inside it, where "the base" would have meant "the macOS one".
+# from inside it, where "the base" would have meant "the macOS one". The script
+# names the one header that is here for others and may, OwnMulticastOnly.h.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

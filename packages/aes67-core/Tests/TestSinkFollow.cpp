@@ -78,6 +78,17 @@ TEST_CASE("Sink Follow Not Bound") {
     CHECK(evaluateSinkFollow(storedAnonymous, moved) == SFD::OtherOrigin);
 }
 
+TEST_CASE("An Announcement Counts Only From The Host It Names As Its Origin") {
+    SDPSession announced = createTestSDP("Cam1", 5004, 8, 48000);
+    announced.originAddress = "192.168.1.50";
+    CHECK(isFromItsOrigin(announced, "192.168.1.50"));
+    CHECK_FALSE(isFromItsOrigin(announced, "192.168.1.66"));
+    CHECK_FALSE(isFromItsOrigin(announced, ""));
+    announced.originAddress = "";
+    CHECK_FALSE(isFromItsOrigin(announced, "192.168.1.50"));
+    CHECK_FALSE(isFromItsOrigin(announced, ""));
+}
+
 TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
     // The receiver drops what its filter does not list, so a filter it was not
     // told about is a sender it stays deaf to.

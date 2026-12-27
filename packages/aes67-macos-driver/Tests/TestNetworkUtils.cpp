@@ -167,3 +167,20 @@ TEST_CASE("Joining a group that is not one fails") {
 
     ::close(fd);
 }
+
+#ifdef IP_MULTICAST_ALL
+TEST_CASE("A socket that joins a group hears its own groups only") {
+    // On Linux it would otherwise get those of every program on the host.
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(fd >= 0);
+    if (NetworkUtils::joinMulticastGroup(fd, "239.255.77.82", "127.0.0.1")) {
+        int all = -1;
+        socklen_t len = sizeof(all);
+        REQUIRE(::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_ALL, &all, &len) == 0);
+        CHECK(all == 0);
+    } else {
+        MESSAGE("no multicast on this host; nothing was checked");
+    }
+    ::close(fd);
+}
+#endif

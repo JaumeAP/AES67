@@ -7,40 +7,27 @@
 
 #include "RTSPClient.h"
 #include "NetworkEngine/Discovery/URLAuthority.h"
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
+#include "Ravenna/HttpRequest.h"
 #include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <cerrno>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <sstream>
 #include <iostream>
 
 namespace AES67 {
 
 namespace {
-// Parse an RTSP Content-Length value defensively: the header arrives from
-// an unauthenticated server, std::stoul throws on garbage, and this code
-// runs inside coreaudiod where an uncaught exception is std::terminate for
-// the whole audio daemon (2026-08-31 audit). Bounded because the value
-// also drives a body resize(): an SDP answer is bytes, not megabytes.
+// Bounded because the length arrives from an unauthenticated server: an SDP
+// answer is bytes, not megabytes.
 constexpr size_t kMaxRTSPBodyBytes = 1 << 20; // 1 MiB
 
 const std::string kScheme = "rtsp://";
 
-bool parseContentLength(const std::string& text, size_t& out) {
-    errno = 0;
-    char* end = nullptr;
-    unsigned long value = std::strtoul(text.c_str(), &end, 10);
-    if (end == text.c_str() || errno == ERANGE) return false;
-    if (value > kMaxRTSPBodyBytes) return false;
-    out = static_cast<size_t>(value);
-    return true;
+/// Whether the body is one this reads: of a length that is one number and not
+/// over the limit, or of none.
+bool isReadable(const Ravenna::BodyFraming& framing) {
+    using Kind = Ravenna::BodyFraming::Kind;
+    return framing.kind == Kind::NotStated ||
+           (framing.kind == Kind::Length && framing.length <= kMaxRTSPBodyBytes);
 }
 
 // The escaping a DESCRIBE/SETUP/PLAY/PAUSE/TEARDOWN request line applies to
@@ -258,8 +245,7 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     std::string requestStr = request.str();
 
     // Send request
-    ssize_t sent = send(socket_, requestStr.c_str(), requestStr.length(), 0);
-    if (sent < 0) {
+    if (!sendBefore(deadline_, socket_, requestStr.data(), requestStr.size())) {
         std::cerr << "RTSPClient: Failed to send request" << '\n';
         return std::nullopt;
     }
@@ -332,25 +318,14 @@ std::optional<RTSPResponse> RTSPClient::parseResponse(const std::string& respons
         }
     }
 
-    // Read body if Content-Length is present
-    auto contentLengthIt = response.headers.find("Content-Length");
-    if (contentLengthIt != response.headers.end()) {
-        size_t contentLength = 0;
-        if (!parseContentLength(contentLengthIt->second, contentLength)) {
-            return response; // malformed or absurd Content-Length: no body
-        }
-        if (contentLength > 0) {
-            response.body.resize(contentLength);
-            stream.read(&response.body[0], static_cast<std::streamsize>(contentLength));
-            // A server may declare more than it sends. Keep what arrived
-            // rather than the zero bytes resize() left behind it.
-            response.body.resize(static_cast<size_t>(stream.gcount()));
-        }
-    } else {
-        // Read remaining as body
-        std::string remaining((std::istreambuf_iterator<char>(stream)),
-                             std::istreambuf_iterator<char>());
-        response.body = remaining;
+    // The body: as long as it says, or all there is
+    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(responseStr);
+    if (!isReadable(framing)) return std::nullopt;
+    const size_t bodyAt = Ravenna::endOfHeaders(responseStr);
+    if (bodyAt != std::string::npos) {
+        response.body = framing.kind == Ravenna::BodyFraming::Kind::Length
+                            ? responseStr.substr(bodyAt, framing.length)
+                            : responseStr.substr(bodyAt);
     }
 
     return response;
@@ -387,6 +362,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
 //
 bool RTSPClient::connect() {
     if (socket_ >= 0) {
+        deadline_ = deadlineAfter(timeoutMs_);
         return true;  // Already connected
     }
     if (host_.empty()) {
@@ -394,48 +370,10 @@ bool RTSPClient::connect() {
         return false;
     }
 
-    // Resolve hostname.
-    //
-    // getaddrinfo rather than gethostbyname: the older call hands back a
-    // structure whose layout is the resolver's own, and reading an address
-    // out of its h_addr_list is a load off a pointer nothing promised was
-    // aligned -- UBSan says so on this platform. It is also not thread-safe
-    // and speaks only IPv4, and this runs inside coreaudiod.
-    struct addrinfo hints {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* resolved = nullptr;
-    if (::getaddrinfo(host_.c_str(), nullptr, &hints, &resolved) != 0 || resolved == nullptr) {
-        std::cerr << "RTSPClient: Failed to resolve host " << host_ << '\n';
-        return false;
-    }
-
-    sockaddr_in serverAddr{};
-    std::memcpy(&serverAddr, resolved->ai_addr, sizeof(serverAddr));
-    ::freeaddrinfo(resolved);
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port = htons(port_);
-
-    // Create socket
-    socket_ = socket(AF_INET, SOCK_STREAM, 0);
+    std::string error;
+    socket_ = connectTo(host_, port_, timeoutMs_, deadline_, error);
     if (socket_ < 0) {
-        std::cerr << "RTSPClient: Failed to create socket" << '\n';
-        return false;
-    }
-
-    // Set timeout
-    struct timeval timeout;
-    timeout.tv_sec = timeoutMs_ / 1000;
-    timeout.tv_usec = (timeoutMs_ % 1000) * 1000;
-    setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(socket_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-    // Connect
-
-    if (::connect(socket_, reinterpret_cast<sockaddr*>(&serverAddr), sizeof(serverAddr)) < 0) {
-        std::cerr << "RTSPClient: Failed to connect to " << host_ << ":" << port_ << '\n';
-        close(socket_);
-        socket_ = -1;
+        std::cerr << "RTSPClient: " << error << '\n';
         return false;
     }
 
@@ -466,52 +404,26 @@ std::optional<std::string> RTSPClient::readResponse() {
     char buffer[4096];
     ssize_t bytesRead;
 
-    // Read until we get end of headers (\r\n\r\n)
-    bool headersComplete = false;
-    size_t contentLength = 0;
-
-    while (!headersComplete) {
-        bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
+    // Read until we get end of headers (an empty line)
+    size_t bodyAt = std::string::npos;
+    while (bodyAt == std::string::npos) {
+        bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer));
         if (bytesRead <= 0) {
             return std::nullopt;
         }
-
-        buffer[bytesRead] = '\0';
-        response.append(buffer, bytesRead);
-
-        // Check for end of headers
-        size_t headerEnd = response.find("\r\n\r\n");
-        if (headerEnd != std::string::npos) {
-            headersComplete = true;
-
-            // Extract Content-Length if present. Through parseResponse(), so
-            // that the reader and the parser agree on what the header is
-            // called: its name has no one spelling (RFC 2326 sec 4.2).
-            const auto head = parseResponse(response.substr(0, headerEnd + 4));
-            if (head) {
-                const auto stated = head->headers.find("Content-Length");
-                if (stated != head->headers.end() &&
-                    !parseContentLength(stated->second, contentLength)) {
-                    contentLength = 0; // malformed/absurd: read no body
-                }
-            }
-        }
+        response.append(buffer, static_cast<size_t>(bytesRead));
+        bodyAt = Ravenna::endOfHeaders(response);
     }
 
-    // Read body if Content-Length specified
-    if (contentLength > 0) {
-        size_t bodyStart = response.find("\r\n\r\n") + 4;
-        size_t currentBodySize = response.size() - bodyStart;
-
-        while (currentBodySize < contentLength) {
-            bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
-            if (bytesRead <= 0) {
-                break;
-            }
-            buffer[bytesRead] = '\0';
-            response.append(buffer, bytesRead);
-            currentBodySize += bytesRead;
+    // Read as much of a body as they state
+    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(response);
+    if (!isReadable(framing)) return std::nullopt;
+    while (response.size() - bodyAt < framing.length) {
+        bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer));
+        if (bytesRead <= 0) {
+            return std::nullopt;  // part of a description can read as one
         }
+        response.append(buffer, static_cast<size_t>(bytesRead));
     }
 
     return response;

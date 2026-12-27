@@ -44,6 +44,8 @@ public:
 
     static constexpr int kDefaultTimeoutMs = 3000;
 
+    /// `timeoutMs` is for the whole of an exchange, connecting included. Only
+    /// the lookup of a host's name comes on top of it.
     HTTPClient(std::string host, uint16_t port, int timeoutMs = kDefaultTimeoutMs);
 
     /// One request, one connection, closed at the end: registries and SDP

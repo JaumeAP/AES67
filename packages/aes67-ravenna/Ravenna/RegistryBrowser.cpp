@@ -1,6 +1,8 @@
 #include "Ravenna/RegistryBrowser.h"
 #include "Ravenna/ApiReplies.h"
 
+#include "NetworkEngine/OwnMulticastOnly.h"
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -111,6 +113,7 @@ bool RegistryBrowser::start(std::string& error) {
         return false;
     }
 
+    hearOwnMulticastOnly(socket_);
     struct ip_mreq join {};
     join.imr_multiaddr.s_addr = ::inet_addr(kMdnsGroup);
     join.imr_interface.s_addr = htonl(addressV4_);

@@ -14,6 +14,8 @@
 #include "StatusReport.h"
 #include "SystemStreamClock.h"
 
+#include <net/if.h>
+
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -35,6 +37,10 @@ std::unique_ptr<StreamClock> makeClock(const Settings& settings) {
     return std::make_unique<PtpStreamClock>(config);
 }
 
+NetworkPlace placeOf(const std::string& interfaceName) {
+    return {NetworkUtils::getInterfaceIP(interfaceName), if_nametoindex(interfaceName.c_str())};
+}
+
 /// The signals this program answers to, blocked in every thread, so that they
 /// arrive where they are waited for and nowhere else.
 sigset_t blockSignals() {
@@ -48,37 +54,33 @@ sigset_t blockSignals() {
 }
 
 void openPage(StatusPage& page, uint16_t port) {
-    page.stop();
     std::string error;
-    if (port != 0 && !page.start(port, error)) {
+    if (!page.goTo(port, error)) {
         // The streams matter more than the page about them.
         std::cerr << "no status page: " << error << '\n';
     }
 }
 
 /// SIGHUP: another configuration, or the one that runs if it is no good.
-void reload(const std::string& path, Service& service, StatusPage& page, uint16_t& port) {
+void reload(const std::string& path, Service& service, StatusPage& page) {
     std::string error;
     auto settings = readSettings(path, error);
     if (!settings) {
         std::cerr << path << ": " << error << "; keeping the configuration that runs\n";
         return;
     }
-    const uint16_t newPort = settings->statusPort;
+    openPage(page, settings->statusPort);
     const bool all = service.apply(std::move(*settings));
-    if (newPort != port) openPage(page, newPort);
-    port = newPort;
     std::cout << path << " read again; "
               << (all ? "everything starts again" : "the streams that differ start again") << '\n';
 }
 
 int run(const std::string& path, Settings settings) {
     const sigset_t signals = blockSignals();
-    uint16_t port = settings.statusPort;
     StatusPage page;
-    openPage(page, port);
+    openPage(page, settings.statusPort);
     Service service(std::move(settings), {makeAlsaPlayback, makeAlsaCapture, makeClock,
-                                          NetworkUtils::getInterfaceIP});
+                                          placeOf});
     StatusLog log;
     while (true) {
         service.tick(Service::Clock::now());
@@ -90,7 +92,7 @@ int run(const std::string& path, Settings settings) {
         const timespec tick{0, kTickNs};
         const int got = sigtimedwait(&signals, nullptr, &tick);
         if (got == SIGTERM || got == SIGINT) break;
-        if (got == SIGHUP) reload(path, service, page, port);
+        if (got == SIGHUP) reload(path, service, page);
     }
     std::cout << "stopping" << std::endl;
     return 0;

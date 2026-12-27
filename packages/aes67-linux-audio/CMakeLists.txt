@@ -42,14 +42,16 @@ endif()
 set(AES67_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver"
     CACHE PATH "Directory holding the aes67-macos-driver package")
 option(BUILD_TESTS "Build the tests" ON)
+# A function for its scope, so that what is switched off is off in there only.
+function(add_network_library)
+    foreach(unwanted BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS BUILD_PTP_DAEMON)
+        set(${unwanted} OFF)
+    endforeach()
+    add_subdirectory(${AES67_DRIVER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/aes67-driver
+                     EXCLUDE_FROM_ALL)
+endfunction()
 if(NOT TARGET aes67_net_portable)
-    block()
-        foreach(unwanted BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS BUILD_PTP_DAEMON)
-            set(${unwanted} OFF)
-        endforeach()
-        add_subdirectory(${AES67_DRIVER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/aes67-driver
-                         EXCLUDE_FROM_ALL)
-    endblock()
+    add_network_library()
 endif()
 
 find_package(Threads REQUIRED)
@@ -57,6 +59,7 @@ find_package(Threads REQUIRED)
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.
 add_library(aes67_linux_audio STATIC
+    src/BlockResampler.cpp
     src/CaptureStream.cpp
     src/CardRunner.cpp
     src/DescriptionSource.cpp
@@ -143,7 +146,7 @@ if(BUILD_TESTS)
         # called Resampler, Settings and so on.
         function(add_audiod_test suite label library)
             add_executable(TestAudiod${suite} Tests/Test${suite}.cpp)
-            target_include_directories(TestAudiod${suite} PRIVATE Tests)
+            target_include_directories(TestAudiod${suite} PRIVATE Tests ../aes67-core/Tests)
             target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
             add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
@@ -159,7 +162,7 @@ if(BUILD_TESTS)
             AES67_EXAMPLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/examples/aes67-audiod.json")
         # Real sockets, over the loopback. On Linux it carries multicast after
         # `ip link set lo multicast on`.
-        foreach(suite Clocks Service)
+        foreach(suite Clocks SessionBook Service)
             add_audiod_test(${suite} network aes67_linux_audio)
         endforeach()
         # The loopback sound card, snd-aloop. Nine minutes long, less with
