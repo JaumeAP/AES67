@@ -299,6 +299,11 @@ class DriverManager: ObservableObject {
     /// Registers the bundled PTP daemon with launchd, or reports why it could
     /// not. Separate from the driver's privileged install: this one needs no
     /// administrator password, it needs the user's approval in Login Items.
+    ///
+    /// One that is registered already is unregistered first. Registering again
+    /// changes nothing for launchd, which keeps running the program it started:
+    /// after an update that is the daemon of the version before, and the driver
+    /// refuses its status when the protocol between the two has changed.
     private func registerDaemon() {
         guard carriesDaemon else { return }
         guard #available(macOS 13.0, *) else {
@@ -308,6 +313,29 @@ class DriverManager: ObservableObject {
             return
         }
         let service = SMAppService.daemon(plistName: Self.daemonPlistName)
+        guard service.status == .enabled else {
+            register(service)
+            return
+        }
+        // Not the form that returns at once: until the old daemon is out,
+        // registering finds it still there.
+        service.unregister { error in
+            DispatchQueue.main.async {
+                if let error = error {
+                    self.showAlert(title: "PTP Daemon Not Updated",
+                                   message: "The driver is installed, but the PTP daemon that was "
+                                          + "running could not be replaced: "
+                                          + "\(error.localizedDescription) If it is of another "
+                                          + "version, the driver will run on the local clock.")
+                    return
+                }
+                self.register(service)
+            }
+        }
+    }
+
+    @available(macOS 13.0, *)
+    private func register(_ service: SMAppService) {
         do {
             try service.register()
         } catch {
@@ -317,7 +345,7 @@ class DriverManager: ObservableObject {
             return
         }
 
-        // register() succeeding is not the daemon running. Since macOS 13 a
+        // Registering it without an error is not the daemon running. Since macOS 13 a
         // registered daemon sits in Login Items awaiting the user's approval,
         // and until they give it launchd will not start it -- with no error
         // anywhere, which is how this looked like it had worked while PTP was

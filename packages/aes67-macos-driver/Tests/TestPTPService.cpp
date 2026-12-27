@@ -12,13 +12,19 @@
 #include "NetworkEngine/PTP/PTPDInterface.h"
 #include "NetworkEngine/PTP/PTPService.h"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -122,42 +128,105 @@ TEST_CASE("A Dead Daemon Stops Being Believed") {
     client.stop();
 }
 
-TEST_CASE("A Daemon From Another Build Is Refused") {
-    // Hand-rolled server so the test can send a status this build must not
-    // accept: same socket, wrong version.
-    const std::string path = TempSocketPath("version");
-    ::unlink(path.c_str());
+namespace {
 
-    const int listenFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    REQUIRE(listenFd >= 0);
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::snprintf(address.sun_path, sizeof(address.sun_path), "%s", path.c_str());
-    REQUIRE(::bind(listenFd, reinterpret_cast<sockaddr*>(&address),
-                   sizeof(address)) == 0);
-    REQUIRE(::listen(listenFd, 4) == 0);
+/// The daemon of the version before, which goes on running when the driver is
+/// updated: its status is 68 octets long and says version 1.
+class OldDaemon {
+public:
+    explicit OldDaemon(std::string path) : path_(std::move(path)) {
+        ::unlink(path_.c_str());
+        listenFd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        REQUIRE(listenFd_ >= 0);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        std::snprintf(address.sun_path, sizeof(address.sun_path), "%s", path_.c_str());
+        REQUIRE(::bind(listenFd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        REQUIRE(::listen(listenFd_, 4) == 0);
+        thread_ = std::thread([this] { serve(); });
+    }
+    ~OldDaemon() {
+        done_ = true;
+        thread_.join();
+        ::close(listenFd_);
+        ::unlink(path_.c_str());
+    }
+
+private:
+    void serve() {
+        std::array<uint8_t, 68> status{};
+        const std::array<uint32_t, 3> header{kPTPServiceMagic, 1, status.size()};
+        std::memcpy(status.data(), header.data(), sizeof(header));
+        status[16] = 1;  // locked
+        while (!done_) {
+            pollfd waiting{listenFd_, POLLIN, 0};
+            if (::poll(&waiting, 1, 20) != 1) continue;
+            const int reader = ::accept(listenFd_, nullptr, nullptr);
+            if (reader < 0) continue;
+            // Two in one go: a reader of a longer one waits for the second.
+            std::array<uint8_t, 2 * 68> both{};
+            std::copy(status.begin(), status.end(), both.begin());
+            std::copy(status.begin(), status.end(), both.begin() + status.size());
+            (void)::write(reader, both.data(), both.size());
+            // Until it hangs up, which is what refusing it looks like.
+            pollfd leaving{reader, POLLIN, 0};
+            while (!done_ && ::poll(&leaving, 1, 20) == 0) {}
+            ::close(reader);
+        }
+    }
+
+    std::string path_;
+    int listenFd_{-1};
+    std::atomic<bool> done_{false};
+    std::thread thread_;
+};
+
+int occurrences(const std::string& text, const std::string& what) {
+    int found = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++found;
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("A Daemon From Another Build Is Refused, And That Is Said Once") {
+    const std::string path = TempSocketPath("version");
+    std::ostringstream log;
+    std::streambuf* const before = std::cerr.rdbuf(log.rdbuf());
 
     PTPServiceClient client(path);
-    REQUIRE(client.start());
-
-    const int clientFd = ::accept(listenFd, nullptr, nullptr);
-    REQUIRE(clientFd >= 0);
-
-    PTPServiceStatus wrong;
-    wrong.version = kPTPServiceVersion + 99;
-    wrong.locked = 1;
-    wrong.offsetNs = 999;
-    ::send(clientFd, &wrong, sizeof(wrong), 0);
-
-    CHECK(waitFor([&] { return client.getRejectedCount() > 0; },
-                  std::chrono::milliseconds(3000)));
-    CHECK(!client.isLocked());
-    CHECK(client.getOffsetNs() == 0);
-
+    int refused = 0;
+    const auto refusedAgain = [&](int times) {
+        return waitFor([&] { return client.getRejectedCount() >= refused + times; },
+                       std::chrono::milliseconds(3000));
+    };
+    bool each = true;
+    bool accepted = false;
+    {
+        const OldDaemon old(path);
+        each = each && client.start() && refusedAgain(5);
+        CHECK(!client.isLocked());
+        CHECK(client.getOffsetNs() == 0);
+    }
+    // It goes, one that is understood comes, and the old one is back: that is
+    // another time to say it.
+    {
+        PTPServiceServer server(path);
+        each = each && server.start();
+        accepted = waitFor([&] { server.publish({}); return client.hasFreshStatus(); },
+                           std::chrono::milliseconds(3000));
+    }
+    refused = client.getRejectedCount();
+    {
+        const OldDaemon old(path);
+        each = each && refusedAgain(5);
+    }
     client.stop();
-    ::close(clientFd);
-    ::close(listenFd);
-    ::unlink(path.c_str());
+    std::cerr.rdbuf(before);
+
+    CHECK(each);
+    CHECK(accepted);
+    CHECK(occurrences(log.str(), "speaks version 1") == 2);
 }
 
 TEST_CASE("The Socket Is Cleaned Up And Reusable") {
