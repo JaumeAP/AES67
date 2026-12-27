@@ -52,6 +52,21 @@ TEST_CASE("Activating a receiver takes a block of device channels") {
     CHECK(mapping->deviceChannelStart == outcome.deviceChannelStart);
 }
 
+TEST_CASE("A stream with no name of its own is called by where it is sent") {
+    // RFC 4566 sec 5.3 writes "s= " for it, and a controller draws a row with
+    // this name.
+    StreamChannelMapper mapper;
+    ReceiverRouting routing(mapper);
+
+    RoutingOutcome outcome;
+    std::string why;
+    REQUIRE(routing.apply("receiver-1", sdpFor(" ", 2), true, outcome, why));
+    CHECK(outcome.streamName == "239.69.1.10:5004");
+    const auto mapping = routing.mappingFor("receiver-1");
+    REQUIRE(mapping.has_value());
+    CHECK(mapping->streamName == "239.69.1.10:5004");
+}
+
 TEST_CASE("Two receivers do not land on the same channels") {
     StreamChannelMapper mapper;
     ReceiverRouting routing(mapper);
@@ -159,4 +174,15 @@ TEST_CASE("The callback is the same behaviour, shaped for the API") {
     const auto mapping = routing.mappingFor("receiver-1");
     REQUIRE(mapping.has_value());
     CHECK(mapping->deviceChannelCount == 4);
+}
+
+TEST_CASE("A transport file that cannot be read is refused by its line") {
+    StreamChannelMapper mapper;
+    ReceiverRouting routing(mapper);
+    RoutingOutcome outcome;
+    std::string why;
+    CHECK_FALSE(routing.apply("receiver-1", "v=0\r\ns=A\r\nc=IN IP4 239.1.1\r\n", true, outcome,
+                              why));
+    CHECK(why.find("not an SDP this device can read: line \"c=IN IP4 239.1.1\"") !=
+          std::string::npos);
 }

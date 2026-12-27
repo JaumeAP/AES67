@@ -149,7 +149,8 @@ int run() {
            ? "the \"application/sdp\" payload type is stripped, the SDP starts at v=0"
            : "the SDP we keep starts with \"" + heard.sessionDescription.substr(0, 15) +
                  "\": Dante's \"application/sdp\" payload type was not stripped");
-    check("SAP identity", heard.msgIdHash == 0x1234 && heard.originatingSource != 0,
+    check("SAP identity", heard.msgIdHash == 0x1234 &&
+              std::equal(pkt.begin() + 4, pkt.begin() + 8, heard.originatingSource.begin() + 12),
        "message id hash and originating source read from the header");
 
     std::printf("\n[2] DANTE -> US: the SDP itself, through our parser\n");

@@ -112,8 +112,24 @@ StreamID StreamManager::addStream(const SDPSession& sdp) {
     return addStream(sdp, *optMapping);
 }
 
-StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping) {
+std::string StreamManager::nameFor(const SDPSession& sdp) const {
+    const std::string label = sdp.label();
+    if (sdp.isNamed()) return label;
+
+    std::string name = label;
+    const auto isTaken = [this, &name] {
+        return std::any_of(streams_.begin(), streams_.end(),
+                           [&name](const auto& entry) { return entry.second.info.name == name; });
+    };
+    for (int number = 2; isTaken(); ++number) name = label + " (" + std::to_string(number) + ")";
+    return name;
+}
+
+StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
+
+    SDPSession sdp = session;
+    sdp.sessionName = nameFor(session);
 
     // Validate stream can be added
     std::string error;
@@ -254,9 +270,12 @@ StreamID StreamManager::importSDPURL(const std::string& url, std::string* errorO
         return StreamID::null();
     }
 
-    auto sdpSession = SDPParser::parseString(fetched.text);
+    std::string refusal;
+    auto sdpSession = SDPParser::parseString(fetched.text, &refusal);
     if (!sdpSession) {
-        if (errorOut) *errorOut = "what " + url + " returned is not a session description";
+        if (errorOut) {
+            *errorOut = "what " + url + " returned is not a session description: " + refusal;
+        }
         return StreamID::null();
     }
 
@@ -739,7 +758,7 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
         !autoSinkFollowEnabled_.load(std::memory_order_relaxed)) {
         return 0;
     }
-    if (announced.sessionName.empty()) return 0;
+    if (!announced.isNamed()) return 0;
 
     struct Pending {
         StreamID id;
@@ -1256,7 +1275,7 @@ bool StreamManager::loadSavedStreams() {
     int loadedCount = 0;
     int failedCount = 0;
 
-    for (const auto& config : *configs) {
+    for (auto& config : *configs) {
         // Skip disabled streams
         if (!config.enabled) {
             AES67_LOGF("StreamManager: Skipping disabled stream: %s", config.sdp.sessionName.c_str());
@@ -1278,6 +1297,12 @@ bool StreamManager::loadSavedStreams() {
                       config.sdp.sessionName.c_str(), error.c_str());
             failedCount++;
             continue;
+        }
+
+        // A file from before addStream() named these has the session's "-".
+        if (!config.isTransmit && !config.sdp.isNamed()) {
+            config.sdp.sessionName = nameFor(config.sdp);
+            config.mapping.streamName = config.sdp.sessionName;
         }
 
         // Generate new StreamID (use the one from saved mapping)

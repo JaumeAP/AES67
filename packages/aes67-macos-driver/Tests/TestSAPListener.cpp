@@ -15,8 +15,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -59,6 +61,11 @@ SAPAnnouncement parse(const std::vector<char>& packet,
     return SAPListener::parseAnnouncement(packet.data(), packet.size(), from);
 }
 
+/// An IPv4 originating source as the listener keeps it: ::ffff:a.b.c.d.
+std::array<uint8_t, 16> mapped(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
+    return {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d};
+}
+
 } // namespace
 
 TEST_CASE("An announcement yields the session it describes") {
@@ -97,7 +104,7 @@ TEST_CASE("Identity comes from the header, not from the body") {
     // survive a body that carries no name at all.
     const SAPAnnouncement announced = parse(buildSAP(kSDP));
     CHECK(announced.msgIdHash == 0x1234);
-    CHECK(announced.originatingSource == 0xC0A80132u);
+    CHECK(announced.originatingSource == mapped(192, 168, 1, 50));
 
     const std::string nameless =
         "v=0\r\nc=IN IP4 239.1.1.2\r\nm=audio 5006 RTP/AVP 97\r\n";
@@ -115,7 +122,7 @@ TEST_CASE("A deletion is identified without an SDP body") {
 
     CHECK(deletion.isDeletion);
     CHECK(deletion.msgIdHash == 0x1234);
-    CHECK(deletion.originatingSource == 0xC0A80132u);
+    CHECK(deletion.originatingSource == mapped(192, 168, 1, 50));
     CHECK(deletion.sessionDescription.empty());
 }
 
@@ -188,6 +195,23 @@ TEST_CASE("A body without a trailing newline still parses") {
 
     CHECK(announced.sessionName == "Last Line");
     CHECK(announced.port == 5008);
+}
+
+TEST_CASE("NULs after the description are not part of it") {
+    // A writer that sends the terminator of its string along with it, right
+    // after a last line that has no newline of its own.
+    const std::string body =
+        "v=0\r\no=- 1 1 IN IP4 192.168.1.50\r\ns=Terminated\r\nc=IN IP4 239.1.1.9/32\r\n"
+        "t=0 0\r\nm=audio 5008 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8";
+    for (const size_t count : {size_t{1}, size_t{3}}) {
+        CAPTURE(count);
+        const SAPAnnouncement announced = parse(buildSAP(body + std::string(count, '\0')));
+        CHECK(announced.sessionDescription == body);
+        CHECK(SDPParser::parseString(announced.sessionDescription).has_value());
+        CHECK(announced.port == 5008);
+    }
+    // Nothing but NULs is nothing.
+    CHECK(parse(buildSAP(std::string(12, '\0'))).sessionDescription.empty());
 }
 
 TEST_CASE("A multicast connection address keeps the address and drops the TTL") {
@@ -264,4 +288,150 @@ TEST_CASE("A trailing newline changes nothing about what is read") {
     CHECK(ported.sessionName == "Port Last");
     CHECK(ported.multicastAddress == "239.1.1.13");
     CHECK(ported.port == 5010);
+}
+
+namespace {
+
+/// The same datagram from an IPv6 announcer: the A bit set and a 16-byte
+/// originating source (RFC 2974 sec 3), whose last byte is `host`.
+std::vector<char> buildSAPv6(const std::string& body, uint8_t host, uint8_t authWords = 0,
+                             bool deletion = false) {
+    std::vector<char> packet = buildSAP(body, authWords, deletion);
+    packet[0] = static_cast<char>(static_cast<uint8_t>(packet[0]) | 0x10);
+    std::vector<char> source = {static_cast<char>(0xFD), 0x12, 0, 0, 0, 0, 0, 0,
+                                0, 0, 0, 0, 0, 0, 0, static_cast<char>(host)};
+    packet.erase(packet.begin() + 4, packet.begin() + 8);
+    packet.insert(packet.begin() + 4, source.begin(), source.end());
+    return packet;
+}
+
+} // namespace
+
+TEST_CASE("An IPv6 originating source is sixteen bytes of header, not four") {
+    const SAPAnnouncement plain = parse(buildSAPv6(kSDP, 1));
+    CHECK(plain.sessionDescription == kSDP);
+    CHECK(plain.sessionName == "Studio Mic 1");
+    CHECK(plain.msgIdHash == 0x1234);
+
+    // With authentication data and a payload type in between as well.
+    std::string typed("application/sdp");
+    typed.push_back('\0');
+    typed += kSDP;
+    CHECK(parse(buildSAPv6(typed, 1, /*authWords=*/2)).sessionDescription == kSDP);
+
+    // The IPv4 offset is what it was.
+    CHECK(parse(buildSAP(kSDP)).sessionDescription == kSDP);
+
+    // A header cut short inside the address identifies nobody.
+    std::vector<char> cut = buildSAPv6("", 1, 0, /*deletion=*/true);
+    cut.resize(12);
+    CHECK(parse(cut).isDeletion);
+    CHECK(parse(cut).msgIdHash == 0);
+}
+
+TEST_CASE("Two IPv6 announcers are two, and a deletion names one of them") {
+    // Same message id hash and the same leading address bytes: a prefix every
+    // host on the network shares, so only the whole address tells them apart.
+    const SAPAnnouncement first = parse(buildSAPv6(kSDP, 1));
+    const SAPAnnouncement second = parse(buildSAPv6(kSDP, 2));
+    CHECK(first.originatingSource != second.originatingSource);
+
+    const SAPAnnouncement goodbye = parse(buildSAPv6("", 1, 0, /*deletion=*/true));
+    CHECK(goodbye.isDeletion);
+    CHECK(goodbye.msgIdHash == first.msgIdHash);
+    CHECK(goodbye.originatingSource == first.originatingSource);
+    CHECK(goodbye.originatingSource != second.originatingSource);
+
+    CHECK(SAPListener::sameSession(first, goodbye));
+    CHECK_FALSE(SAPListener::sameSession(second, goodbye));
+
+    // An IPv4 announcer whose four bytes end that address is somebody else.
+    CHECK(first.originatingSource ==
+          std::array<uint8_t, 16>{0xFD, 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1});
+    std::vector<char> packet = buildSAP(kSDP);
+    packet[4] = packet[5] = packet[6] = 0;
+    packet[7] = 1;
+    const SAPAnnouncement lookalike = parse(packet);
+    CHECK(lookalike.originatingSource == mapped(0, 0, 0, 1));
+    CHECK_FALSE(SAPListener::sameSession(lookalike, first));
+
+    // And an IPv4 one is withdrawn by its own deletion.
+    CHECK(SAPListener::sameSession(parse(buildSAP(kSDP)),
+                                   parse(buildSAP("", 0, /*deletion=*/true))));
+}
+
+TEST_CASE("Without a hash, having no name is not a name in common") {
+    SAPAnnouncement a;
+    a.sourceAddress = "192.168.1.50";
+    SAPAnnouncement b = a;
+    a.sessionName = b.sessionName = "Studio Mic 1";
+    CHECK(SAPListener::sameSession(a, b));
+    a.sessionName = b.sessionName = " ";  // RFC 4566 SS 5.3
+    CHECK_FALSE(SAPListener::sameSession(a, b));
+    a.sessionName = b.sessionName = "";
+    CHECK_FALSE(SAPListener::sameSession(a, b));
+}
+
+TEST_CASE("Without a hash or a name, a repeat is known by its origin line") {
+    const auto announced = [](const std::string& origin, const std::string& from) {
+        std::vector<char> packet =
+            buildSAP("v=0\r\n" + origin + "s=-\r\nc=IN IP4 239.1.1.1/32\r\nt=0 0\r\n"
+                     "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n");
+        packet[2] = packet[3] = 0;  // RFC 2974 sec 3: no message id hash
+        return parse(packet, from);
+    };
+    const std::string origin = "o=- 7 1 IN IP4 192.168.1.50\r\n";
+    const SAPAnnouncement first = announced(origin, "192.168.1.50");
+    REQUIRE_FALSE(first.sessionDescription.empty());
+
+    CHECK(SAPListener::sameSession(first, announced(origin, "192.168.1.50")));
+    // The version is not part of who it is: it moves with every change.
+    CHECK(SAPListener::sameSession(
+        first, announced("o=- 7 2 IN IP4 192.168.1.50\r\n", "192.168.1.50")));
+
+    for (const std::string other : {"o=- 8 1 IN IP4 192.168.1.50\r\n",
+                                    "o=me 7 1 IN IP4 192.168.1.50\r\n",
+                                    "o=- 7 1 IN IP4 192.168.1.51\r\n"}) {
+        CAPTURE(other);
+        CHECK_FALSE(SAPListener::sameSession(first, announced(other, "192.168.1.50")));
+    }
+    CHECK_FALSE(SAPListener::sameSession(first, announced(origin, "192.168.1.51")));
+    // Two that say nothing of where they come from have nothing in common.
+    CHECK_FALSE(SAPListener::sameSession(announced("", "192.168.1.50"),
+                                         announced("", "192.168.1.50")));
+}
+
+TEST_CASE("The first audio media is what an announcement is listed under") {
+    const std::string video =
+        "m=video 6000 RTP/AVP 112\r\nc=IN IP4 239.99.99.99/32\r\na=rtpmap:112 raw/90000\r\n";
+
+    std::string body;
+    SUBCASE("video after") { body = kSDP + video; }
+    SUBCASE("a second audio after") {
+        body = kSDP + "m=audio 5010 RTP/AVP 97\r\nc=IN IP4 239.1.1.2/32\r\n"
+                      "a=rtpmap:97 L24/48000/2\r\n";
+    }
+    SUBCASE("video before") {
+        body = "v=0\r\no=- 1 1 IN IP4 192.168.1.50\r\ns=Studio Mic 1\r\n"
+               "c=IN IP4 239.1.1.1/32\r\nt=0 0\r\n" + video +
+               "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n";
+    }
+    SUBCASE("in a description the parser itself does not take") {
+        // No rtpmap: not a stream to open, still a session to list.
+        body = "v=0\r\ns=Studio Mic 1\r\nc=IN IP4 239.1.1.1/32\r\n" + video +
+               "m=audio 5004 RTP/AVP 97\r\n" + video;
+    }
+
+    const SAPAnnouncement announced = parse(buildSAP(body));
+    CHECK(announced.sessionName == "Studio Mic 1");
+    CHECK(announced.multicastAddress == "239.1.1.1");
+    CHECK(announced.port == 5004);
+}
+
+TEST_CASE("Listed address and port are real ones or absent") {
+    const SAPAnnouncement odd =
+        parse(buildSAP("v=0\r\ns=Odd\r\nc=IN IP4 IP4\r\nm=audio 70000 RTP/AVP 97\r\n"));
+    CHECK(odd.sessionName == "Odd");
+    CHECK(odd.multicastAddress.empty());
+    CHECK(odd.port == 0);
 }

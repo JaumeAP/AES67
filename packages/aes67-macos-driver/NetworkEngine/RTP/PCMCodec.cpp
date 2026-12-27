@@ -1,13 +1,13 @@
 //
 // PCMCodec.cpp
 // AES67 macOS Driver
-// See PCMCodec.h. Two implementations of the same functions, selected at
-// compile time: an Accelerate/vDSP path on Apple platforms, and a scalar
-// fallback. Both must produce identical results — TestPCMCodec checks it.
+// See PCMCodec.h. Decoding has two implementations, selected at compile
+// time: an Accelerate/vDSP path on Apple platforms, and a scalar fallback.
+// Both must produce identical results — TestPCMCodec checks it. Encoding has
+// one, the same everywhere; nearestCode() says why.
 //
 #include "PCMCodec.h"
 
-#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -26,6 +26,27 @@ constexpr float kL16Scale = 32767.0f;    // 2^15 - 1, encode
 constexpr float kL16Full  = 32768.0f;    // 2^15,     decode
 constexpr float kL24Scale = 8388607.0f;  // 2^23 - 1, encode
 constexpr float kL24Full  = 8388608.0f;  // 2^23,     decode
+
+/// A sample to the nearest integer code of a format, halves away from zero. A
+/// plain cast truncates: up to a whole code of error, always towards silence,
+/// and a dead zone two codes wide around it.
+///
+/// Not vDSP, in the encoders alone: its conversions truncate or follow the
+/// processor's rounding mode, which takes halves to even, and its clip turns
+/// NaN into a different number on Intel and on Apple silicon. There are no
+/// branches here, so the compiler vectorises the loops around it. Those are
+/// slower than vDSP's on long buffers and take under a microsecond a packet.
+///
+/// Not a cast of x + 0.5 either: for the float just under a half that sum
+/// rounds up to 1.0. What is left over after the cast below is exact.
+inline int32_t nearestCode(float sample, float scale) {
+    const float number = sample == sample ? sample : 0.0f;  // NaN is silence
+    const float below = number > 1.0f ? 1.0f : number;
+    const float scaled = (below < -1.0f ? -1.0f : below) * scale;
+    const int32_t whole = static_cast<int32_t>(scaled);
+    const float rest = scaled - static_cast<float>(whole);
+    return whole + static_cast<int32_t>(rest >= 0.5f) - static_cast<int32_t>(rest <= -0.5f);
+}
 
 #if AES67_HAVE_ACCELERATE
 /// Scratch space for the vDSP paths, per thread, reused across calls.
@@ -51,32 +72,11 @@ T* scratch(size_t samples) {
 // ============================================================================
 
 void encodeL16BE(const float* audio, size_t totalSamples, uint8_t* payload) {
-    if (totalSamples == 0) return;
-
-#if AES67_HAVE_ACCELERATE
-    // Clip to [-1,1], scale, convert to int16 (truncating, matching the
-    // scalar static_cast), all vectorised; then pack big-endian.
-    float* scaled = scratch<float>(totalSamples);
-    float lo = -1.0f, hi = 1.0f;
-    vDSP_vclip(audio, 1, &lo, &hi, scaled, 1, totalSamples);
-    float scale = kL16Scale;
-    vDSP_vsmul(scaled, 1, &scale, scaled, 1, totalSamples);
-
-    int16_t* host = scratch<int16_t>(totalSamples);
-    vDSP_vfix16(scaled, 1, host, 1, totalSamples); // truncates toward zero
-
     for (size_t i = 0; i < totalSamples; ++i) {
-        uint16_t be = OSSwapHostToBigInt16(static_cast<uint16_t>(host[i]));
-        std::memcpy(payload + i * 2, &be, 2);
-    }
-#else
-    for (size_t i = 0; i < totalSamples; ++i) {
-        float v = std::max(-1.0f, std::min(1.0f, audio[i]));
-        int16_t s = static_cast<int16_t>(v * kL16Scale);
+        const int32_t s = nearestCode(audio[i], kL16Scale);
         payload[i * 2 + 0] = (s >> 8) & 0xFF;
         payload[i * 2 + 1] = s & 0xFF;
     }
-#endif
 }
 
 void decodeL16BE(const uint8_t* payload, size_t totalSamples, float* audio) {
@@ -107,33 +107,12 @@ void decodeL16BE(const uint8_t* payload, size_t totalSamples, float* audio) {
 // ============================================================================
 
 void encodeL24BE(const float* audio, size_t totalSamples, uint8_t* payload) {
-    if (totalSamples == 0) return;
-
-#if AES67_HAVE_ACCELERATE
-    float* scaled = scratch<float>(totalSamples);
-    float lo = -1.0f, hi = 1.0f;
-    vDSP_vclip(audio, 1, &lo, &hi, scaled, 1, totalSamples);
-    float scale = kL24Scale;
-    vDSP_vsmul(scaled, 1, &scale, scaled, 1, totalSamples);
-
-    int32_t* host = scratch<int32_t>(totalSamples);
-    vDSP_vfix32(scaled, 1, host, 1, totalSamples); // truncates toward zero
-
     for (size_t i = 0; i < totalSamples; ++i) {
-        int32_t s = host[i];
+        const int32_t s = nearestCode(audio[i], kL24Scale);
         payload[i * 3 + 0] = (s >> 16) & 0xFF;
         payload[i * 3 + 1] = (s >> 8) & 0xFF;
         payload[i * 3 + 2] = s & 0xFF;
     }
-#else
-    for (size_t i = 0; i < totalSamples; ++i) {
-        float v = std::max(-1.0f, std::min(1.0f, audio[i]));
-        int32_t s = static_cast<int32_t>(v * kL24Scale);
-        payload[i * 3 + 0] = (s >> 16) & 0xFF;
-        payload[i * 3 + 1] = (s >> 8) & 0xFF;
-        payload[i * 3 + 2] = s & 0xFF;
-    }
-#endif
 }
 
 void decodeL24BE(const uint8_t* payload, size_t totalSamples, float* audio) {

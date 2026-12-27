@@ -34,6 +34,8 @@
 #include <csignal>
 #include <cerrno>
 #include <string>
+#include <array>
+#include <utility>
 #include <vector>
 #include <map>
 #include <atomic>
@@ -84,11 +86,20 @@ struct Destination {
 };
 
 /// The identity RFC 2974 SS 6 gives a session: the 16-bit message id hash and
-/// the 32-bit originating source, together. A deletion carries these and
+/// the originating source, together. A deletion carries these and
 /// nothing else -- no session name, no connection address -- so they are the
 /// only way to say which announcement it withdraws.
-uint64_t sapIdentity(uint16_t msgIdHash, uint32_t originatingSource) {
-    return (static_cast<uint64_t>(msgIdHash) << 32) | originatingSource;
+using SAPIdentity = std::pair<uint16_t, std::array<uint8_t, 16>>;
+
+SAPIdentity sapIdentity(const AES67::SAPAnnouncement& announcement) {
+    return {announcement.msgIdHash, announcement.originatingSource};
+}
+
+/// The originating source as text; an IPv4 one reads ::ffff:a.b.c.d.
+std::string originText(const AES67::SAPAnnouncement& announcement) {
+    char text[INET6_ADDRSTRLEN] = {0};
+    inet_ntop(AF_INET6, announcement.originatingSource.data(), text, sizeof(text));
+    return text;
 }
 
 } // namespace
@@ -192,7 +203,7 @@ int run(int argc, char* argv[]) {
     std::map<std::string, Destination> destinations;   // keyed by address:port
     // SAP identity -> the destination it was announced for, so that a deletion
     // can say what it withdraws.
-    std::map<uint64_t, std::string> announcedIdentities;
+    std::map<SAPIdentity, std::string> announcedIdentities;
     uint64_t packets = 0, unparsed = 0, deletions = 0;
 
     std::vector<char> buffer(65536);
@@ -223,6 +234,7 @@ int run(int argc, char* argv[]) {
         const AES67::SAPAnnouncement announcement =
             AES67::SAPListener::parseAnnouncement(buffer.data(), static_cast<size_t>(bytes),
                                                   fromText);
+        const std::string origin = originText(announcement);
         // Checked before the empty-body test below: SAPListener::parseAnnouncement
         // returns a deletion as soon as it reads the type bit, with no
         // sessionDescription at all -- that is correct, not a parse failure, and
@@ -237,17 +249,16 @@ int run(int argc, char* argv[]) {
             // a deletion carries is the identity, so it is printed, and looked
             // up among the announcements already heard to say what it takes
             // away.
-            const auto withdrawn = announcedIdentities.find(
-                sapIdentity(announcement.msgIdHash, announcement.originatingSource));
+            const auto withdrawn = announcedIdentities.find(sapIdentity(announcement));
             if (withdrawn == announcedIdentities.end()) {
-                fprintf(stderr, "[%s] DELETE hash=0x%04X origin=0x%08X "
+                fprintf(stderr, "[%s] DELETE hash=0x%04X origin=%s "
                                 "(no announcement for it was heard here)\n",
-                        fromText, announcement.msgIdHash, announcement.originatingSource);
+                        fromText, announcement.msgIdHash, origin.c_str());
             } else {
                 Destination& target = destinations[withdrawn->second];
                 ++target.withdrawals;
-                fprintf(stderr, "[%s] DELETE hash=0x%04X origin=0x%08X -> \"%s\" on %s\n",
-                        fromText, announcement.msgIdHash, announcement.originatingSource,
+                fprintf(stderr, "[%s] DELETE hash=0x%04X origin=%s -> \"%s\" on %s\n",
+                        fromText, announcement.msgIdHash, origin.c_str(),
                         target.sessionName.c_str(), withdrawn->second.c_str());
             }
             continue;
@@ -264,8 +275,7 @@ int run(int argc, char* argv[]) {
         ++destination.announcements;
         ++destination.bySource[fromText];
 
-        announcedIdentities[sapIdentity(announcement.msgIdHash,
-                                        announcement.originatingSource)] = key;
+        announcedIdentities[sapIdentity(announcement)] = key;
 
         const bool first = destination.firstSdp.empty();
         if (first) {
@@ -277,10 +287,10 @@ int run(int argc, char* argv[]) {
         }
 
         if (first || destination.conflicting == 1 || verbose) {
-            fprintf(stderr, "[%s] \"%s\" -> %s:%d  hash=0x%04X origin=0x%08X\n",
+            fprintf(stderr, "[%s] \"%s\" -> %s:%d  hash=0x%04X origin=%s\n",
                     fromText, announcement.sessionName.c_str(),
                     announcement.multicastAddress.c_str(), announcement.port,
-                    announcement.msgIdHash, announcement.originatingSource);
+                    announcement.msgIdHash, origin.c_str());
             const std::string rtpmap = sdpLine(announcement.sessionDescription, "a=rtpmap:");
             const std::string ptime  = sdpLine(announcement.sessionDescription, "a=ptime:");
             const std::string clock  = sdpLine(announcement.sessionDescription, "a=ts-refclk:");

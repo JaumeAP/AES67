@@ -158,6 +158,14 @@ TEST_CASE("A URL Splits Into Its Pieces") {
     CHECK_FALSE(SDPFetcher::parseURL("http://host:0/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:99999/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("http://host:eighty/x", parts));
+    // RFC 3986 sec 3.2.3: a port is digits, with no sign and no blank.
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:+80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host: 80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:-80/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host:80x/x", parts));
+    // Nor is there a blank or a control character in a host (sec 3.2.2).
+    CHECK_FALSE(SDPFetcher::parseURL("http://a host/x", parts));
+    CHECK_FALSE(SDPFetcher::parseURL("http://host\r\nX: y/x", parts));
     CHECK_FALSE(SDPFetcher::parseURL("", parts));
 }
 
@@ -275,6 +283,23 @@ TEST_CASE("RTSP DESCRIBE Is A Source Like Any Other") {
         "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/by-name/Nothing");
     CHECK_FALSE(missing.ok());
     CHECK_FALSE(missing.error.empty());
+
+    // The scheme is the same one in capitals (RFC 3986 sec 3.1).
+    const auto shouted = SDPFetcher::fetch(
+        "RTSP://127.0.0.1:" + std::to_string(server.boundPort()) + "/");
+    CHECK(shouted.error == "");
+    CHECK(shouted.text.find("s=Studio Mic 1") != std::string::npos);
+
+    // A tab in the path is escaped and asked for: that server does not have it.
+    const auto tabbed = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/by\tname");
+    CHECK(tabbed.error.find("RTSP 404") != std::string::npos);
+
+    // A host that cannot be one is said to be that, and not a server that did
+    // not answer.
+    const auto refused = SDPFetcher::fetch("rtsp://studio mic/by-name/x");
+    CHECK_FALSE(refused.ok());
+    CHECK(refused.error.find("not a URL") != std::string::npos);
 
     server.stop();
 }

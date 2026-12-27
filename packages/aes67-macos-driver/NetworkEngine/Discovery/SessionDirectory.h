@@ -84,6 +84,10 @@ public:
     static std::string identityOf(const std::string& sdp,
                                   const std::string& multicastAddress, int port);
 
+    /// The part of identityOf() that comes from the `o=` line, empty when
+    /// there is no usable one.
+    static std::string originIdentity(const std::string& sdp);
+
     /// Records a sighting: a new session, or a refresh of one already here.
     ///
     /// A refresh keeps the identity and adds the source if it is new, takes
@@ -94,7 +98,8 @@ public:
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
     /// What is on the network, sweeping what has gone quiet as it reads --
-    /// the same shape as SAPListener::getDiscoveredStreams().
+    /// the same shape as SAPListener::getDiscoveredStreams(). A session with
+    /// no name of its own has its address and port in sessionName.
     std::vector<DiscoveredSessionEntry> sessions(
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
 
