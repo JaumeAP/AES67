@@ -244,9 +244,10 @@ and compare it as an announcement's.
 ## A session withdrawn over SAP stays in the directory
 
 **Where:** `SAPListener`, which takes a session off its own list on a deletion
-and calls no callback, though those of `AES67Device` and `DiscoveryBridge` have
-a branch for it. The branch could not find the entry either: it asks for the
-identity of a description that a deletion does not carry.
+and calls no callback, though `offerAnnouncement` in `SAPToDirectory.h`, which
+those of `AES67Device` and `DiscoveryBridge` use, has a branch for it. The
+branch could not find the entry either: it asks for the identity of a
+description that a deletion does not carry.
 
 **What happens:** `SessionDirectory` lists the session for up to 300 seconds
 more.
@@ -297,6 +298,14 @@ request. The RTSP client escapes its path; this one does not.
   out: what expires, how many it holds and which goes first.
 - `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
   platform code, as an exemption by name in its check.
+- `ConnectionAPIServer`, `RTSPServer`, `HttpServer` and `RtspServer` each have the
+  loop that reads a request within its time written out. One would do for all.
+- `TestSAPListenerSocket.cpp` and `TestSessionBook.cpp` each write a SAP packet
+  by hand to announce something over the loopback.
+- `SAPAnnouncement::originIdentity` and `sameOrigin` are two forms of one rule:
+  whose session an announcement is about.
+- `SessionDirectory` lists two sessions of one host as one when both have the
+  session id 0. `SAPSessionList` keeps them apart.
 
 ## PTP
 
