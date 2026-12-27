@@ -234,6 +234,33 @@ TEST_CASE("A measurement that is no longer valid takes the lock and the offset a
     CHECK(ptp.getState().frequencyDrift.load() == doctest::Approx(0.0));
     CHECK_FALSE(ptp.getDiagnostics().isLocked);
     CHECK(ptp.getDiagnostics().offsetNs == 0);
+    CHECK(ptp.getDiagnostics().clockClass == 255);
+    CHECK(ptp.getDiagnostics().clockAccuracy == 0xFE);
+}
+
+TEST_CASE("Nothing of the last master is left after stop") {
+    PTPDInterface ptp(true);
+    ptp.start();
+    PTPMeasurement m{};
+    m.offsetFromMasterNs = -4242;
+    m.clockClass = 6;
+    m.clockAccuracy = 0x21;
+    m.valid = true;
+    ptp.takeMeasurement(m);
+    REQUIRE(ptp.getState().isLocked.load());
+    REQUIRE(ptp.getState().clockClass.load() == 6);
+
+    ptp.stop();
+    CHECK_FALSE(ptp.getState().isLocked.load());
+    CHECK(ptp.getState().masterOffsetNs.load() == 0);
+    CHECK(ptp.getState().clockClass.load() == 255);
+    CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
+    const PTPDiagnostics diag = ptp.getDiagnostics();
+    CHECK_FALSE(diag.isLocked);
+    CHECK(diag.offsetNs == 0);
+    CHECK(diag.masterClockID.empty());
+    CHECK(diag.clockClass == 255);
+    CHECK(diag.clockAccuracy == 0xFE);
 }
 
 TEST_CASE("Falling back to stub mode reports no PTP connection") {

@@ -246,6 +246,36 @@ TEST_CASE("A parent that goes silent is lost with nothing else on the segment") 
     CHECK(endings == 2);
 }
 
+TEST_CASE("A slave that has been stopped has no master") {
+    PTPSlave slave(slaveOn(10471));
+    REQUIRE(slave.start());
+    const uint64_t t3 = untilFirstDelayReq(slave);
+    deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
+    const uint64_t t1 = systemNs();
+    deliverSyncPair(slave, kParent, 2, t1, t1 + 3 * kPathNs);
+    REQUIRE(slave.getOffsetNs() != 0);
+    REQUIRE(slave.getClockClass() == 6);
+
+    slave.stop();
+    CHECK(slave.getGrandmasterID().empty());
+    CHECK(slave.getClockClass() == 255);
+    CHECK(slave.getClockAccuracy() == 0xFE);
+    CHECK(slave.getOffsetNs() == 0);
+    CHECK(slave.getMeanPathDelayNs() == 0);
+    CHECK_FALSE(slave.isLocked());
+
+    PTPDiagnostics diag;
+    slave.updateDiagnostics(diag);
+    CHECK_FALSE(diag.isConnected);
+    CHECK_FALSE(diag.isLocked);
+    CHECK(diag.masterClockID.empty());
+    CHECK(diag.clockClass == 255);
+    CHECK(diag.clockAccuracy == 0xFE);
+    CHECK(diag.offsetNs == 0);
+    // What it heard is still history.
+    CHECK(diag.syncMessagesReceived == 2);
+}
+
 TEST_CASE("The same parent back after a timeout starts from nothing") {
     PTPSlaveConfig config = slaveOn(10455);
     config.announceIntervalMs = 200;  // three of them: 600 ms
@@ -454,6 +484,7 @@ TEST_CASE("A master that starts again has heard nobody yet") {
     REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 5000));
 
     master.stop();
+    CHECK_FALSE(master.currentCompetitor().has_value());
     REQUIRE(master.start());
     CHECK_FALSE(master.currentCompetitor().has_value());
     CHECK(waitFor([&] { return master.isActive(); }, 5000));

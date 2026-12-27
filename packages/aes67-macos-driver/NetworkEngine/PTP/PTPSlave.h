@@ -182,17 +182,18 @@ private:
     /// Whether `sender` is the port of the master this slave has chosen. No
     /// master chosen, no sender qualifies. Takes and releases masterMutex_.
     bool isFromParent(const PTPPortIdentity& sender) const;
-    /// Follows the best master alive at `now`, or none. Call it holding
-    /// masterMutex_, after every Announce and whenever one may have expired.
-    /// True when the parent there was has been lost or replaced: then, with
-    /// masterMutex_ released, call reportMeasurement(false).
-    bool selectParent(std::chrono::steady_clock::time_point now);
-    /// Forgets everything that belongs to one parent: exchanges in flight,
-    /// advertised intervals, filters, offset, drift and lock. Called when the
-    /// parent is lost or replaced and by start(). Call it holding masterMutex_;
-    /// it takes exchangeMutex_, the only place where the two are held together.
-    /// The filter state is the receive thread's own.
-    void resetParentState();
+    /// Follows the best master alive at `now`, or none, and reports it when
+    /// that leaves the last one behind. After every Announce and whenever one
+    /// may have expired. Call it holding neither masterMutex_ nor
+    /// callbackMutex_: it takes them in turn.
+    void followBestMaster(std::chrono::steady_clock::time_point now);
+    /// The master is gone: from here on nothing of it is reported, by any
+    /// getter. Forgets it and everything measured against it: exchanges in
+    /// flight, advertised intervals, filters, offset, drift and lock. Called
+    /// when it is lost or replaced, by start() and by stop(). Call it holding
+    /// masterMutex_; it takes exchangeMutex_, the only place where the two are
+    /// held together. The filter state is the receive thread's own.
+    void forgetParent();
     /// Forgets the path delay and its history, whichever mechanism measured it.
     void resetPathDelay();
 
@@ -265,14 +266,9 @@ private:
 
     // ---- PTP State ----
 
-    /// What a slave with no master reports of one: nothing heard, class 255,
-    /// accuracy unknown.
-    static PTPAnnounceData noMaster();
-
     // Current master (from Announce/BMCA)
     mutable std::mutex masterMutex_;
-    PTPAnnounceData currentMaster_{noMaster()};
-    bool hasMaster_{false};
+    std::optional<PTPAnnounceData> currentMaster_;
     PTPForeignMasterTable foreignMasters_;   // currentMaster_ is its best
 
     // The Sync and the Delay_Req exchanges in flight. One mutex for both: a

@@ -122,13 +122,6 @@ bool PTPMaster::start() {
         return false;
     }
 
-    // Who was on the segment before is not who is on it now: the listen window
-    // is there to find out.
-    {
-        std::lock_guard<std::mutex> lock(competitorMutex_);
-        foreignMasters_.clear();
-    }
-
     running_.store(true, std::memory_order_release);
     role_.store(PTPMasterRole::Listening, std::memory_order_release);
     startTime_ = std::chrono::steady_clock::now();
@@ -147,6 +140,13 @@ void PTPMaster::stop() {
     if (transmitThread_.joinable()) transmitThread_.join();
 
     closeSockets();
+    // Who is on the segment now is not who will be on it at the next start:
+    // the listen window is there to find out. Nor is it anybody's competitor
+    // while this port is stopped.
+    {
+        std::lock_guard<std::mutex> lock(competitorMutex_);
+        foreignMasters_.clear();
+    }
     role_.store(PTPMasterRole::Listening, std::memory_order_release);
 }
 

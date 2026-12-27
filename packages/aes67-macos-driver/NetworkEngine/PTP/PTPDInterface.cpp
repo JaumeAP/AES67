@@ -265,8 +265,6 @@ PTPRole PTPDInterface::getRole() const {
 void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     if (!m.valid) {
         clearLock();
-        state_.clockClass.store(m.clockClass);
-        state_.clockAccuracy.store(m.clockAccuracy);
         return;
     }
     onPTPMeasurement(m.offsetFromMasterNs, m.meanPathDelayNs, m.frequencyDriftPpb,
@@ -281,12 +279,17 @@ void PTPDInterface::clearLock() {
     state_.masterOffsetNs.store(0);
     state_.offsetNs.store(0);
     state_.frequencyDrift.store(0.0);
+    state_.clockClass.store(kPtpClockClassNoMaster);
+    state_.clockAccuracy.store(kPtpClockAccuracyUnknown);
 
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
     diagnostics_.isLocked = false;
     diagnostics_.currentOffset = 0.0;
     diagnostics_.offsetNs = 0;
     diagnostics_.frequencyOffset = 0.0;
+    diagnostics_.masterClockID.clear();
+    diagnostics_.clockClass = kPtpClockClassNoMaster;
+    diagnostics_.clockAccuracy = kPtpClockAccuracyUnknown;
 }
 
 void PTPDInterface::onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,

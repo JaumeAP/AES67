@@ -234,6 +234,11 @@ struct PTPAnnounceData {
     }
 };
 
+// What is reported of the master when there is none: the last class there is
+// and accuracy unknown (sec 7.6.2.4 and 7.6.2.5).
+constexpr uint8_t kPtpClockClassNoMaster = 255;
+constexpr uint8_t kPtpClockAccuracyUnknown = 0xFE;
+
 // The advertised intervals a port obeys, in log2 seconds: 1/32 s to 32 s.
 constexpr int8_t kPtpMinUsableLogInterval = -5;
 constexpr int8_t kPtpMaxUsableLogInterval = 5;

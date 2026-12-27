@@ -86,6 +86,14 @@ namespace {
     constexpr size_t kMaxPTPMessageSize = 1500;
 
     // Announce timeout multiplier is configured via PTPSlaveConfig::announceTimeoutMultiplier
+
+    // What is reported of a master, and of having none.
+    uint8_t clockClassOf(const std::optional<PTPAnnounceData>& master) {
+        return master ? master->dataset.clockClass : kPtpClockClassNoMaster;
+    }
+    uint8_t clockAccuracyOf(const std::optional<PTPAnnounceData>& master) {
+        return master ? master->dataset.clockAccuracy : kPtpClockAccuracyUnknown;
+    }
 }
 
 // PTPClockIdentity's toString() and fromMAC() were here. The type is declared
@@ -149,9 +157,7 @@ bool PTPSlave::start() {
     {
         std::lock_guard<std::mutex> lock(masterMutex_);
         foreignMasters_.clear();
-        hasMaster_ = false;
-        currentMaster_ = noMaster();
-        resetParentState();
+        forgetParent();
     }
     resetPathDelay();
     syncCount_.store(0, std::memory_order_relaxed);
@@ -205,11 +211,13 @@ void PTPSlave::stop() {
 
     closeSockets();
 
-    locked_.store(false, std::memory_order_release);
-
     // Whoever holds the last measurement has to let go of it: this slave is
     // stopped whenever its host takes the segment as master, and the consumer
-    // goes on reading.
+    // goes on reading, the getters as well as the callback.
+    {
+        std::lock_guard<std::mutex> lock(masterMutex_);
+        forgetParent();
+    }
     reportMeasurement(false);
 
     std::cout << "[PTPSlave] Stopped. Stats: sync=" << syncCount_.load()
@@ -226,27 +234,17 @@ void PTPSlave::stop() {
 
 std::string PTPSlave::getGrandmasterID() const {
     std::lock_guard<std::mutex> lock(masterMutex_);
-    if (hasMaster_) {
-        return currentMaster_.grandmasterId().toString();
-    }
-    return "";
+    return currentMaster_ ? currentMaster_->grandmasterId().toString() : "";
 }
 
 uint8_t PTPSlave::getClockClass() const {
     std::lock_guard<std::mutex> lock(masterMutex_);
-    return currentMaster_.dataset.clockClass;
+    return clockClassOf(currentMaster_);
 }
 
 uint8_t PTPSlave::getClockAccuracy() const {
     std::lock_guard<std::mutex> lock(masterMutex_);
-    return currentMaster_.dataset.clockAccuracy;
-}
-
-PTPAnnounceData PTPSlave::noMaster() {
-    PTPAnnounceData none{};
-    none.dataset.clockClass = 255;
-    none.dataset.clockAccuracy = 0xFE;
-    return none;
+    return clockAccuracyOf(currentMaster_);
 }
 
 void PTPSlave::setMeasurementCallback(PTPMeasurementCallback cb) {
@@ -268,13 +266,11 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
     diag.announceMessagesReceived = announceCount_.load(std::memory_order_relaxed);
     diag.domainMismatchErrors = domainMismatchCount_.load(std::memory_order_relaxed);
 
-    {
-        std::lock_guard<std::mutex> lock(masterMutex_);
-        diag.isConnected = hasMaster_;
-        diag.masterClockID = hasMaster_ ? currentMaster_.grandmasterId().toString() : "";
-        diag.clockClass = static_cast<int>(currentMaster_.dataset.clockClass);
-        diag.clockAccuracy = static_cast<int>(currentMaster_.dataset.clockAccuracy);
-    }
+    std::lock_guard<std::mutex> lock(masterMutex_);
+    diag.isConnected = currentMaster_.has_value();
+    diag.masterClockID = currentMaster_ ? currentMaster_->grandmasterId().toString() : "";
+    diag.clockClass = clockClassOf(currentMaster_);
+    diag.clockAccuracy = clockAccuracyOf(currentMaster_);
 }
 
 // ============================================================================
@@ -542,12 +538,7 @@ void PTPSlave::receiveThread() {
         }
 
         // Check for announce timeout (master lost)
-        bool lastOneGone = false;
-        {
-            std::lock_guard<std::mutex> lock(masterMutex_);
-            lastOneGone = selectParent(std::chrono::steady_clock::now());
-        }
-        if (lastOneGone) reportMeasurement(false);
+        followBestMaster(std::chrono::steady_clock::now());
     }
 }
 
@@ -990,46 +981,44 @@ void PTPSlave::deliverMessage(const uint8_t* data, size_t len, uint64_t receiveT
 // there is no parent, and so nothing to synchronise to.
 bool PTPSlave::isFromParent(const PTPPortIdentity& sender) const {
     std::lock_guard<std::mutex> lock(masterMutex_);
-    return hasMaster_ && currentMaster_.sourcePort() == sender;
+    return currentMaster_.has_value() && currentMaster_->sourcePort() == sender;
 }
 
-bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
-    const std::optional<PTPAnnounceData> best = foreignMasters_.best(now);
-    if (!best.has_value()) {
-        if (!hasMaster_) return false;
-        std::cerr << "[PTPSlave] Announce timeout — master lost after "
-                  << std::chrono::duration_cast<std::chrono::milliseconds>(
-                         now - currentMaster_.lastReceived).count()
-                  << "ms" << '\n';
-        hasMaster_ = false;
-        currentMaster_ = noMaster();
-        resetParentState();
-        return true;
-    }
-
+void PTPSlave::followBestMaster(std::chrono::steady_clock::time_point now) {
     bool lastOneGone = false;
+    {
+        std::lock_guard<std::mutex> lock(masterMutex_);
+        const std::optional<PTPAnnounceData> best = foreignMasters_.best(now);
 
-    // Another grandmaster behind the same parent counts too: the parent
-    // relays another clock from then on.
-    const PTPClockIdentity grandmaster = best->grandmasterId();
-    if (!hasMaster_ || !sameSource(best->dataset, currentMaster_.dataset) ||
-        grandmaster != currentMaster_.grandmasterId()) {
-        std::cout << "[PTPSlave] " << (hasMaster_ ? "Switching to" : "Accepted") << " master: "
-                  << grandmaster.toString()
-                  << " class=" << static_cast<int>(best->dataset.clockClass)
-                  << " accuracy=0x" << std::hex << static_cast<int>(best->dataset.clockAccuracy)
-                  << std::dec << '\n';
-        resetParentState();
-        lastOneGone = hasMaster_;
-    }
+        // Another grandmaster behind the same parent counts too: the parent
+        // relays another clock from then on.
+        const bool sameOne = best && currentMaster_ &&
+                             sameSource(best->dataset, currentMaster_->dataset) &&
+                             best->grandmasterId() == currentMaster_->grandmasterId();
+        lastOneGone = currentMaster_.has_value() && !sameOne;
 
-    currentMaster_ = *best;
-    hasMaster_ = true;
-    if (config_.followAdvertisedIntervals) {
-        advertisedAnnounceIntervalMs_.store(logIntervalToMs(best->logAnnounceInterval),
-                                            std::memory_order_relaxed);
+        if (lastOneGone && !best) {
+            std::cerr << "[PTPSlave] Announce timeout — master lost after "
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(
+                             now - currentMaster_->lastReceived).count()
+                      << "ms" << '\n';
+        }
+        if (best && !sameOne) {
+            std::cout << "[PTPSlave] " << (lastOneGone ? "Switching to" : "Accepted")
+                      << " master: " << best->grandmasterId().toString()
+                      << " class=" << static_cast<int>(best->dataset.clockClass)
+                      << " accuracy=0x" << std::hex
+                      << static_cast<int>(best->dataset.clockAccuracy) << std::dec << '\n';
+        }
+
+        if (lastOneGone) forgetParent();
+        currentMaster_ = best;
+        if (best && config_.followAdvertisedIntervals) {
+            advertisedAnnounceIntervalMs_.store(logIntervalToMs(best->logAnnounceInterval),
+                                                std::memory_order_relaxed);
+        }
     }
-    return lastOneGone;
+    if (lastOneGone) reportMeasurement(false);
 }
 
 // Everything below was measured against one master's clock and, for the
@@ -1039,7 +1028,8 @@ bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
 //
 // Under masterMutex_ from the decision to the last of it, so that the request
 // thread never sees a parent together with a Sync from before it.
-void PTPSlave::resetParentState() {
+void PTPSlave::forgetParent() {
+    currentMaster_.reset();
     {
         std::lock_guard<std::mutex> lock(exchangeMutex_);
         waitingForFollowUp_ = false;
@@ -1235,13 +1225,11 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
                                  config_.maxLogInterval, configured)
             : configured;
 
-    bool lastOneGone = false;
     {
         std::lock_guard<std::mutex> lock(masterMutex_);
         foreignMasters_.record(announce, interval, config_.announceTimeoutMultiplier);
-        lastOneGone = selectParent(announce.lastReceived);
     }
-    if (lastOneGone) reportMeasurement(false);
+    followBestMaster(announce.lastReceived);
 }
 
 // ============================================================================
@@ -1428,9 +1416,9 @@ void PTPSlave::reportMeasurement(bool valid) {
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> lock(masterMutex_);
-        m.grandmasterID = currentMaster_.grandmasterId();
-        m.clockClass = currentMaster_.dataset.clockClass;
-        m.clockAccuracy = currentMaster_.dataset.clockAccuracy;
+        if (currentMaster_) m.grandmasterID = currentMaster_->grandmasterId();
+        m.clockClass = clockClassOf(currentMaster_);
+        m.clockAccuracy = clockAccuracyOf(currentMaster_);
     }
     m.valid = valid;
 

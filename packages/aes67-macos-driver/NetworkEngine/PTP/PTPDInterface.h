@@ -109,7 +109,8 @@ public:
     void takeMeasurement(const PTPMeasurement& m);
 
 private:
-    /// No lock, and no offset or drift left over from the last one.
+    /// No lock, and nothing left over from the master it was with: offset,
+    /// drift, identity, class or accuracy, here or in the diagnostics.
     void clearLock();
 
     // Called by PTPSlave when new measurements arrive
