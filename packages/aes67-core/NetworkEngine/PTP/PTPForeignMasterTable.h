@@ -85,6 +85,21 @@ public:
         return found->announce;
     }
 
+    /// Whether a port better than `ours` has been heard once and its second
+    /// Announce, the one that would make it a master, is still due: one of its
+    /// intervals after the first and a margin. The margin is half an interval,
+    /// more than the 30 % a sender may be off by (sec 9.5.8), and at least
+    /// 500 ms for the time a receiver takes to read a message.
+    bool expectsBetterThan(const MasterDataset& ours, TimePoint now) const {
+        return std::any_of(records_.begin(), records_.end(), [&](const Record& r) {
+            const std::chrono::nanoseconds margin =
+                std::max<std::chrono::nanoseconds>(r.interval / 2, std::chrono::milliseconds(500));
+            return !r.qualified && r.announce.dataset.stepsRemoved < MAX_STEPS_REMOVED &&
+                   now - r.announce.lastReceived <= r.interval + margin &&
+                   isBetterMaster(r.announce.dataset, ours);
+        });
+    }
+
     size_t size() const { return records_.size(); }
     void clear() { records_.clear(); }
 

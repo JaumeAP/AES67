@@ -85,6 +85,10 @@ private:
     // ever measure path delay against us).
     void handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uint64_t t4Ns);
     void evaluateBMCA();
+    /// Whether a clock better than `ours` has been heard once and its second
+    /// Announce is due. Takes competitorMutex_.
+    bool expectsBetter(const PTPAnnounceData& ours,
+                       std::chrono::steady_clock::time_point now) const;
 
     /// Our own Announce dataset, built from config_ + clockSource_ — what we
     /// advertise as grandmaster if we're Master, and what evaluateBMCA()

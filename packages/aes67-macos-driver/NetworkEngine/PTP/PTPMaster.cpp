@@ -53,6 +53,15 @@ namespace {
     // Delay_Resp: header (34) + receiveTimestamp (10) + requestingPortIdentity
     // (10) — the exact layout PTPSlave::handleDelayResp parses.
     constexpr size_t kDelayRespMessageSize = 54;
+
+    // How much longer than its listen window a port may wait for the second
+    // Announce of a better clock. 3 s is what one heard at the very end needs
+    // when it announces every 2 s, the default of IEEE 1588-2008 Annex J.3,
+    // margin included. No more than that, counted from the end of the window
+    // and not from each Announce: an Announce costs nothing to forge, and one
+    // that claims 32 s, or a stream of new identities, must not leave the
+    // segment without a master.
+    constexpr auto kMaxExtraListening = std::chrono::seconds(3);
 }
 
 namespace {
@@ -263,25 +272,34 @@ void PTPMaster::evaluateBMCA() {
         return;
     }
 
+    // A tie goes to us: isBetterMaster is strict, so a competitor that is not
+    // strictly better leaves this port announcing, exactly as before.
+    const PTPAnnounceData ours = ourAnnounceData();
     const std::optional<PTPAnnounceData> competitor = currentCompetitor();
-    if (!competitor.has_value()) {
-        // Nobody else heard, or they timed out — including during the
-        // initial listen window, once it's elapsed.
-        const auto listenWindow =
-            announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
-        if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening &&
-            std::chrono::steady_clock::now() - startTime_ < listenWindow) {
-            return; // still in the initial listen window — wait it out
-        }
-        role_.store(PTPMasterRole::Master, std::memory_order_release);
+    if (competitor.has_value() && isBetterMaster(competitor->dataset, ours.dataset)) {
+        role_.store(PTPMasterRole::Passive, std::memory_order_release);
         return;
     }
 
-    // A tie goes to us: isBetterMaster is strict, so a competitor that is not
-    // strictly better leaves this port announcing, exactly as before.
-    const bool weWin = !isBetterMaster(competitor->dataset, ourAnnounceData().dataset);
-    role_.store(weWin ? PTPMasterRole::Master : PTPMasterRole::Passive,
-                std::memory_order_release);
+    if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto listenWindow =
+            announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
+        // Nobody else heard yet: wait the initial listen window out.
+        if (!competitor.has_value() && now - startTime_ < listenWindow) return;
+        // Somebody better heard once: going Master now would mean taking it
+        // back at its second Announce, with every slave made to follow twice.
+        if (now - startTime_ < listenWindow + kMaxExtraListening && expectsBetter(ours, now)) {
+            return;
+        }
+    }
+    role_.store(PTPMasterRole::Master, std::memory_order_release);
+}
+
+bool PTPMaster::expectsBetter(const PTPAnnounceData& ours,
+                              std::chrono::steady_clock::time_point now) const {
+    std::lock_guard<std::mutex> lock(competitorMutex_);
+    return foreignMasters_.expectsBetterThan(ours.dataset, now);
 }
 
 void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data) {

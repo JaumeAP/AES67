@@ -150,6 +150,32 @@ TEST_CASE("A path of 255 steps is never chosen, nor speaks for its grandmaster")
     CHECK(bestAt(table, 1s) == 0);
 }
 
+TEST_CASE("The second Announce of a better port is waited for, and no longer") {
+    const MasterDataset ours = announce(9, 9, 128, 248, 0).dataset;
+    PTPForeignMasterTable table;
+    CHECK_FALSE(table.expectsBetterThan(ours, timeAt(0ns)));
+
+    // One interval and half of it.
+    hear(table, announce(1, 1, 10, 6, 0), 2s);
+    CHECK(table.expectsBetterThan(ours, timeAt(3s)));
+    CHECK_FALSE(table.expectsBetterThan(ours, timeAt(3s + 1ns)));
+    // Once it is a master there is nothing to wait for.
+    hear(table, announce(1, 1, 10, 6, 0, 2s), 2s);
+    CHECK_FALSE(table.expectsBetterThan(ours, timeAt(2s)));
+
+    // The margin is never below 500 ms.
+    PTPForeignMasterTable quick;
+    hear(quick, announce(1, 1, 10, 6, 0), 125ms);
+    CHECK(quick.expectsBetterThan(ours, timeAt(625ms)));
+    CHECK_FALSE(quick.expectsBetterThan(ours, timeAt(625ms + 1ns)));
+
+    // Neither a worse port nor one too far away is worth waiting for.
+    PTPForeignMasterTable others;
+    hear(others, announce(1, 1, 200, 6, 0));
+    hear(others, announce(2, 2, 10, 6, 255));
+    CHECK_FALSE(others.expectsBetterThan(ours, timeAt(0ns)));
+}
+
 TEST_CASE("When the best leaves the next best is known already") {
     PTPForeignMasterTable table;
     qualify(table, announce(1, 1, 10, 6, 0));

@@ -385,6 +385,57 @@ TEST_CASE("One forged Announce does not silence the master, two do") {
     master.stop();
 }
 
+TEST_CASE("A listening port waits for the second Announce of a better clock") {
+    // It listens for 3 s. The other clock is heard at 1.5 s and every 2 s from
+    // there, so its second Announce comes half a second after that.
+    const uint16_t port = 10465;
+    PTPMasterConfig config = masterOn(port);
+    config.logAnnounceInterval = 0;
+    InternalClockSource clock;
+    PTPMaster master(config, clock);
+    Station station(port);
+    REQUIRE(master.start());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    for (int i = 0; i < 2; ++i) {
+        station.send(announce(kParent, 6, 10, 128, 1), false);
+        CHECK_FALSE(waitFor([&] { return master.isActive(); }, 2000));
+    }
+    CHECK(master.currentCompetitor().has_value());
+    CHECK(master.announceSentCount() == 0);
+    CHECK(master.syncSentCount() == 0);
+    master.stop();
+}
+
+TEST_CASE("Forged Announces hold a listening port for 3 s and no longer") {
+    // Its own window is 375 ms.
+    InternalClockSource clock;
+    PTPMaster one(masterOn(10467), clock);
+    PTPMaster many(masterOn(10469), clock);
+    Station toOne(10467);
+    Station toMany(10469);
+    REQUIRE(one.start());
+    REQUIRE(many.start());
+    const auto start = std::chrono::steady_clock::now();
+
+    // Once, by a clock that claims to announce every 32 s; and by a new clock
+    // each time, which always leaves one that has been heard only once.
+    toOne.send(announce(kStranger, 6, 0, 128, 5), false);
+    ClockId invented{0x02, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(waitFor(
+        [&] {
+            ++invented[6];
+            toMany.send(announce(invented, 6, 0, 128, 5), false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            return one.isActive() && many.isActive();
+        },
+        6000));
+    // It was waited for, too: the forged one cannot be told from a real one.
+    CHECK(std::chrono::steady_clock::now() - start > std::chrono::seconds(3));
+    one.stop();
+    many.stop();
+}
+
 TEST_CASE("A master that starts again has heard nobody yet") {
     const uint16_t port = 10463;
     InternalClockSource clock;
@@ -439,13 +490,14 @@ TEST_CASE("A competitor is timed by the interval it announces") {
     Station station(port);
     REQUIRE(master.start());
 
-    // One more than its interval calls for, so that it is a master by the
-    // time the first check comes.
     station.send(announce(kParent, 6, 10, 128, -1), false);
-    for (int i = 0; i < 5; ++i) {
-        station.send(announce(kParent, 6, 10, 128, -1), false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    station.send(announce(kParent, 6, 10, 128, -1), false);
+    REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 1000));
+    for (int i = 0; i < 4; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         CHECK(master.currentCompetitor().has_value());
+        station.send(announce(kParent, 6, 10, 128, -1), false);
     }
     CHECK(master.announceSentCount() == 0);
 
