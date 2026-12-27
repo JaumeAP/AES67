@@ -48,8 +48,12 @@ struct PTPDiagnosticView: View {
     private var ptpHealth: PTPHealth {
         guard isConnected else { return .noMaster }
         guard isLocked else { return .notLocked }
-        if abs(currentOffset) < 100 { return .excellent }
-        if abs(currentOffset) < 1000 { return .good }
+        // By how steadily the master is followed, not by how far away its clock
+        // is: the driver sets no clock, and 37 s is right for a master on TAI.
+        // Under 0.1 ms is a tenth of a 1 ms packet, and what software
+        // timestamps reach.
+        if offsetStdDev < 1_000 { return .excellent }
+        if offsetStdDev < 100_000 { return .good }
         return .degraded
     }
 
@@ -174,13 +178,13 @@ struct PTPDiagnosticView: View {
         case .degraded:
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Clock is locked but offset is higher than expected.", systemImage: "exclamationmark.circle")
+                    Label("Clock is locked but follows its master unsteadily.", systemImage: "exclamationmark.circle")
                         .foregroundColor(.yellow)
                         .font(.subheadline.weight(.semibold))
 
                     Divider()
 
-                    Text("Current offset: \(Int(currentOffset)) ns (target: < 1000 ns)")
+                    Text("Jitter: \(Int(offsetStdDev)) ns (target: < 100000 ns), offset: \(offsetNs) ns")
                         .font(.caption.weight(.medium))
                         .foregroundColor(.secondary)
 
@@ -189,13 +193,6 @@ struct PTPDiagnosticView: View {
                         GuidanceRow(icon: "switch.2", text: "Ensure boundary clocks are properly configured")
                         GuidanceRow(icon: "cable.connector", text: "Verify cable quality and connection integrity")
                         GuidanceRow(icon: "cpu", text: "Reduce system load if CPU usage is high")
-                    }
-
-                    if offsetStdDev > 100 {
-                        Text("High jitter detected (\(Int(offsetStdDev)) ns) - indicates network instability.")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                            .padding(.top, 4)
                     }
                 }
                 .padding(.vertical, 4)
@@ -218,7 +215,7 @@ struct PTPDiagnosticView: View {
                             Text("Offset")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                            Text("\(Int(currentOffset)) ns")
+                            Text("\(offsetNs) ns")
                                 .font(.system(.body, design: .monospaced))
                         }
 
@@ -684,7 +681,7 @@ struct PTPDiagnosticView: View {
                 // Quality Metrics
                 GroupBox("Quality Metrics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Current Offset (ns):", status: "\(Int(currentOffset))")
+                        StatusRow(title: "Current Offset (ns):", status: "\(offsetNs)")
                         StatusRow(title: "Mean Offset (ns):", status: "\(Int(meanOffset))")
                         StatusRow(title: "Offset Std Dev (ns):", status: "\(Int(offsetStdDev))")
                         StatusRow(title: "Frequency Offset (PPM):", status: String(format: "%.3f", frequencyOffset))
@@ -770,8 +767,10 @@ struct PTPDiagnosticView: View {
         return ptpDiagnostics?.lastMessageTime ?? Date()
     }
     
-    private var currentOffset: Double {
-        return ptpDiagnostics?.currentOffset ?? 0.0
+    /// Whole nanoseconds: for a master that counts from zero it is around
+    /// 1.8e18, more than a Double holds.
+    private var offsetNs: Int64 {
+        return ptpDiagnostics?.offsetNs ?? 0
     }
     
     private var meanOffset: Double {

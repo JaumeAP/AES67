@@ -99,7 +99,7 @@ PTP master found but clock not yet locked.	Mestre PTP trobat, però el rellotge 
 What to check:	Què cal mirar:	Qué hay que mirar:
 No Sync messages received yet - check network path to master.	Encara no ha arribat cap missatge Sync: mira el camí de xarxa fins al mestre.	Aún no ha llegado ningún mensaje Sync: revisa el camino de red hasta el maestro.
 Synchronization Status	Estat de la sincronització	Estado de la sincronización
-Clock is locked but offset is higher than expected.	El rellotge ha enganxat però la desviació és més alta del que s'espera.	El reloj ha enganchado pero la desviación es más alta de lo esperado.
+Clock is locked but follows its master unsteadily.	El rellotge ha enganxat però segueix el mestre amb massa variació.	El reloj ha enganchado pero sigue al maestro con demasiada variación.
 Performance Advisory	Avís de rendiment	Aviso de rendimiento
 PTP synchronization is healthy.	La sincronització PTP està sana.	La sincronización PTP está sana.
 Offset	Desviació	Desviación

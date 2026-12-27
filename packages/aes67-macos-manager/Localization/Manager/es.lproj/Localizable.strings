@@ -108,7 +108,7 @@
 "What to check:" = "Qué hay que mirar:";
 "No Sync messages received yet - check network path to master." = "Aún no ha llegado ningún mensaje Sync: revisa el camino de red hasta el maestro.";
 "Synchronization Status" = "Estado de la sincronización";
-"Clock is locked but offset is higher than expected." = "El reloj ha enganchado pero la desviación es más alta de lo esperado.";
+"Clock is locked but follows its master unsteadily." = "El reloj ha enganchado pero sigue al maestro con demasiada variación.";
 "Performance Advisory" = "Aviso de rendimiento";
 "PTP synchronization is healthy." = "La sincronización PTP está sana.";
 "Offset" = "Desviación";

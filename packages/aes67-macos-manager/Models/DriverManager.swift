@@ -1932,6 +1932,7 @@ Dolby with automatic discovery. The driver finds Dolby elements on the network b
         diag.syncMessagesReceived = (dict["syncMessagesReceived"] as? Int64).map(Int.init) ?? 0
         diag.announceMessagesReceived = (dict["announceMessagesReceived"] as? Int64).map(Int.init) ?? 0
         diag.currentOffset = Double(diag.offsetNs)
+        diag.offsetStdDev = Double(dict["offsetDeviationNs"] as? Int64 ?? 0)
         return diag
     }
 

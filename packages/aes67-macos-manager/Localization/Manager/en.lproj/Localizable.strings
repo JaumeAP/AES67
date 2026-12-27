@@ -108,7 +108,7 @@
 "What to check:" = "What to check:";
 "No Sync messages received yet - check network path to master." = "No Sync messages received yet - check network path to master.";
 "Synchronization Status" = "Synchronization Status";
-"Clock is locked but offset is higher than expected." = "Clock is locked but offset is higher than expected.";
+"Clock is locked but follows its master unsteadily." = "Clock is locked but follows its master unsteadily.";
 "Performance Advisory" = "Performance Advisory";
 "PTP synchronization is healthy." = "PTP synchronization is healthy.";
 "Offset" = "Offset";
