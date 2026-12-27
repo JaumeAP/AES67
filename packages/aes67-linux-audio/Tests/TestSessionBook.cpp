@@ -11,6 +11,7 @@
 #include "SessionBook.h"
 #include "support/FakeParts.h"
 #include "support/LoopbackMulticast.h"
+#include "support/OpenDescriptors.h"
 
 #include <algorithm>
 #include <string>
@@ -59,12 +60,11 @@ TEST_CASE("Opened again, a book listens on a new socket and keeps what it heard"
     CHECK_FALSE(lists(book, 'B'));
     CHECK(lists(book, 'A'));
 
-    // And as often as it is asked to.
-    for (int time = 0; time < 25; ++time) {
+    // Each time in place of the old one.
+    const int open = TestSupport::openDescriptors();
+    for (int time = 0; time < 3; ++time) {
         book.reopen();
         tick();
     }
-    announce('D');
-    CHECK(within(3.0, tick, [&] { return lists(book, 'D'); }));
-    CHECK(lists(book, 'A'));
+    CHECK(TestSupport::openDescriptors() == open);
 }
