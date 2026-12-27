@@ -275,6 +275,21 @@ struct GuardedRing {
         while (write()) {}
         return level;
     }
+    /// Reads of these sizes in turn, each when its time has come, `rounds`
+    /// times over. How many frames they asked for and did not get.
+    size_t play(const std::vector<size_t>& sizes, int rounds) {
+        size_t missing = 0;
+        for (int round = 0; round < rounds; ++round) {
+            for (const size_t frames : sizes) {
+                for (due += frames; due >= 48; due -= 48) write();
+                const size_t got = std::min(level, frames);
+                level -= got;
+                missing += frames - got;
+            }
+        }
+        return missing;
+    }
+    size_t due{0};
 };
 
 } // namespace
@@ -298,6 +313,28 @@ TEST_CASE("A reader that stalls once does not enlarge the room") {
     for (const size_t frames : {512, 512, 1536, 1536}) larger.read(frames);
     CHECK(larger.fill() > 3072 - 48);
     CHECK(larger.level <= 3072);
+}
+
+TEST_CASE("A device that comes back reading more at a time is given the room") {
+    // The stream goes on while nobody reads: another client keeps it running.
+    for (const size_t frames : {2048, 4096}) {
+        CAPTURE(frames);
+        GuardedRing ring;
+        ring.play({512}, 100);
+        ring.fill();
+        const size_t settling = ring.play({frames}, 6);
+        CHECK(settling <= 2 * frames);
+        CHECK(ring.play({frames}, 1000) == 0);
+    }
+
+    // One that stalls for longer than the room and catches up is the same
+    // reader as before, in the same room.
+    GuardedRing ring;
+    ring.play({512}, 100);
+    ring.fill();
+    ring.level = 0;
+    ring.play({512}, 4);
+    CHECK(ring.fill() <= 2048);
 }
 
 TEST_CASE("What waits for the first read is no more than the least room") {

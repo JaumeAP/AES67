@@ -56,6 +56,11 @@ public:
             block_ = expected_ - level;
             largest_ = std::max(largest_, std::min(before, block_));
             wholeReads_ = std::min(wholeReads_ + 1, kConvinced);
+        } else if (wasRead && dropping_) {
+            // It was full and one read emptied it: that read may have wanted
+            // more, and what is known is of a device that read less.
+            block_ = 0;
+            largest_ = 0;
         }
 
         // All of it once somebody reads and nobody knows yet how much at a
