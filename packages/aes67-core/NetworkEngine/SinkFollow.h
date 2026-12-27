@@ -73,10 +73,12 @@ inline SDPSession asFollowedBy(const SDPSession& stored, const SDPSession& annou
 }
 
 /// Outcome of matching a SAP announcement against one stored receive stream:
-///   NotBound  - announcement isn't this sink's source
-///   Unchanged - same source, identical transport and channel count
-///   Follow    - the source changed; re-subscribe, or say why not
-enum class SinkFollowDecision { NotBound, Unchanged, Follow };
+///   NotBound    - announcement isn't this sink's source
+///   OtherOrigin - it has the source's name and not its origin: a stranger, or
+///                 the source on a new address, and nothing tells which
+///   Unchanged   - same source, identical transport and channel count
+///   Follow      - the source changed; re-subscribe, or say why not
+enum class SinkFollowDecision { NotBound, OtherOrigin, Unchanged, Follow };
 
 inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
                                              const SDPSession& announced) {
@@ -96,7 +98,8 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     // host that sent it.
     if (stored.originAddress.empty() || announced.originAddress.empty() ||
         stored.originAddress != announced.originAddress) {
-        return SinkFollowDecision::NotBound;
+        return announced.isNamed() ? SinkFollowDecision::OtherOrigin
+                                   : SinkFollowDecision::NotBound;
     }
     // Only where sourceAddress is a claim about identity. Next to a
     // filter it is the filter's first address, part of what a source

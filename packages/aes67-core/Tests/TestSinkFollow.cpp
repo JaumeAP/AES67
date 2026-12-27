@@ -67,15 +67,15 @@ TEST_CASE("Sink Follow Not Bound") {
     impostor.port = 5010;
     impostor.connectionAddress = "239.6.6.6";
     impostor.originAddress = "192.168.1.66";
-    CHECK(evaluateSinkFollow(stored, impostor) == SFD::NotBound);
+    CHECK(evaluateSinkFollow(stored, impostor) == SFD::OtherOrigin);
 
     // An announcement that names no origin at all does not bind either, nor
     // does a stored stream that has none to compare against.
     SDPSession anonymous = impostor; anonymous.originAddress = "";
-    CHECK(evaluateSinkFollow(stored, anonymous) == SFD::NotBound);
+    CHECK(evaluateSinkFollow(stored, anonymous) == SFD::OtherOrigin);
     SDPSession storedAnonymous = stored; storedAnonymous.originAddress = "";
     SDPSession moved = stored; moved.port = 5010;
-    CHECK(evaluateSinkFollow(storedAnonymous, moved) == SFD::NotBound);
+    CHECK(evaluateSinkFollow(storedAnonymous, moved) == SFD::OtherOrigin);
 }
 
 TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
@@ -100,7 +100,7 @@ TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
     // description cannot point the sink at itself.
     SDPSession stranger = readdressed;
     stranger.originAddress = "10.0.0.35";
-    CHECK(evaluateSinkFollow(stored, stranger) == SFD::NotBound);
+    CHECK(evaluateSinkFollow(stored, stranger) == SFD::OtherOrigin);
 }
 
 TEST_CASE("Sink Follow Channel Count Change") {
@@ -148,6 +148,11 @@ TEST_CASE("A Named Sink Follows A Nameless Sender By Its o= Line") {
     CHECK(evaluateSinkFollow(stored, announced) == SFD::Follow);
     announced.sessionID = 8;
     CHECK(evaluateSinkFollow(stored, announced) == SFD::NotBound);
+    // Another host's says nothing about this one, though it is written alike.
+    announced.sessionName = "-";
+    announced.originAddress = "192.168.1.66";
+    CHECK(evaluateSinkFollow(stored, announced) == SFD::NotBound);
+    announced.originAddress = stored.originAddress;
 
     // Its own name is no longer anybody's to announce.
     announced.sessionName = "Stream 1";

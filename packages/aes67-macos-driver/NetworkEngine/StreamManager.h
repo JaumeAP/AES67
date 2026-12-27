@@ -7,6 +7,7 @@
 #include "Shared/RingBuffer.hpp"
 #include "Driver/SDPParser.h"
 #include "Profiles/CompatibilityProfile.h"
+#include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/ProfileAdapter.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/StreamConfig.h"
@@ -338,6 +339,12 @@ public:
     // changes its SDP is unaffected either way.
     void setAutoSinkFollow(bool enabled);
 
+    /// What finds the address of an interface when a sink is re-pointed, given
+    /// its name, or nothing for the one this host would choose. Set before
+    /// anything else is called; a test gives an address that has changed.
+    void setInterfaceResolver(std::function<std::string(const std::string&)> resolver) {
+        resolveInterface_ = std::move(resolver);
+    }
 
     // Get stream info
     std::optional<StreamInfo> getStreamInfo(const StreamID& id) const;
@@ -437,7 +444,8 @@ private:
         /// name and not its source. SAP repeats itself for as long as the
         /// session lasts, so each is logged once.
         std::string refusedOrigin;
-        /// Why it was last not moved, logged once for the same reason.
+        /// Why it was last not moved, logged once for the same reason. For the
+        /// log only: the move is tried again at the next announcement.
         std::string refusedMove;
     };
 
@@ -548,6 +556,8 @@ private:
     // by default. Atomic: read on the SAP listener's callback thread, set
     // from control paths.
     std::atomic<bool> autoSinkFollowEnabled_{true};
+    std::function<std::string(const std::string&)> resolveInterface_{
+        NetworkUtils::resolveInterfaceToIP};
 
     // Grandmaster of the streams currently open, and whether to police it.
     // Its own mutex rather than streamsMutex_, for the same reason

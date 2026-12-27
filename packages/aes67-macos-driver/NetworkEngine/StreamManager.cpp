@@ -772,16 +772,13 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
             if (s.isTransmit) continue; // only receive sinks follow
 
             const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
-            if (d == SinkFollowDecision::NotBound &&
-                nameOfSender(s.sdp) == announced.sessionName &&
+            if (d == SinkFollowDecision::OtherOrigin &&
                 s.refusedOrigin != announced.originAddress) {
-                // Either a stranger using the name or our source on a new
-                // address, and nothing in the description tells which.
                 s.refusedOrigin = announced.originAddress;
-                AES67_LOGF("StreamManager: '%s' is announced by %s and this sink "
-                           "follows %s; not re-pointed",
-                           s.sdp.sessionName.c_str(), announced.originAddress.c_str(),
-                           s.sdp.originAddress.c_str());
+                AES67_LOGF("StreamManager: '%s' is announced by %s and sink '%s' "
+                           "follows the one of %s; not re-pointed",
+                           announced.sessionName.c_str(), announced.originAddress.c_str(),
+                           s.sdp.sessionName.c_str(), s.sdp.originAddress.c_str());
             }
             if (d == SinkFollowDecision::Follow &&
                 moveReceiver(pair.first, s, asFollowedBy(s.sdp, announced))) {
@@ -842,8 +839,7 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
         std::string interfaceIP = managed.networkInterface;
         if (!interfaceIP.empty()) {
             const std::string& setting = managed.networkInterfaceSetting;
-            const std::string now =
-                NetworkUtils::resolveInterfaceToIP(setting == "auto" ? "" : setting);
+            const std::string now = resolveInterface_(setting == "auto" ? "" : setting);
             if (!now.empty()) interfaceIP = now;
         }
 
