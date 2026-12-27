@@ -11,24 +11,11 @@
 // directory that keyed on how a session was heard would show the same flow
 // twice and let someone subscribe to it twice.
 //
-// What an announcement over SAP does. "Settled" is an entry whose host is
-// known: told by the host its o= line names, or heard over RTSP as well.
-//
-// In SAPSessionList, which says whether it is news:
-//
-//   listed as             | description          | session id | it is
-//   ----------------------+----------------------+------------+--------
-//   nothing, or expired   | any                  | any        | news
-//   the same session      | another              | any        | news
-//   the same session      | the same, said last  | any        | a repeat
-//   the same session      | the same, and the    | not 0      | news
-//                         | host said another    |            |
-//                         | under a new hash     | 0          | a repeat
-//
-//   An id of 0 names no session, so there the two are taken for two sessions.
-//   One of id 0 that changes back under its old hash is therefore not seen to.
-//
-// In SessionDirectory, for an entry of that identity:
+// What an announcement over SAP does to the entry of the same identity. The
+// identity is what the o= line says, and with a session id of 0 the destination
+// too, so there a change of the group is another entry. "Settled" is an entry
+// whose host is known: told by the host its o= line names, or heard over RTSP
+// as well. What is news and what a repeat is in TestSAPSessionList.cpp.
 //
 //   the entry   | heard from           | news                | repeat
 //   ------------+----------------------+---------------------+---------------
@@ -38,10 +25,13 @@
 //   settled     | the o= line's host   | replaces            | keeps it alive
 //   settled     | another              | nothing             | nothing
 //   not settled | the listed host      | replaces            | keeps it alive
-//   not settled | the o= line's host   | replaces            | replaces
+//   not settled | the o= line's host   | takes the entry     | takes the entry
 //   not settled | another, the listed  | nothing             | nothing
 //               | one within 90 s      |                     |
-//   not settled | another, after that  | replaces            | replaces
+//   not settled | another, after that  | takes the entry     | takes the entry
+//
+//   "Replaces" leaves what the news does not say as it was, a name for one.
+//   Whoever takes the entry leaves nothing of the other host's.
 //
 //   A host name or another interface's address in the o= line, and none at
 //   all, are all "not settled". What is offered over RTSP always replaces.
@@ -233,7 +223,98 @@ TEST_CASE("The origin itself takes its session from whoever announced it first")
     CHECK(directory.sessions(start).front().sessionDescription == kSdp);
 }
 
+TEST_CASE("Whoever takes an entry leaves nothing of the other host's") {
+    DiscoveredSessionEntry forged = entry(kSdpUpdated, DiscoverySource::SAP, "Not It");
+    forged.sourceAddress = "198.51.100.9";
+    forged.multicastAddress = "239.66.6.6";
+    forged.port = 6666;
+    forged.ptpDomain = 6;
+    // RFC 4566 sec 5.3: a session with no name of its own.
+    DiscoveredSessionEntry real = entry(kSdp, DiscoverySource::SAP, " ");
+    real.port = 0;
+    const auto start = std::chrono::steady_clock::now();
+    SessionDirectory directory;
+    directory.offer(forged, start);
+    const std::string identity = directory.sessions(start).front().identity;
+    directory.offer(real, start + std::chrono::seconds(1));
+    REQUIRE(directory.size() == 1);
+    const DiscoveredSessionEntry listed = directory.sessions(start).front();
+    CHECK(listed.sessionName.find("Not It") == std::string::npos);
+    CHECK(listed.multicastAddress == "239.69.0.1");
+    CHECK(listed.port == 0);
+    CHECK(listed.ptpDomain == 0);
+    CHECK(listed.identity == identity);
+    CHECK(listed.lastSeen == start + std::chrono::seconds(1));
+    CHECK(listed.isRefreshed);
+}
+
+TEST_CASE("The origin's repeat keeps an entry that RTSP described and changes nothing") {
+    // Known over RTSP under another address of the sender's, with news in it.
+    DiscoveredSessionEntry described = entry(kSdpUpdated, DiscoverySource::RTSP);
+    described.sourceAddress = "192.168.2.50";
+    described.multicastAddress = "239.69.0.2";
+    DiscoveredSessionEntry repeat = entry(kSdp, DiscoverySource::SAP);
+    repeat.isRepeat = true;
+    const auto start = std::chrono::steady_clock::now();
+    SessionDirectory directory;
+    directory.offer(described, start);
+    directory.offer(repeat, start + std::chrono::seconds(200));
+    const auto listed = directory.sessions(start + std::chrono::seconds(450));
+    REQUIRE(listed.size() == 1);
+    CHECK(listed.front().sessionDescription == kSdpUpdated);
+    CHECK(listed.front().sourceAddress == "192.168.2.50");
+    CHECK(listed.front().multicastAddress == "239.69.0.2");
+}
+
+TEST_CASE("Sessions whose senders chose no id are told apart by where they are") {
+    const auto withoutId = [](const std::string& group, const std::string& from) {
+        DiscoveredSessionEntry one =
+            entry("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Studio Mic 1\r\nc=IN IP4 " + group +
+                      "/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n",
+                  DiscoverySource::SAP);
+        one.sourceAddress = from;
+        one.multicastAddress = group;
+        return one;
+    };
+    const auto start = std::chrono::steady_clock::now();
+    const auto after = [start](int seconds) { return start + std::chrono::seconds(seconds); };
+    SessionDirectory directory;
+    directory.offer(withoutId("239.69.0.1", "192.168.1.50"), start);
+    SUBCASE("of two hosts") {
+        directory.offer(withoutId("239.69.0.2", "192.168.1.60"), start);
+        CHECK(directory.size() == 2);
+    }
+    SUBCASE("two of one host") {
+        directory.offer(withoutId("239.69.0.2", "192.168.1.50"), start);
+        CHECK(directory.size() == 2);
+    }
+    SUBCASE("one that changes its group: the one it was goes in its time") {
+        for (int second = 30; second <= 330; second += 30) {
+            directory.offer(withoutId("239.69.0.2", "192.168.1.50"), after(second));
+        }
+        const auto listed = directory.sessions(after(330));
+        REQUIRE(listed.size() == 1);
+        CHECK(listed.front().multicastAddress == "239.69.0.2");
+    }
+    SUBCASE("one heard over RTSP as well is one") {
+        DiscoveredSessionEntry described = withoutId("239.69.0.1", "192.168.1.50");
+        described.sources = {DiscoverySource::RTSP};
+        directory.offer(described, start);
+        REQUIRE(directory.size() == 1);
+        CHECK(directory.sessions(start).front().sources.size() == 2);
+    }
+    SUBCASE("another host with the same one has to wait for the first") {
+        directory.offer(withoutId("239.69.0.1", "192.168.1.60"), after(90));
+        CHECK(directory.sessions(after(90)).front().sourceAddress == "192.168.1.50");
+        directory.offer(withoutId("239.69.0.1", "192.168.1.60"), after(91));
+        REQUIRE(directory.size() == 1);
+        CHECK(directory.sessions(after(91)).front().sourceAddress == "192.168.1.60");
+    }
+}
+
 TEST_CASE("An announcement reaches the directory with all it says") {
+    // Of the hand-over only, so the PTP domain is set by hand: the listener
+    // does not read it from a description yet (docs/deferred-findings.md).
     SAPAnnouncement heard;
     heard.sessionDescription = kSdp;
     heard.sourceAddress = "192.168.1.50";

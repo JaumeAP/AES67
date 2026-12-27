@@ -107,13 +107,22 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
             other = whatAnotherHostDoes(existing, entry, now);
         }
         if (other == OtherHost::Ignored) return;
+        if (other == OtherHost::TakesOver) {
+            // All of it, and what it does not say as well: a name or a port
+            // left over would be the other host's.
+            existing = entry;
+            existing.identity = identity;
+            existing.lastSeen = now;
+            existing.isRefreshed = true;
+            return;
+        }
 
         existing.lastSeen = now;
         existing.isRefreshed = true;
         for (DiscoverySource source : entry.sources) {
             if (!existing.heardBy(source)) existing.sources.push_back(source);
         }
-        if (entry.isRepeat && other != OtherHost::TakesOver) return;
+        if (entry.isRepeat) return;
         // The newer description wins: a session that changes what it says --
         // a rate, a channel count, an added a=framecount -- is the same
         // session saying something new, and the stale copy is the one that
