@@ -9,7 +9,7 @@
 #include "PCMCodec.h"
 #include "Driver/DebugLog.h"
 #include "NetworkEngine/SelectWait.h"
-#include "NetworkEngine/RTP/RTPHeader.h"
+#include "NetworkEngine/RTP/PacketBudget.h"
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -40,11 +40,10 @@ RTPReceiver::RTPReceiver(
     // a=ptime with no framecount — ST 2110-30 Level B's 125 us — landed on
     // the wrong value while framecount defaulted to 48 and was treated as
     // "present"). Never zero.
-    const uint64_t rate = std::max<uint32_t>(sdp_.sampleRate, 1);
-    uint32_t samplesPerPacket = sdp_.framecount > 0
-        ? sdp_.framecount
-        : static_cast<uint32_t>((rate * sdp_.ptimeUs) / 1000000ULL);
-    if (samplesPerPacket == 0) samplesPerPacket = 1;
+    const uint32_t rate = std::max<uint32_t>(sdp_.sampleRate, 1);
+    const uint32_t samplesPerPacket = std::max<uint32_t>(
+        PacketBudget::framesPerPacket(rate, sdp_.ptimeUs, sdp_.framecount), 1);
+    samplesPerPacket_ = samplesPerPacket;
 
     // Playout delay, expressed the way installers think about it (samples)
     // and applied the way this receiver can honour it (packets of cushion
@@ -84,9 +83,13 @@ RTPReceiver::RTPReceiver(
 
     // Interval derived FROM samplesPerPacket so the two always agree, same
     // as the transmitter — consume one packet's worth of samples per
-    // interval.
-    const uint64_t intervalUs = (static_cast<uint64_t>(samplesPerPacket) * 1000000ULL) / rate;
-    packetInterval_ = std::chrono::microseconds(std::max<uint64_t>(intervalUs, 1));
+    // interval. In nanoseconds: 16 samples at 48 kHz last 333.3 us, and a
+    // consumer that waits 333 runs 0.1% fast, through its whole cushion in a
+    // couple of seconds.
+    packetInterval_ = std::chrono::nanoseconds(std::max<uint64_t>(
+        PacketBudget::packetInterval(samplesPerPacket, rate).wholeNs, 1));
+
+    readSourceFilters();
 
     // Resolve network interface name to IP address
     if (!networkInterface_.empty()) {
@@ -151,10 +154,13 @@ bool RTPReceiver::start() {
                resolvedInterfaceIP_.empty() ? "INADDR_ANY" : resolvedInterfaceIP_.c_str(),
                sdp_.sessionName.c_str());
 
-    // Reset jitter buffer and prefill gate
+    // Reset the jitter buffer and the time line. Neither thread runs yet, and
+    // starting them publishes all of this to both.
     jitterBuffer_.reset();
-    expectedSequenceNumber_.store(0, std::memory_order_relaxed);
-    prefillComplete_.store(false, std::memory_order_relaxed);
+    sequence_ = RTP::SequenceTracker(static_cast<uint32_t>(prefillPacketCount_));
+    runStart_.store(0, std::memory_order_relaxed);
+    newestPosition_.store(0, std::memory_order_relaxed);
+    playingPosition_.store(1, std::memory_order_relaxed);
 
     // Start receive thread (producer - adds packets to jitter buffer)
     running_ = true;
@@ -215,14 +221,9 @@ void RTPReceiver::resetStatistics() {
     // and measuring from a packet no counter admitted to any more.
     lastPacketTimeNs_.store(0, std::memory_order_release);
 
-    lastSequenceNumber_.store(0, std::memory_order_relaxed);
-    lastTimestamp_.store(0, std::memory_order_relaxed);
-    expectedSequenceNumber_.store(0, std::memory_order_relaxed);
-    firstTimestampSet_.store(false, std::memory_order_relaxed);
-    firstTimestamp_.store(0, std::memory_order_relaxed);
-
-    // Reset jitter buffer
-    jitterBuffer_.reset();
+    // The jitter buffer and the two threads' positions in it are not
+    // statistics. Zeroing them here, under a receiver that was running, left
+    // the consumer asking for packets the sender was long past.
 }
 
 bool RTPReceiver::isConnected() const {
@@ -320,8 +321,10 @@ void RTPReceiver::receiveLoop() {
             break;
         }
         if (outcome == SelectOutcome::Ready && FD_ISSET(sockfd, &readfds)) {
-            ssize_t bytesReceived = rtpSocket_.receive(packet, receiveBuffer_, sizeof(receiveBuffer_));
-            if (bytesReceived > 0) {
+            struct in_addr source{};
+            ssize_t bytesReceived = rtpSocket_.receive(packet, receiveBuffer_,
+                                                       sizeof(receiveBuffer_), &source);
+            if (bytesReceived > 0 && takesSource(source.s_addr)) {
                 processPacket(packet);
             }
         }
@@ -329,33 +332,44 @@ void RTPReceiver::receiveLoop() {
 }
 
 void RTPReceiver::consumeLoop() {
-    // This thread pulls packets from the jitter buffer in sequence order
-    // and writes decoded audio to the device ring buffers.
+    // This thread pulls packets from the jitter buffer in order and writes
+    // decoded audio to the device ring buffers, one packet per packetInterval_
+    // using sleep_until (mirrors RTPTransmitter::transmitLoop pattern).
     //
-    // Two phases:
-    //   1. Pre-fill: wait for the jitter buffer to accumulate enough packets
-    //      so that the consumer has a cushion against network jitter.
-    //   2. Paced consumption: consume one packet per packetInterval_ using
-    //      sleep_until (mirrors RTPTransmitter::transmitLoop pattern).
+    // It walks the positions SequenceTracker hands out, which are contiguous
+    // whatever the sender does. Three words pass between the two threads, and
+    // each has one writer:
+    //
+    //   runStart_         receive thread: where the latest run of packets
+    //                     begins -- the first packet, a restarted sender, or
+    //                     the far side of a gap too long to fill
+    //   newestPosition_   receive thread: the newest packet. Stored with
+    //                     release after that packet is in the buffer and after
+    //                     runStart_, so reading it with acquire is enough to
+    //                     see both
+    //   playingPosition_  this thread: what is wanted next. The receive thread
+    //                     reads it to tell a late packet from a useful one. It
+    //                     only grows, so a stale value errs on the safe side
+    //
+    // A new run starts at the position after the old one's last. Nothing has
+    // to be flushed and nobody waits for anybody: this thread plays out what
+    // it still holds of the old run, arrives at the new one, and lets the
+    // cushion build up again there.
 
     size_t outputLength = 0;
     uint64_t presentationTime = 0;
 
-    // ── Phase 1: Pre-fill wait ──────────────────────────────────────
-    // The receive thread is already running and populating the jitter buffer.
-    // We wait here until enough packets have accumulated before starting
-    // paced consumption. During this time Core Audio reads empty ring buffers
-    // and fills silence (existing AES67IOHandler behavior).
-    while (running_ && !prefillComplete_.load(std::memory_order_relaxed)) {
-        size_t buffered = jitterBuffer_.getBufferedPacketCount();
-        if (buffered >= prefillPacketCount_) {
-            prefillComplete_.store(true, std::memory_order_relaxed);
-            break;
-        }
-        std::this_thread::sleep_for(packetInterval_);
-    }
+    uint64_t next = playingPosition_.load(std::memory_order_relaxed);
+    uint64_t runSeen = 0;
+    const uint64_t cushion = prefillPacketCount_;
+    const uint64_t capacity = jitterBuffer_.getMaxBufferSize();
 
-    // ── Phase 2: Paced consumption via sleep_until ──────────────────
+    // Pre-fill: wait for enough packets to have a cushion against network
+    // jitter, at the start and at every new run. During this time Core Audio
+    // reads empty ring buffers and fills silence (existing AES67IOHandler
+    // behavior).
+    bool prefilling = true;
+
     // Target absolute wall-clock times so we don't accumulate drift from
     // variable decode/write latency. This is the same pattern used by
     // RTPTransmitter::transmitLoop().
@@ -369,43 +383,63 @@ void RTPReceiver::consumeLoop() {
         std::this_thread::sleep_until(nextConsumeTime);
 
         // Advance target time (with rate adjustment applied)
-        auto adjustedInterval = std::chrono::microseconds(
+        auto adjustedInterval = std::chrono::nanoseconds(
             static_cast<int64_t>(packetInterval_.count() * (1.0 + rateAdjustment))
         );
         nextConsumeTime += adjustedInterval;
 
-        uint32_t expectedSeq = expectedSequenceNumber_.load(std::memory_order_acquire);
+        const uint64_t newest = newestPosition_.load(std::memory_order_acquire);
+        uint64_t waiting = newest >= next ? newest - next + 1 : 0;
 
-        bool gotPacket = jitterBuffer_.getNextPacket(
-            jitterReadBuffer_,
-            sizeof(jitterReadBuffer_),
-            outputLength,
-            presentationTime,
-            expectedSeq
-        );
+        // More behind than the buffer has slots: the newest packets are being
+        // turned away for want of one, and playing on would only bring this
+        // thread to the holes they left. Step up to the usual cushion.
+        if (waiting > capacity) {
+            next = newest - cushion + 1;
+            waiting = cushion;
+            playingPosition_.store(next, std::memory_order_release);
+            stats_.overruns.fetch_add(1, std::memory_order_relaxed);
+        }
 
-        if (gotPacket) {
-            // Successfully got the expected packet — decode and map to ring buffers
-            expectedSequenceNumber_.store((expectedSeq + 1) & 0xFFFF, std::memory_order_release);
+        const uint64_t runStart = runStart_.load(std::memory_order_relaxed);
+        if (runStart != runSeen && next >= runStart) {
+            runSeen = runStart;
+            prefilling = true;
+        }
+        if (prefilling) {
+            if (waiting < cushion) continue;
+            prefilling = false;
+        }
 
-            if (sdp_.encoding == "L16") {
+        if (waiting == 0) {
+            // Buffer completely empty — underrun. Write nothing and stay
+            // where we are: the packet may still arrive, and then it is
+            // played. If it turns out to be lost, the packet after it says so
+            // and its place is filled below, once.
+            stats_.underruns.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            const bool gotPacket = jitterBuffer_.getNextPacket(
+                jitterReadBuffer_,
+                sizeof(jitterReadBuffer_),
+                outputLength,
+                presentationTime,
+                next
+            );
+
+            // This position is settled now, one way or the other: a packet
+            // for it that is still on its way is too late.
+            ++next;
+            playingPosition_.store(next, std::memory_order_release);
+
+            if (!gotPacket) {
+                // A later packet is here and this one is not: it was lost
+                // (counted where the gap was seen, in updateStats). Silence
+                // takes its place, or everything after it would come early.
+                writeSilence();
+            } else if (sdp_.encoding == "L16") {
                 decodeL16(jitterReadBuffer_, outputLength);
             } else if (sdp_.encoding == "L24") {
                 decodeL24(jitterReadBuffer_, outputLength);
-            }
-        } else {
-            // Expected packet not available
-            size_t bufferedCount = jitterBuffer_.getBufferedPacketCount();
-
-            if (bufferedCount > 0) {
-                // Buffer has packets but not the one we want — packet loss.
-                // Skip to the next sequence number so we don't stall.
-                expectedSequenceNumber_.store((expectedSeq + 1) & 0xFFFF, std::memory_order_release);
-                stats_.packetsLost.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                // Buffer completely empty — underrun.
-                // Do NOT advance sequence number; the packet may still arrive.
-                stats_.underruns.fetch_add(1, std::memory_order_relaxed);
             }
         }
 
@@ -470,22 +504,35 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
         return;
     }
 
-    // Update connection state
-    if (!connected_) {
-        connected_ = true;
-        // Initialize expected sequence number from first packet.
-        // Use release ordering so the consume thread (which loads with
-        // acquire) is guaranteed to see this initial value.
-        expectedSequenceNumber_.store(sequenceNumber, std::memory_order_release);
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+
+    // Where this packet goes on the time line, if anywhere
+    const uint64_t playing = playingPosition_.load(std::memory_order_acquire);
+    const uint32_t ssrc = packet.header.ssrc;
+    const RTP::SequenceTracker::Result place =
+        sequence_.track(ssrc, sequenceNumber, nowNs, playing);
+
+    if (place.verdict == RTP::SequenceTracker::Verdict::OtherSource) {
+        // Two senders on one group and port (RFC 3550 sec 8.2). Interleaving
+        // them is noise, so the one already playing is kept.
+        if (otherSourcePackets_++ % 10000 == 0) {
+            AES67_LOGF("RTPReceiver: ignoring a second sender, SSRC %08x (stream=%s)",
+                       ssrc, sdp_.sessionName.c_str());
+        }
+        return;
     }
-    auto now = std::chrono::steady_clock::now();
-    lastPacketTimeNs_.store(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            now.time_since_epoch()).count(),
-        std::memory_order_release);
+
+    // Update connection state
+    connected_ = true;
+    lastPacketTimeNs_.store(nowNs, std::memory_order_release);
 
     // Update statistics
-    updateStats(sequenceNumber, payloadSize);
+    updateStats(place, payloadSize);
+
+    if (!place.plays()) return;
+
+    const bool newRun = place.verdict == RTP::SequenceTracker::Verdict::Restart;
 
     // Calculate presentation time from RTP timestamp delta (wraparound-safe)
     // RTP timestamps are 32-bit and wrap every ~24h at 48kHz.
@@ -494,14 +541,14 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
     uint64_t presentationTime = 0;
     if (sdp_.sampleRate > 0) {
         uint32_t firstTs = firstTimestamp_.load(std::memory_order_relaxed);
-        if (firstTimestampSet_.load(std::memory_order_relaxed)) {
+        if (!newRun && firstTimestampSet_.load(std::memory_order_relaxed)) {
             // Wraparound-safe delta: unsigned subtraction handles 32-bit wrap
             uint32_t delta = timestamp - firstTs;
             // delta is at most 2^32-1 (~4.29e9). At 384kHz that's ~11184s.
             // 4.29e9 * 1e9 = 4.29e18 < UINT64_MAX (1.84e19), so no overflow.
             presentationTime = (static_cast<uint64_t>(delta) * 1000000000ULL) / sdp_.sampleRate;
         } else {
-            // First packet — record baseline timestamp
+            // First packet of a run — record baseline timestamp
             firstTimestamp_.store(timestamp, std::memory_order_relaxed);
             firstTimestampSet_.store(true, std::memory_order_relaxed);
             presentationTime = 0;
@@ -509,11 +556,15 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
     }
 
     // Add packet to jitter buffer (lock-free operation)
-    // The jitter buffer will handle reordering based on sequence numbers
-    if (!jitterBuffer_.addPacket(payload, payloadSize, sequenceNumber, presentationTime)) {
+    // The jitter buffer will handle reordering based on positions
+    if (!jitterBuffer_.addPacket(payload, payloadSize, place.position, presentationTime, playing)) {
         // Jitter buffer full or slot already occupied
         stats_.overruns.fetch_add(1, std::memory_order_relaxed);
     }
+
+    // Tell the consume thread, in this order: see consumeLoop()
+    if (newRun) runStart_.store(place.position, std::memory_order_relaxed);
+    newestPosition_.store(sequence_.newest(), std::memory_order_release);
 }
 
 bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {
@@ -533,6 +584,49 @@ bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {
     }
 
     return true;
+}
+
+void RTPReceiver::readSourceFilters() {
+    for (const SDPSourceFilter& filter : sdp_.sourceFilters) {
+        if (!filter.appliesTo(sdp_.connectionAddress)) continue;
+
+        std::vector<in_addr_t> addresses;
+        bool allReadable = true;
+        for (const std::string& source : filter.sources) {
+            struct in_addr address{};
+            if (inet_pton(AF_INET, source.c_str(), &address) == 1) {
+                addresses.push_back(address.s_addr);
+            } else {
+                allReadable = false;
+            }
+        }
+
+        if (filter.exclude) {
+            excludedSources_.insert(excludedSources_.end(), addresses.begin(), addresses.end());
+        } else if (allReadable) {
+            includedSources_.insert(includedSources_.end(), addresses.begin(), addresses.end());
+        } else {
+            // RFC 4570 also allows host names, which nothing here looks up.
+            // Holding to a list that can only be read in part would silence a
+            // sender the description does name.
+            AES67_LOGF("RTPReceiver: source filter '%s' names a source that is not an IPv4 "
+                       "address; not filtering by it (stream=%s)",
+                       filter.toString().c_str(), sdp_.sessionName.c_str());
+        }
+    }
+}
+
+bool RTPReceiver::takesSource(in_addr_t source) const {
+    const auto lists = [source](const std::vector<in_addr_t>& addresses) {
+        return std::find(addresses.begin(), addresses.end(), source) != addresses.end();
+    };
+    return !lists(excludedSources_) && (includedSources_.empty() || lists(includedSources_));
+}
+
+void RTPReceiver::writeSilence() {
+    const size_t frames = std::min<size_t>(samplesPerPacket_, kMaxFramesPerPacket);
+    std::fill_n(audioBuffer_.begin(), frames * sdp_.numChannels, 0.0f);
+    mapChannelsToDevice(audioBuffer_.data(), frames);
 }
 
 void RTPReceiver::decodeL16(const uint8_t* payload, size_t payloadSize) {
@@ -662,27 +756,18 @@ void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t fram
     }
 }
 
-void RTPReceiver::updateStats(uint16_t sequenceNumber, size_t payloadSize) {
+void RTPReceiver::updateStats(const RTP::SequenceTracker::Result& place, size_t payloadSize) {
     // Atomic operations eliminate need for mutex lock
 
-    // Detect packet loss (sequence number gaps)
-    // Use signed 16-bit arithmetic so that the two's-complement result
-    // correctly distinguishes forward gaps (lost packets) from backward
-    // gaps (reordered/duplicate packets), even across 16-bit wraparound.
-    uint64_t currentPacketCount = stats_.packetsReceived.load(std::memory_order_relaxed);
-    if (currentPacketCount > 0) {
-        const uint16_t expected =
-            static_cast<uint16_t>(lastSequenceNumber_.load(std::memory_order_relaxed) + 1);
-        const RTP::SequenceGap gap = RTP::sequenceGap(expected, sequenceNumber);
-
-        if (gap.lost > 0) {
-            stats_.packetsLost.fetch_add(gap.lost, std::memory_order_relaxed);
-        } else if (gap.outOfOrder) {
-            stats_.outOfOrderPackets.fetch_add(1, std::memory_order_relaxed);
-        }
+    // Packet loss is counted here, where the gap is seen, and nowhere else.
+    // It is measured from the newest packet and not from the last to arrive:
+    // after 10, 12, 11 the next one is 13 and nothing is missing.
+    if (place.lost > 0) {
+        stats_.packetsLost.fetch_add(place.lost, std::memory_order_relaxed);
+    } else if (place.outOfOrder) {
+        stats_.outOfOrderPackets.fetch_add(1, std::memory_order_relaxed);
     }
 
-    lastSequenceNumber_.store(sequenceNumber, std::memory_order_relaxed);
     stats_.packetsReceived.fetch_add(1, std::memory_order_relaxed);
     stats_.bytesReceived.fetch_add(payloadSize, std::memory_order_relaxed);
 }

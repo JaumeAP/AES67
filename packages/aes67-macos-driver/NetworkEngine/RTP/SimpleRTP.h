@@ -71,8 +71,11 @@ public:
     // Send RTP packet
     ssize_t send(const RTPPacket& packet);
 
-    // Receive RTP packet
-    ssize_t receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize);
+    // Receive RTP packet. `source`, when given, is set to the address the
+    // datagram came from: a source filter (RFC 4570) is about that address,
+    // which nothing inside the packet repeats.
+    ssize_t receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize,
+                    struct in_addr* source = nullptr);
 
     // Split a received datagram into header and payload, RFC 3550 §5.1:
     // the fixed 12 bytes, then the CSRC list, then the extension header if

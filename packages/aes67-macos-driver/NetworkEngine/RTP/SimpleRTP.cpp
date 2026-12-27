@@ -305,13 +305,18 @@ bool RTPSocket::parseFrame(const uint8_t* buffer, size_t length, RTPPacket& pack
     return true;
 }
 
-ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize) {
+ssize_t RTPSocket::receive(RTPPacket& packet, uint8_t* buffer, size_t bufferSize,
+                           struct in_addr* source) {
     if (sockfd_ < 0 || !isReceiver_) {
         return -1;
     }
 
     // Receive into buffer
-    ssize_t bytesReceived = recvfrom(sockfd_, buffer, bufferSize, 0, nullptr, nullptr);
+    struct sockaddr_in sender{};
+    socklen_t senderLength = sizeof(sender);
+    ssize_t bytesReceived = recvfrom(sockfd_, buffer, bufferSize, 0,
+                                     reinterpret_cast<struct sockaddr*>(&sender), &senderLength);
+    if (source) *source = sender.sin_addr;
 
     // Handle receive errors and conditions
     if (bytesReceived < 0) {

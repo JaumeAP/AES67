@@ -10,6 +10,7 @@
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
+#include "NetworkEngine/RTP/SequenceTracker.h"
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
 #include <atomic>
@@ -115,15 +116,22 @@ private:
 
     void mapChannelsToDevice(const float* interleavedAudio, size_t frameCount);
 
+    /// One packet of silence on every channel this stream is mapped to, in
+    /// the place of a packet that was lost.
+    void writeSilence();
+
+    /// Turns the session's a=source-filter lines (RFC 4570) into the two lists
+    /// below. They are all it reads: sdp_.sourceAddress is set in other ways
+    /// too, and never makes this receiver drop a packet.
+    void readSourceFilters();
+    bool takesSource(in_addr_t source) const;
+
     // Statistics tracking
-    void updateStats(uint16_t sequenceNumber, size_t payloadSize);
+    void updateStats(const RTP::SequenceTracker::Result& place, size_t payloadSize);
 
     // Consumer pacing (mirrors RTPTransmitter::packetInterval_)
-    std::chrono::microseconds packetInterval_;
-
-    // Pre-fill gate: consumer waits until jitter buffer has enough packets
-    // before starting paced consumption, preventing initial starvation
-    std::atomic<bool> prefillComplete_{false};
+    std::chrono::nanoseconds packetInterval_;
+    uint32_t samplesPerPacket_{48};
 
     /// Default cushion when no playout delay is configured — the value
     /// this receiver used unconditionally before playout delay existed.
@@ -134,6 +142,9 @@ private:
     /// the constructor from the configured delay in samples, never below
     /// one packet (a zero-length cushion would starve immediately) and
     /// defaulting to kPrefillPacketCount.
+    ///
+    /// It is also the longest loss that is filled with silence; past it the
+    /// receiver resynchronises. See SequenceTracker.
     size_t prefillPacketCount_{kPrefillPacketCount};
 
     // Adaptive rate matching: lightweight P-controller to compensate for
@@ -169,13 +180,22 @@ private:
     std::thread consumeThread_;
     std::atomic<bool> running_{false};
 
-    // Expected sequence number for consumer
-    std::atomic<uint32_t> expectedSequenceNumber_{0};
+    // The receive thread's alone: sequence numbers and SSRCs into positions
+    RTP::SequenceTracker sequence_;
+    uint64_t otherSourcePackets_{0};
+
+    // Senders to take and to refuse, network byte order. Set in the
+    // constructor and only read afterwards. No included sources means any.
+    std::vector<in_addr_t> includedSources_;
+    std::vector<in_addr_t> excludedSources_;
+
+    // What the two threads tell each other. Described in consumeLoop().
+    std::atomic<uint64_t> runStart_{0};
+    std::atomic<uint64_t> newestPosition_{0};
+    std::atomic<uint64_t> playingPosition_{1};
 
     // Statistics (atomic operations, no mutex needed for individual updates)
     Statistics stats_;
-    std::atomic<uint16_t> lastSequenceNumber_{0};
-    std::atomic<uint32_t> lastTimestamp_{0};
 
     // Connection state
     std::atomic<bool> connected_{false};

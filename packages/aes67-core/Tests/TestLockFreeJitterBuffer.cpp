@@ -96,6 +96,41 @@ TEST_CASE("A slot holding a different packet is released and counted down") {
     CHECK(buffer.getBufferedPacketCount() == 0);
 }
 
+TEST_CASE("A slot holding a packet whose turn is still to come is left alone") {
+    // The other side of the same wrap: the writer is a buffer ahead, and the
+    // older packet asked for is the one that never came.
+    LockFreeCircularJitterBuffer buffer(64);
+    const std::vector<uint8_t> sent = payload(100);
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 5 + 64, 0));
+
+    uint8_t out[1500] = {};
+    size_t length = 0;
+    uint64_t presentation = 0;
+    CHECK_FALSE(buffer.getNextPacket(out, sizeof(out), length, presentation, 5));
+    CHECK(buffer.getBufferedPacketCount() == 1);
+    CHECK(buffer.getNextPacket(out, sizeof(out), length, presentation, 5 + 64));
+}
+
+TEST_CASE("A packet whose turn has passed gives up its slot, and no other does") {
+    LockFreeCircularJitterBuffer buffer(64);
+    const std::vector<uint8_t> old = payload(100, 1);
+    const std::vector<uint8_t> fresh = payload(120, 9);
+    REQUIRE(buffer.addPacket(old.data(), old.size(), 5, 0));
+
+    // Still to be played: position 5 is what the reader wants next.
+    CHECK_FALSE(buffer.addPacket(fresh.data(), fresh.size(), 5 + 64, 0, /*playing=*/5));
+    // Passed: the reader is at 6.
+    REQUIRE(buffer.addPacket(fresh.data(), fresh.size(), 5 + 64, 0, /*playing=*/6));
+    CHECK(buffer.getBufferedPacketCount() == 1);
+
+    uint8_t out[1500] = {};
+    size_t length = 0;
+    uint64_t presentation = 0;
+    REQUIRE(buffer.getNextPacket(out, sizeof(out), length, presentation, 5 + 64));
+    CHECK(std::vector<uint8_t>(out, out + length) == fresh);
+    CHECK(buffer.getBufferedPacketCount() == 0);
+}
+
 TEST_CASE("A packet that does not fit the caller's buffer is released too") {
     // Same bookkeeping, a different reason to refuse: the packet is the one
     // asked for and there is nowhere to put it.
