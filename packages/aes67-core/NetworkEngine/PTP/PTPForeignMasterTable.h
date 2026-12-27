@@ -65,12 +65,12 @@ public:
             });
         if (previous != records_.end()) newest.qualified = qualifies(*previous, newest);
 
-        records_.erase(std::remove_if(records_.begin(), records_.end(),
-                                      [&](const Record& r) {
-                                          return r.isForgotten(now) ||
-                                                 sameSource(r.announce.dataset, announce.dataset);
-                                      }),
-                       records_.end());
+        // A silent port keeps its record until the room is needed: only its
+        // next Announce says how long it may have been silent for.
+        if (previous != records_.end()) {
+            *previous = newest;
+            return;
+        }
         if (records_.size() >= kMaxForeignMasters) evictOne(now);
         records_.push_back(newest);
     }
@@ -102,11 +102,6 @@ private:
         /// May be chosen. A path of 255 steps or more never is (sec 9.3.2.5).
         bool isCandidate(TimePoint now) const {
             return qualified && isLive(now) && announce.dataset.stepsRemoved < MAX_STEPS_REMOVED;
-        }
-
-        /// Of no more use, not even for qualifying the next Announce.
-        bool isForgotten(TimePoint now) const {
-            return !isLive(now) && now - announce.lastReceived > interval * kTimeWindowIntervals;
         }
     };
 
@@ -140,21 +135,24 @@ private:
         });
     }
 
-    /// Makes room for a newcomer. The unqualified go first and then the one
-    /// unheard for longest, never the best: a flood of invented identities
-    /// must push out neither the master in use nor the one waiting behind it.
+    /// Makes room for a newcomer. Those that are no master, or no longer, go
+    /// first, the one unheard for longest before the others, and the best
+    /// never: a flood of invented identities must push out neither the master
+    /// in use nor the one waiting behind it.
     void evictOne(TimePoint now) {
         const Record* keep = findBest(now);
         auto victim = records_.end();
         for (auto it = records_.begin(); it != records_.end(); ++it) {
             if (&*it == keep) continue;
-            if (victim == records_.end() || goesBefore(*it, *victim)) victim = it;
+            if (victim == records_.end() || goesBefore(*it, *victim, now)) victim = it;
         }
         records_.erase(victim);
     }
 
-    static bool goesBefore(const Record& a, const Record& b) {
-        if (a.qualified != b.qualified) return !a.qualified;
+    static bool goesBefore(const Record& a, const Record& b, TimePoint now) {
+        const bool aIsMaster = a.qualified && a.isLive(now);
+        const bool bIsMaster = b.qualified && b.isLive(now);
+        if (aIsMaster != bIsMaster) return bIsMaster;
         return a.announce.lastReceived < b.announce.lastReceived;
     }
 

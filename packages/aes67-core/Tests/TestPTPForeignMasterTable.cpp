@@ -129,6 +129,14 @@ TEST_CASE("A port that changes its interval qualifies by the longer one") {
     hear(faster, announce(1, 1, 10, 6, 0), 2s);
     hear(faster, announce(1, 1, 10, 6, 0, 2s), 125ms);
     CHECK(bestAt(faster, 2s) == 1);
+
+    // Whoever else is heard meanwhile: the four intervals of 125 ms are over
+    // by then, and only the next Announce says that they are 2 s now.
+    PTPForeignMasterTable shared;
+    hear(shared, announce(1, 1, 10, 6, 0), 125ms);
+    hear(shared, announce(2, 2, 20, 6, 0, 1s));
+    hear(shared, announce(1, 1, 10, 6, 0, 2s), 2s);
+    CHECK(bestAt(shared, 2s) == 1);
 }
 
 TEST_CASE("A path of 255 steps is never chosen, nor speaks for its grandmaster") {
@@ -196,6 +204,19 @@ TEST_CASE("Invented identities neither grow the table nor push out a master") {
     }
     CHECK(bestAt(table, 2s) == 1);
     CHECK(bestAt(table, 3s + 1ns) == 2);
+}
+
+TEST_CASE("Masters that have left make room before anybody else") {
+    // Fifteen that were masters and are silent since, and one heard once.
+    PTPForeignMasterTable table;
+    for (uint8_t i = 1; i < PTPForeignMasterTable::kMaxForeignMasters; ++i) {
+        qualify(table, announce(i, i, 200, 6, 0));
+    }
+    hear(table, announce(100, 100, 10, 6, 0, 10s));
+    hear(table, announce(101, 101, 20, 6, 0, 10s));
+    CHECK(table.size() == PTPForeignMasterTable::kMaxForeignMasters);
+    hear(table, announce(100, 100, 10, 6, 0, 11s));
+    CHECK(bestAt(table, 11s) == 100);
 }
 
 TEST_CASE("A full table still lets a better master in") {
