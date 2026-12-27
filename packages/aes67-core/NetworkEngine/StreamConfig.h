@@ -55,6 +55,11 @@ struct PersistedStreamConfig {
     // Empty string = bind to INADDR_ANY (all interfaces).
     std::string networkInterface;
 
+    // The same as the file has it. Loading turns a name, "auto" or nothing into
+    // the address it means that day; what is saved again is what was asked for.
+    // Unset for a configuration that did not come from a file.
+    std::optional<std::string> networkInterfaceSetting;
+
     // Validation
     bool isValid() const;
 };

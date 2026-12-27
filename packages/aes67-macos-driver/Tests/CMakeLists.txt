@@ -677,6 +677,25 @@ target_link_libraries(TestStreamManager PRIVATE aes67_net)
 target_link_libraries(TestStreamManager PRIVATE doctest_headers)
 target_compile_features(TestStreamManager PRIVATE cxx_std_17)
 
+# Test: a receive stream moved while it exists. What TestStreamManager links.
+add_executable(TestSinkRepoint
+    TestSinkRepoint.cpp
+    ../NetworkEngine/PTP/PTPClock.cpp
+    ../NetworkEngine/PTP/PTPDInterface.cpp
+    ../NetworkEngine/PTP/PTPSlave.cpp
+    ../NetworkEngine/PTP/PTPMaster.cpp
+    ../NetworkEngine/PTP/PTPArbitrator.cpp
+    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
+    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/RTP/PCMCodec.cpp
+    ../Driver/AudioThreadPriority.cpp
+)
+target_include_directories(TestSinkRepoint PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestSinkRepoint PRIVATE aes67_net doctest_headers
+    "-framework CoreAudio" "-framework CoreFoundation" "-framework Accelerate")
+target_compile_features(TestSinkRepoint PRIVATE cxx_std_17)
+
 add_executable(TestMultiStream
     TestMultiStream.cpp
     ../NetworkEngine/PTP/PTPClock.cpp
@@ -904,6 +923,7 @@ add_test(NAME NetworkInterfaceDetection COMMAND TestNetworkInterfaceDetection)
 add_test(NAME ResourceCleanup COMMAND TestResourceCleanup)
 add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
 add_test(NAME StreamManager COMMAND TestStreamManager)
+add_test(NAME SinkRepoint COMMAND TestSinkRepoint)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
@@ -942,6 +962,7 @@ set_tests_properties(NodeAdvertiser PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AES67DeviceOffline PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(DeviceActivation PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamManager PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SinkRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PCMCodec PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SDPFetcher PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)

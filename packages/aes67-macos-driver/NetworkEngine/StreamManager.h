@@ -314,6 +314,17 @@ public:
     size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
                                               RepointTrigger trigger = RepointTrigger::Announcement);
 
+    /// Points one receive stream at what `wanted` describes. It stays the same
+    /// stream: its id, its name, its whole channel mapping, the interface it
+    /// listens on and the depth of its buffer are kept, and only its receiver
+    /// is replaced. Where it already listens there, it takes on whose stream
+    /// that is and nothing is interrupted.
+    ///
+    /// False, with the stream left as it was, when there is no such receive
+    /// stream, the channel count is another one, this device cannot carry what
+    /// is described, or the new receiver does not start.
+    bool repointReceiveStream(const StreamID& id, const SDPSession& wanted);
+
     // Outcome of matching a SAP announcement against one stored receive
     // stream — the pure decision behind auto sink-follow, exposed static so
     // it can be unit-tested without a live StreamManager (no sockets):
@@ -359,20 +370,24 @@ public:
                 return SinkFollowDecision::NotBound;
             }
         }
-        const bool transportChanged =
-            stored.connectionAddress != announced.connectionAddress ||
-            stored.port != announced.port ||
-            stored.payloadType != announced.payloadType ||
-            stored.encoding != announced.encoding ||
-            stored.sampleRate != announced.sampleRate ||
-            stored.ptimeUs != announced.ptimeUs ||
-            stored.framecount != announced.framecount ||
-            stored.sourceFilters != announced.sourceFilters;
-        if (!transportChanged) return SinkFollowDecision::Unchanged;
+        if (sameTransport(stored, announced)) return SinkFollowDecision::Unchanged;
         if (stored.numChannels != announced.numChannels) {
             return SinkFollowDecision::ChannelCountChanged;
         }
         return SinkFollowDecision::Follow;
+    }
+
+    /// Whether a receiver of one description takes the other's packets as they
+    /// are. The channel count is not part of it: no stream here changes that.
+    static bool sameTransport(const SDPSession& a, const SDPSession& b) {
+        return a.connectionAddress == b.connectionAddress &&
+               a.port == b.port &&
+               a.payloadType == b.payloadType &&
+               a.encoding == b.encoding &&
+               a.sampleRate == b.sampleRate &&
+               a.ptimeUs == b.ptimeUs &&
+               a.framecount == b.framecount &&
+               a.sourceFilters == b.sourceFilters;
     }
 
     /// Whether a session announced without a name is the one a stream was made
@@ -499,6 +514,11 @@ private:
         /// under the Dolby scheme the source port is what identifies a flow,
         /// so re-creating a flow without it puts two flows on one port.
         uint16_t sourcePort{0};
+        /// What the saved file asked for, kept for a receiver that replaces
+        /// this one and for the next save. As in PersistedStreamConfig.
+        size_t jitterBufferDepth{0};
+        std::string networkInterface;
+        std::string networkInterfaceSetting;
         /// The origin of the last announcement refused for having this sink's
         /// name and not its source. SAP repeats itself for as long as the
         /// session lasts, so each is logged once.
@@ -506,6 +526,12 @@ private:
     };
 
     // Validation helpers
+    /// canAddStream(), or with `inPlaceOf` whether that stream could be
+    /// this one instead: with the same channels, so nothing that counts
+    /// channels is asked again, and next to the clocks of the others only.
+    /// With `inPlaceOf`, called with streamsMutex_ held.
+    bool canCarry(const SDPSession& sdp, bool isTransmit, std::string* errorOut,
+                  const StreamID* inPlaceOf) const;
     bool validateSampleRate(const SDPSession& sdp, std::string* errorOut) const;
     bool validateChannelAvailability(uint16_t numChannels, std::string* errorOut) const;
     /// The channel count and the packet time have to fit in one Ethernet
@@ -555,6 +581,10 @@ private:
 
     /// Clears it once no streams remain. Called with streamsMutex_ held.
     void recomputeActiveGrandmaster();
+
+    /// The first one a stream declares, `except` that one. Called with
+    /// streamsMutex_ held.
+    std::string grandmasterOfStreams(const StreamID* except = nullptr) const;
 
     // Configuration helpers
     void autoSaveIfEnabled();

@@ -214,7 +214,8 @@ std::string StreamConfigManager::configToJSON(const PersistedStreamConfig& confi
     json << "      \"createdTimestamp\": " << config.createdTimestamp << ",\n";
     json << "      \"modifiedTimestamp\": " << config.modifiedTimestamp << ",\n";
     json << "      \"jitterBufferDepth\": " << config.jitterBufferDepth << ",\n";
-    json << "      \"networkInterface\": \"" << jsonEscape(config.networkInterface) << "\",\n";
+    json << "      \"networkInterface\": \"" << jsonEscape(config.networkInterfaceSetting.value_or(config.networkInterface))
+         << "\",\n";
     json << "      \"sdp\": " << sdpToJSON(config.sdp) << ",\n";
     json << "      \"mapping\": " << mappingToJSON(config.mapping) << "\n";
     json << "    }";
@@ -390,6 +391,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const s
     if (auto iface = extractStringField(json, "networkInterface")) {
         // Resolve interface name or "auto" to IP address
         const std::string& ifaceSpec = *iface;
+        config.networkInterfaceSetting = ifaceSpec;
 
         if (ifaceSpec == "auto" || ifaceSpec.empty()) {
             // Auto-detect best interface
@@ -419,6 +421,7 @@ std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const s
         }
     } else {
         // No interface specified - auto-detect
+        config.networkInterfaceSetting = "";
         std::string resolved = NetworkUtils::resolveInterfaceToIP("");
         if (!resolved.empty()) {
             config.networkInterface = resolved;

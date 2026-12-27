@@ -13,6 +13,8 @@
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "NetworkEngine/TxSession.h"
 #include "Driver/SDPParser.h"
+#include "support/ConfigFile.h"
+#include "support/ManagerFixture.h"
 #include "support/SdpFixture.h"
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -566,28 +568,8 @@ TEST_CASE("Resolve Effective Dscp") {
 // frame together, in both directions, before any socket opens.
 //
 
-namespace {
-
-// The ring buffers have no default constructor, so the array is built the
-// way AES67Device builds its own: one sized buffer per index.
-template<size_t... Is>
-auto makeRingBufferArray(size_t bufferSize, std::index_sequence<Is...>) {
-    return std::array<SPSCRingBuffer<float>, sizeof...(Is)>{
-        ((void)Is, SPSCRingBuffer<float>(bufferSize))...
-    };
-}
-
-/// A manager with nothing started: canAddStream() reads state and opens
-/// nothing, and the ring buffers behind it are only ever sized here.
-struct ManagerFixture {
-    // Initialised from the prvalue, since the buffers hold atomics and the
-    // array can be neither moved nor copied once it exists.
-    StreamManager::DeviceChannelBuffers in = makeRingBufferArray(64, std::make_index_sequence<128>{});
-    StreamManager::DeviceChannelBuffers out = makeRingBufferArray(64, std::make_index_sequence<128>{});
-    StreamManager manager{in, out};
-};
-
-} // namespace
+using AES67::TestSupport::ConfigFile;
+using AES67::TestSupport::ManagerFixture;
 
 TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched Off With") {
     std::cout << "Test: setAutoSinkFollow(false) stops announcements and not a controller... ";
@@ -982,12 +964,7 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
     // stream came back from streams.json as an RTPReceiver on its own transmit
     // group -- no audio out, and the channels counted against the receive
     // budget. The role is a field in the file now; this is that, end to end.
-    // AES67_CONFIG_PATH names the file, not the directory holding it.
-    const std::string directory = "/tmp/aes67-streammanager-roundtrip";
-    const std::string file = directory + "/streams.json";
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
-    setenv("AES67_CONFIG_PATH", file.c_str(), 1);
+    const ConfigFile file("roundtrip");
 
     StreamID created;
     {
@@ -995,8 +972,6 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
         ChannelMapping mapping = createTestMapping(2, 0);
         created = fixture.manager.createTxStream("Saved Sender", "239.69.3.3", 5004, 2, mapping);
         if (created.isNull()) {
-            unsetenv("AES67_CONFIG_PATH");
-            std::filesystem::remove_all(directory);
             std::cout << "SKIP (no transmit stream could be created here)" << std::endl;
             return;
         }
@@ -1024,8 +999,6 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
         }
     }
 
-    unsetenv("AES67_CONFIG_PATH");
-    std::filesystem::remove_all(directory);
     std::cout << "PASS" << std::endl;
 }
 
@@ -1115,11 +1088,7 @@ TEST_CASE("The Transmit Channel Budget Refuses What Would Exceed It") {
 TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
     // Files were written with the session's own "-" (RFC 8866 sec 5.3) in
     // them. No announcement and no controller can be matched to that.
-    const std::string directory = "/tmp/aes67-streammanager-nameless";
-    const std::string file = directory + "/streams.json";
-    std::filesystem::remove_all(directory);
-    std::filesystem::create_directories(directory);
-    setenv("AES67_CONFIG_PATH", file.c_str(), 1);
+    const ConfigFile file("nameless");
 
     SDPSession saved = createTestSDP("-", 5004, 2, 48000);
     saved.originAddress = "192.168.1.50";
@@ -1155,7 +1124,4 @@ TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
         addresses.insert(session.connectionAddress);
     }
     CHECK(addresses == std::set<std::string>{"239.69.8.1", "239.69.8.9"});
-
-    unsetenv("AES67_CONFIG_PATH");
-    std::filesystem::remove_all(directory);
 }

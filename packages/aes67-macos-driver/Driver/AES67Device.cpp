@@ -611,14 +611,13 @@ void AES67Device::Initialize() {
             // own mutex before it invokes these callbacks (StreamManager.cpp),
             // so the router mutex is never taken with StreamManager's held.
             // Anything that starts notifying under that lock breaks this.
-            streamManager_->setStreamAddedCallback([this](const StreamInfo&) {
+            const auto streamsChanged = [this](const StreamInfo&) {
                 if (nodeRouter_) nodeRouter_->touch();
                 requestNMOSSync();
-            });
-            streamManager_->setStreamRemovedCallback([this](const StreamInfo&) {
-                if (nodeRouter_) nodeRouter_->touch();
-                requestNMOSSync();
-            });
+            };
+            streamManager_->setStreamAddedCallback(streamsChanged);
+            streamManager_->setStreamRemovedCallback(streamsChanged);
+            streamManager_->setStreamStatusCallback(streamsChanged);
 
             if (nmosSettings.enabled) {
                 nmosClient_ = std::make_unique<NMOSRegistrationClient>(node);
