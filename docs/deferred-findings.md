@@ -93,13 +93,31 @@ fixes it.
   description that was refused has to be remembered until it changes, or until
   something on this side does.
 
+- **A settings file edited by hand can still lose streams.** With a stray quote
+  and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
+  streams or none: the description `5" Mix 1]` gives 0 of 3 and counts as a
+  success, so no `.bak` is written and the next save replaces the file. Two stray
+  quotes on one line are not noticed either. The writer puts one field on each
+  line, so every bracket between the first and the last quote of a value can be
+  escaped, and a list that is not empty and yields no stream has to leave a
+  `.bak`.
+
+- **A source filter that cannot be read opens the stream to any source.** An
+  entry of `sourceFilters` with a stray quote is dropped with nothing logged, and
+  with `sourceChosen` true the empty list then stands over the filters the sender
+  announces. It has to be logged, and the stream loaded with `sourceChosen`
+  false.
+
 ## Code to tidy
 
 - **Which source a moved receiver hears is decided in several places.**
   `resolveAutoLeg`, `legOf`, `activateReceiver` and `followSdpToLeg`
   (`ConnectionApi.cpp`) and `patchAddresses` (`ConnectionAPIServer.cpp`) each
   say it: the one named, or any source on a new group, or the file's own. They
-  agree today. `sourceSaid` in `activateReceiver` and `SDPSession::sourceChosen`
+  agree today but for a file with no `o=` line: `patchAddresses` fills the origin
+  in before it calls `SDPSession::sameSourceAs` and `activateReceiver` does not,
+  so the answer to "auto" can name a source that the driver has let go of. The
+  comparison itself has to take a missing origin for the other's. `sourceSaid` in `activateReceiver` and `SDPSession::sourceChosen`
   are also one fact, that a controller named the source, worked out once on each
   side. And a patch gives one of four answers (this source, any, "auto", nothing
   said) in two fields, `ConnectionPatch::sourceAddress` and `sourceAuto`, which
@@ -112,6 +130,13 @@ fixes it.
   receiver listed with the choice in it, so the source goes with the choice and
   the receiver takes any until the sender is next announced. The filters the
   sender gave have to be kept next to the choice, and put back when it is let go.
+
+- **Small ones about the chosen source.** `SDPSession::sameSourceAs` says "the
+  same sender" and compares only its address and filters, so two streams of one
+  device without filters are equal. `activateReceiver` parses an empty transport
+  file and logs it as refused. `isAuto` is written out again as `picksItself` and
+  in `legOntoPatch`. Two comments of `RingGuard` (two reads in a row, and what
+  its largest pair holds) are looser than the code.
 
 - **`ConnectionAPIServer` knows a changed resource by a string.**
   `syncResources` joins the fields of each sender and receiver into one and
