@@ -470,5 +470,17 @@ TEST_CASE("A v= or an o= after a media opens another description") {
     }
 }
 
+TEST_CASE("A dash is no more of a session name than a space") {
+    // RFC 8866 sec 5.3 recommends "s= " or "s=-" for a session with no
+    // meaningful name.
+    const auto dash = SDPParser::parseString(
+        "v=0\r\ns=-\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\n" + kAudio);
+    REQUIRE(dash.has_value());
+    CHECK(dash->sessionName == "-");
+    CHECK_FALSE(dash->isNamed());
+    CHECK(SDPFields::sessionLabel("-", "239.69.0.1", 5004) == "239.69.0.1:5004");
+    CHECK(SDPFields::sessionLabel("A-B", "239.69.0.1", 5004) == "A-B");
+}
+
 } // namespace Tests
 } // namespace AES67

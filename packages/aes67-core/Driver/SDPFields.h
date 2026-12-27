@@ -43,9 +43,9 @@ bool isInternetAddress(const std::string& netType, const std::string& addrType,
 /// (RFC 4566 sec 5.14), or nothing when that is not what `field` holds.
 std::optional<uint16_t> mediaPort(const std::string& field);
 
-/// Whether a session name says which session it is. RFC 4566 sec 5.3 writes
-/// "s= " for a session with no meaningful name, and two sessions that both
-/// have that one space are not the same one.
+/// Whether a session name says which session it is. A session with no
+/// meaningful name is written "s= " (RFC 4566 sec 5.3) or "s=-" (RFC 8866
+/// sec 5.3), and two sessions that both have one of those are not the same.
 bool isMeaningfulSessionName(const std::string& name);
 
 /// What to call a session: its name, or "address:port" -- where its audio is --

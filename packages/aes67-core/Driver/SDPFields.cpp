@@ -121,7 +121,7 @@ std::optional<uint16_t> mediaPort(const std::string& field) {
 }
 
 bool isMeaningfulSessionName(const std::string& name) {
-    return name.find_first_not_of(' ') != std::string::npos;
+    return name != "-" && name.find_first_not_of(' ') != std::string::npos;
 }
 
 std::string sessionLabel(const std::string& name, const std::string& address, int port) {
