@@ -135,6 +135,25 @@ TEST_CASE("Another host's announcement does not change what the origin's said") 
     CHECK(directory.sessions().front().multicastAddress == "239.69.0.1");
 }
 
+TEST_CASE("A sender that names itself otherwise is followed to its new address") {
+    // RFC 4566 sec 5.2 takes a host name in the o= line, and senders with two
+    // interfaces write the address of the other one.
+    for (const std::string origin : {"mic.example.net", "192.168.2.50"}) {
+        CAPTURE(origin);
+        const std::string sdp =
+            std::string(kSdp).replace(kSdp.find("192.168.1.50"), 12, origin);
+        DiscoveredSessionEntry moved = entry(sdp, DiscoverySource::SAP);
+        moved.sourceAddress = "192.168.1.60";
+        moved.multicastAddress = "239.69.0.2";
+        SessionDirectory directory;
+        directory.offer(entry(sdp, DiscoverySource::SAP));
+        directory.offer(moved);
+        REQUIRE(directory.size() == 1);
+        CHECK(directory.sessions().front().sourceAddress == "192.168.1.60");
+        CHECK(directory.sessions().front().multicastAddress == "239.69.0.2");
+    }
+}
+
 TEST_CASE("A session with no name is listed by where its audio is") {
     // RFC 4566 sec 5.3 writes "s= " for a session with no meaningful name, and
     // a list entry called " " is a blank row nobody can tell from the next.

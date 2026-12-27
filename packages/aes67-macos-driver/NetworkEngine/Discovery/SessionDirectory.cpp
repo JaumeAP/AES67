@@ -40,15 +40,24 @@ std::vector<std::string> originFields(const std::string& sdp) {
     return {};
 }
 
+/// Whether the host that told of the session is the one its `o=` line names.
+bool isToldByItsOrigin(const DiscoveredSessionEntry& entry) {
+    const std::vector<std::string> origin = originFields(entry.sessionDescription);
+    return origin.size() >= 6 && isFromItsOrigin(origin[5], entry.sourceAddress);
+}
+
 /// Whether `heard`, of a session that is `known` already, is an announcement
 /// from a host that neither its `o=` line names nor told of the session before.
 /// SAP goes to a group anybody can send to, and an `o=` line is easily copied.
+///
+/// Only where the session's own host is known, by its announcement or by having
+/// been asked over RTSP. An `o=` line may hold a host name or another address
+/// of the sender's (RFC 4566 sec 5.2), and nothing then tells the sender from
+/// a copy when its own address changes.
 bool isOthersCopy(const DiscoveredSessionEntry& known, const DiscoveredSessionEntry& heard) {
-    if (!heard.heardBy(DiscoverySource::SAP) || heard.sourceAddress == known.sourceAddress) {
-        return false;
-    }
-    const std::vector<std::string> origin = originFields(heard.sessionDescription);
-    return origin.size() >= 6 && !isFromItsOrigin(origin[5], heard.sourceAddress);
+    return heard.heardBy(DiscoverySource::SAP) && heard.sourceAddress != known.sourceAddress &&
+           !isToldByItsOrigin(heard) &&
+           (isToldByItsOrigin(known) || known.heardBy(DiscoverySource::RTSP));
 }
 
 } // namespace
