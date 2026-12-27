@@ -347,7 +347,13 @@ TEST_CASE("The master's competitor is known by its newest Announce") {
     Station station(port);
     REQUIRE(master.start());
 
-    // One Announce that is not one, first in the queue and so first read.
+    // What is not ours, first in the queue and so first read: version 1 of the
+    // protocol, in a domain that reads as ours too, and somebody else's domain,
+    // whatever is wrong there.
+    station.send(version1Sync(), false);
+    station.send(inDomain(version1Sync(), 0), false);
+    station.send(inDomain(withLength(announce(kParent, 6, 1), 63), 9), false);
+    // Then one Announce that is not one, which is all that counts as wrong.
     station.send(withLength(announce(kParent, 6, 1), 63), false);
     station.send(announce(kParent, 6), false);
     station.send(announce(kParent, 250), false);

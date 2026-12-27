@@ -938,12 +938,11 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
     // timestamp with a billion nanoseconds or more (sec 13.3.2.4 and 5.3.3).
     // Past this the handlers read every field of their type without asking
     // for the length again.
-    if (!ptpMessageIsWellFormed(data, len)) {
-        if (ptpMessageIsMalformed(data, len)) {
-            malformedCount_.fetch_add(1, std::memory_order_relaxed);
-        }
-        return;
+    const PTPMessageCheck check = ptpCheckMessage(data, len);
+    if (check == PTPMessageCheck::Malformed) {
+        malformedCount_.fetch_add(1, std::memory_order_relaxed);
     }
+    if (check != PTPMessageCheck::Ok) return;
 
     // Which socket a message is allowed on is IEEE 1588-2008 Table 15: event
     // messages carry a timestamp and belong on 319, general ones on 320.

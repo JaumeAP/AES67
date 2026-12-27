@@ -28,38 +28,44 @@ TEST_CASE("A length or a timestamp the standard does not allow is refused") {
         uint8_t message[80];
         std::memset(message, 0, sizeof(message));
         message[0] = static_cast<uint8_t>(each.type);
+        message[1] = 2;
         message[3] = each.length;
 
-        CHECK(ptpMessageIsWellFormed(message, each.length));
-        CHECK(ptpMessageIsWellFormed(message, sizeof(message)));  // padded
-        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length - 1U));
+        CHECK(ptpCheckMessage(message, each.length) == PTPMessageCheck::Ok);
+        CHECK(ptpCheckMessage(message, sizeof(message)) == PTPMessageCheck::Ok);  // padded
+        CHECK(ptpCheckMessage(message, each.length - 1U) == PTPMessageCheck::Malformed);
+        CHECK(ptpCheckMessage(message, 4) == PTPMessageCheck::Malformed);
 
         message[3] = static_cast<uint8_t>(each.length - 1);
-        CHECK_FALSE(ptpMessageIsWellFormed(message, sizeof(message)));
+        CHECK(ptpCheckMessage(message, sizeof(message)) == PTPMessageCheck::Malformed);
         message[3] = each.length;
 
         // sec 5.3.3: 999999999 is the last nanosecond there is.
         message[40] = 0x3B; message[41] = 0x9A; message[42] = 0xC9; message[43] = 0xFF;
-        CHECK(ptpMessageIsWellFormed(message, each.length));
+        CHECK(ptpCheckMessage(message, each.length) == PTPMessageCheck::Ok);
         message[42] = 0xCA; message[43] = 0x00;
-        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length));
+        CHECK(ptpCheckMessage(message, each.length) == PTPMessageCheck::Malformed);
     }
 }
 
-TEST_CASE("A message of a type nobody reads is not a malformed one") {
+TEST_CASE("Another version or a type nobody reads is not a malformed message") {
     uint8_t message[64];
     std::memset(message, 0, sizeof(message));
+    message[1] = 0x12;  // 2.1: the high nibble is the minor version
     message[3] = 44;
-    CHECK_FALSE(ptpMessageIsMalformed(message, 44));
-    CHECK(ptpMessageIsMalformed(message, 43));
-    CHECK(ptpMessageIsMalformed(message, 1));
-    CHECK(ptpMessageIsMalformed(message, 0));
+    CHECK(ptpCheckMessage(message, 44) == PTPMessageCheck::Ok);
 
     for (const PTPMessageType type : {PTPMessageType::Signaling, PTPMessageType::Management}) {
         message[0] = static_cast<uint8_t>(type);
-        CHECK_FALSE(ptpMessageIsWellFormed(message, 44));
-        CHECK_FALSE(ptpMessageIsMalformed(message, 44));
+        CHECK(ptpCheckMessage(message, 44) == PTPMessageCheck::NotOurs);
     }
+
+    // IEEE 1588-2002: versionPTP 1, versionNetwork 1.
+    const uint8_t version1[64] = {0x00, 0x01, 0x00, 0x01};
+    CHECK(ptpCheckMessage(version1, sizeof(version1)) == PTPMessageCheck::NotOurs);
+
+    CHECK(ptpCheckMessage(message, 3) == PTPMessageCheck::Malformed);
+    CHECK(ptpCheckMessage(nullptr, 44) == PTPMessageCheck::Malformed);
 }
 
 TEST_CASE("Corrections add up without overflowing and keep their sign") {

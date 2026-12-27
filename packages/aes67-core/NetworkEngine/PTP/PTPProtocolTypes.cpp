@@ -66,29 +66,26 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
     return cid;
 }
 
-bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength) {
-    constexpr size_t kHeaderLength = 34;
-    if (data == nullptr || datagramLength < kHeaderLength) return false;
+PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
+    constexpr size_t kUpToMessageLength = 4;
+    constexpr uint8_t kVersion = 2;
+    if (data == nullptr || datagramLength < kUpToMessageLength) return PTPMessageCheck::Malformed;
 
     const size_t minimum =
         ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F));
-    if (minimum == 0) return false;
+    if ((data[1] & 0x0F) != kVersion || minimum == 0) return PTPMessageCheck::NotOurs;
 
     const size_t messageLength = (static_cast<size_t>(data[2]) << 8) | data[3];
-    if (messageLength < minimum || messageLength > datagramLength) return false;
+    if (messageLength < minimum || messageLength > datagramLength) {
+        return PTPMessageCheck::Malformed;
+    }
 
     // The nanoseconds of the Timestamp at octet 34, after six of seconds.
     const uint32_t nanoseconds = (static_cast<uint32_t>(data[40]) << 24) |
                                  (static_cast<uint32_t>(data[41]) << 16) |
                                  (static_cast<uint32_t>(data[42]) << 8) |
                                  static_cast<uint32_t>(data[43]);
-    return nanoseconds < 1000000000U;
-}
-
-bool ptpMessageIsMalformed(const uint8_t* data, size_t datagramLength) {
-    if (data == nullptr || datagramLength == 0) return true;
-    if (ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F)) == 0) return false;
-    return !ptpMessageIsWellFormed(data, datagramLength);
+    return nanoseconds < 1000000000U ? PTPMessageCheck::Ok : PTPMessageCheck::Malformed;
 }
 
 // Through uint64_t in both directions: shifting a negative int64_t left is

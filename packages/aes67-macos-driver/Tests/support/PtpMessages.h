@@ -126,6 +126,23 @@ inline Message delayResp(const ClockId& clockId, uint16_t sequenceId, uint64_t t
     return buf;
 }
 
+/// The start of an IEEE 1588-2002 Sync: versionPTP 1, versionNetwork 1 and the
+/// subdomain, which is a name. It shares the ports and the group with version 2.
+inline Message version1Sync() {
+    Message buf(124, 0);
+    buf[1] = 1;
+    buf[3] = 1;
+    const char subdomain[] = "_DFLT";
+    for (size_t i = 0; i < 5; ++i) buf[4 + i] = static_cast<uint8_t>(subdomain[i]);
+    return buf;
+}
+
+/// The same message in another domain.
+inline Message inDomain(Message message, uint8_t domain) {
+    message[4] = domain;
+    return message;
+}
+
 /// The same message sent by another port of the same clock.
 inline Message fromPort(Message message, uint8_t portNumber) {
     message[29] = portNumber;

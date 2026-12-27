@@ -77,7 +77,8 @@ private:
     // Ticks the BMCA decision and, while Master, sends Announce/Sync/Follow_Up.
     void transmitThread();
 
-    // `data` is a well-formed Announce: receiveThread() has checked it.
+    // `data` is a well-formed Announce of our domain: receiveThread() has
+    // checked it.
     void handleForeignAnnounce(const PTPHeader& header, const uint8_t* data);
     // Answers a slave's Delay_Req with a Delay_Resp carrying t4 — the
     // master half of the delay exchange (2026-08-31; until then the

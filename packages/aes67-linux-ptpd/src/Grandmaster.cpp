@@ -156,24 +156,24 @@ void Grandmaster::servicePort(int fd) {
     while (sockets_.receive(fd, buffer, sizeof(buffer), length, receiveTimeNs)) {
         PTPHeader header{};
         if (!parseHeader(buffer, length, header)) continue;
-        // A length that does not fit the type or the datagram, or a timestamp
-        // that is not one: nothing in it can be answered.
-        if (!ptpMessageIsWellFormed(buffer, length)) {
-            if (ptpMessageIsMalformed(buffer, length)) {
-                ++malformedMessages_;
-                if (config_.verbose) {
-                    std::fprintf(stderr,
-                                 "[ptpd] malformed message, type 0x%x, from %s, dropped"
-                                 " (%llu so far)\n",
-                                 static_cast<unsigned>(header.getMessageType()),
-                                 header.sourcePortIdentity.clockIdentity.toString().c_str(),
-                                 static_cast<unsigned long long>(malformedMessages_));
-                }
-            }
-            continue;
-        }
         if (header.domainNumber != port_.domainNumber) continue;
         if (header.sourcePortIdentity.clockIdentity == port_.clockIdentity) continue;
+
+        // A length that does not fit the type or the datagram, or a timestamp
+        // that is not one: nothing in it can be answered.
+        const PTPMessageCheck check = ptpCheckMessage(buffer, length);
+        if (check == PTPMessageCheck::Malformed) {
+            ++malformedMessages_;
+            if (config_.verbose) {
+                std::fprintf(stderr,
+                             "[ptpd] malformed message, type 0x%x, from %s, dropped"
+                             " (%llu so far)\n",
+                             static_cast<unsigned>(header.getMessageType()),
+                             header.sourcePortIdentity.clockIdentity.toString().c_str(),
+                             static_cast<unsigned long long>(malformedMessages_));
+            }
+        }
+        if (check != PTPMessageCheck::Ok) continue;
 
         switch (header.getMessageType()) {
             case PTPMessageType::Delay_Req:

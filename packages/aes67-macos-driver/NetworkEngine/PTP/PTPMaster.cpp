@@ -34,6 +34,7 @@ namespace {
     constexpr uint8_t  kPTPVersion = 2;
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
+    constexpr size_t   kHeaderSize = 34;
 
     // Same offsets as PTPSlave.cpp's Announce parser — kept in sync
     // deliberately, not shared, because a mismatch here would be caught
@@ -303,8 +304,6 @@ bool PTPMaster::expectsBetter(const PTPAnnounceData& ours,
 }
 
 void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data) {
-    if (header.domainNumber != static_cast<uint8_t>(config_.domain)) return;
-
     PTPAnnounceData announce{};
     announce.setSourcePort(header.sourcePortIdentity);
     announce.dataset.priority1 = data[kAnnounceGMPriority1Offset];
@@ -355,15 +354,19 @@ void PTPMaster::receiveThread() {
             ssize_t received = recv(sock, buf, sizeof(buf), 0);
             if (received <= 0) continue; // timeout or error — loop re-checks running_
 
-            // Too short for a header or for its type, a messageLength that is
-            // not this datagram's, or a timestamp with a billion nanoseconds
-            // or more: dropped before anything is read out of it.
-            if (!ptpMessageIsWellFormed(buf, static_cast<size_t>(received))) {
-                if (ptpMessageIsMalformed(buf, static_cast<size_t>(received))) {
-                    malformedCount_.fetch_add(1, std::memory_order_relaxed);
-                }
-                continue;
+            // Another domain's messages are not ours to judge, and with no
+            // whole header there is no domain to go by.
+            const auto length = static_cast<size_t>(received);
+            if (length < kHeaderSize || buf[4] != static_cast<uint8_t>(config_.domain)) continue;
+
+            // Too short for its type, a messageLength that is not this
+            // datagram's, or a timestamp with a billion nanoseconds or more:
+            // dropped before anything else is read out of it.
+            const PTPMessageCheck check = ptpCheckMessage(buf, length);
+            if (check == PTPMessageCheck::Malformed) {
+                malformedCount_.fetch_add(1, std::memory_order_relaxed);
             }
+            if (check != PTPMessageCheck::Ok) continue;
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 
@@ -380,8 +383,7 @@ void PTPMaster::receiveThread() {
             if (header.getMessageType() == PTPMessageType::Announce) {
                 handleForeignAnnounce(header, buf);
             } else if (header.getMessageType() == PTPMessageType::Delay_Req) {
-                if (header.domainNumber == static_cast<uint8_t>(config_.domain) &&
-                    role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
+                if (role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
                     handleDelayReq(header, sequenceId, receiptNs);
                 }
             }

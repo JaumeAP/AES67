@@ -158,19 +158,24 @@ struct PTPHeader {
 // What every receiver has to check, and the correctionField
 // ============================================================================
 
-/// Whether a received datagram holds a message that may be read at all:
+enum class PTPMessageCheck : uint8_t {
+    Ok,         ///< every field of its type may be read
+    NotOurs,    ///< nothing wrong with it, nothing for us in it
+    Malformed,  ///< a message of ours that is wrong, and worth counting
+};
+
+/// Whether a received datagram holds a message that may be read at all.
+///
+/// Not ours is another version of the protocol, which shares the ports, and a
+/// type nothing here reads: Signaling and Management are legitimate traffic.
+///
+/// Of the rest:
 ///   - messageLength counts the whole message (sec 13.3.2.4), so it cannot be
 ///     below what the type needs nor above what arrived. Octets AFTER it are
 ///     legal: they are padding and belong to nobody;
 ///   - nanoseconds is always below 10^9 (sec 5.3.3). Every type read here
 ///     carries a Timestamp at octet 34.
-/// A type nothing here reads is answered false.
-bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength);
-
-/// Whether a datagram ptpMessageIsWellFormed() has refused is wrong, and so
-/// worth counting, rather than of a type nothing here reads: Signaling and
-/// Management are legitimate traffic of the domain.
-bool ptpMessageIsMalformed(const uint8_t* data, size_t datagramLength);
+PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength);
 
 /// correctionField, octets 8 to 15: signed, nanoseconds times 2^16
 /// (sec 13.3.2.7).

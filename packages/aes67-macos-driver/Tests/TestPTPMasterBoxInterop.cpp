@@ -614,8 +614,12 @@ TEST_CASE("A message that is wrong about its length or its time is dropped") {
     CHECK(slave.getOffsetNs() == 5000);
     CHECK(slave.getMalformedCount() == 15);
 
-    // A Management message is nothing this slave reads, and nothing wrong.
+    // A Management message is nothing this slave reads, and nothing wrong. Nor
+    // is version 1 of the protocol, nor what happens in another domain.
     deliverGeneral(slave, commonHeader(0x0D, 48, 4, 1, kBoxClockId));
+    deliverEvent(slave, version1Sync(), 1000005000ULL);
+    deliverEvent(slave, inDomain(version1Sync(), 0), 1000005000ULL);
+    deliverGeneral(slave, inDomain(withLength(goodAnnounce, 63), 9));
     CHECK(slave.getMalformedCount() == 15);
 }
 
