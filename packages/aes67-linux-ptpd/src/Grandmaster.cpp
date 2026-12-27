@@ -138,7 +138,7 @@ void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs
     const size_t length =
         buildDelayResp(response, sizeof(response), port_, header.sourcePortIdentity,
                        header.sequenceId, profile_->settings.logMinDelayReqInterval,
-                       receiveTimeNs);
+                       receiveTimeNs, header.correctionField);
 
     std::string error;
     if (!sockets_.sendGeneral(response, length, error)) {
@@ -156,6 +156,9 @@ void Grandmaster::servicePort(int fd) {
     while (sockets_.receive(fd, buffer, sizeof(buffer), length, receiveTimeNs)) {
         PTPHeader header{};
         if (!parseHeader(buffer, length, header)) continue;
+        // A length that does not fit the type or the datagram, or a timestamp
+        // that is not one: nothing in it can be answered.
+        if (!ptpMessageIsWellFormed(buffer, length)) continue;
         if (header.domainNumber != port_.domainNumber) continue;
         if (header.sourcePortIdentity.clockIdentity == port_.clockIdentity) continue;
 

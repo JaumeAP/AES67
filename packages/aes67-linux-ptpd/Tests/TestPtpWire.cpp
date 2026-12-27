@@ -111,6 +111,76 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     CHECK(read16(message + 52) == 9);
 }
 
+TEST_CASE("The Delay_Resp brings back the request's correctionField") {
+    // sec 11.3.2. A transparent clock added its residence time to the
+    // Delay_Req; the slave can only subtract it if the master returns it.
+    // -2.5 ns, to see the sign and the fraction travel.
+    uint8_t request[kSyncSize];
+    std::memset(request, 0, sizeof(request));
+    request[0] = 0x01;
+    request[1] = 0x02;
+    request[3] = kSyncSize;
+    for (size_t i = 8; i < 13; ++i) request[i] = 0xFF;
+    request[13] = 0xFD;
+    request[14] = 0x80;
+
+    PTPHeader header{};
+    REQUIRE(parseHeader(request, sizeof(request), header));
+    CHECK(header.correctionField == -163840);
+
+    uint8_t message[kDelayRespSize];
+    REQUIRE(buildDelayResp(message, sizeof(message), testPort(), header.sourcePortIdentity,
+                           header.sequenceId, 0, 1, header.correctionField) == kDelayRespSize);
+    CHECK(std::memcmp(message + 8, request + 8, 8) == 0);
+
+    // And with none to return, none is invented.
+    REQUIRE(buildDelayResp(message, sizeof(message), testPort(), header.sourcePortIdentity,
+                           header.sequenceId, 0, 1) == kDelayRespSize);
+    for (size_t i = 8; i < 16; ++i) CHECK(message[i] == 0);
+}
+
+TEST_CASE("A length or a timestamp the standard does not allow is refused") {
+    // Every type this repository reads, by its size in sec 13.
+    const struct {
+        PTPMessageType type;
+        uint8_t length;
+    } types[] = {{PTPMessageType::Sync, 44},        {PTPMessageType::Delay_Req, 44},
+                 {PTPMessageType::Follow_Up, 44},   {PTPMessageType::Delay_Resp, 54},
+                 {PTPMessageType::Pdelay_Req, 54},  {PTPMessageType::Pdelay_Resp, 54},
+                 {PTPMessageType::Pdelay_Resp_FU, 54}, {PTPMessageType::Announce, 64}};
+
+    for (const auto& each : types) {
+        CAPTURE(static_cast<int>(each.type));
+        uint8_t message[80];
+        std::memset(message, 0, sizeof(message));
+        message[0] = static_cast<uint8_t>(each.type);
+        message[3] = each.length;
+
+        CHECK(ptpMessageIsWellFormed(message, each.length));
+        CHECK(ptpMessageIsWellFormed(message, sizeof(message)));  // padded
+        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length - 1U));
+
+        message[3] = static_cast<uint8_t>(each.length - 1);
+        CHECK_FALSE(ptpMessageIsWellFormed(message, sizeof(message)));
+        message[3] = each.length;
+
+        // sec 5.3.3: 999999999 is the last nanosecond there is.
+        message[40] = 0x3B; message[41] = 0x9A; message[42] = 0xC9; message[43] = 0xFF;
+        CHECK(ptpMessageIsWellFormed(message, each.length));
+        message[42] = 0xCA; message[43] = 0x00;
+        CHECK_FALSE(ptpMessageIsWellFormed(message, each.length));
+    }
+}
+
+TEST_CASE("Corrections add up without overflowing and keep their sign") {
+    CHECK(ptpCorrectionToNanoseconds(65536) == 1);
+    CHECK(ptpCorrectionToNanoseconds(-65536) == -1);
+    CHECK(ptpCorrectionToNanoseconds(32768, 32768) == 1);    // two halves
+    CHECK(ptpCorrectionToNanoseconds(-32768, -32768) == -1);
+    CHECK(ptpCorrectionToNanoseconds(INT64_MAX, INT64_MAX) == (INT64_C(1) << 48) - 1);
+    CHECK(ptpCorrectionToNanoseconds(INT64_MIN, INT64_MIN) == -(INT64_C(1) << 48));
+}
+
 TEST_CASE("The Announce carries the dataset a BMCA compares") {
     AnnounceDataset dataset;
     dataset.clockIdentity = testPort().clockIdentity;
