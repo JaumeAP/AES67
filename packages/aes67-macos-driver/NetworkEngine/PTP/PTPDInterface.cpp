@@ -265,6 +265,8 @@ PTPRole PTPDInterface::getRole() const {
 void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     if (!m.valid) {
         clearLock();
+        state_.clockClass.store(m.clockClass);
+        state_.clockAccuracy.store(m.clockAccuracy);
         return;
     }
     onPTPMeasurement(m.offsetFromMasterNs, m.meanPathDelayNs, m.frequencyDriftPpb,

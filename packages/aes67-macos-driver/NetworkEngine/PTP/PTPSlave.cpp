@@ -150,6 +150,7 @@ bool PTPSlave::start() {
         std::lock_guard<std::mutex> lock(masterMutex_);
         foreignMasters_.clear();
         hasMaster_ = false;
+        currentMaster_ = noMaster();
         resetParentState();
     }
     resetPathDelay();
@@ -225,9 +226,26 @@ void PTPSlave::stop() {
 std::string PTPSlave::getGrandmasterID() const {
     std::lock_guard<std::mutex> lock(masterMutex_);
     if (hasMaster_) {
-        return grandmasterIdentity_.toString();
+        return currentMaster_.grandmasterId().toString();
     }
     return "";
+}
+
+uint8_t PTPSlave::getClockClass() const {
+    std::lock_guard<std::mutex> lock(masterMutex_);
+    return currentMaster_.dataset.clockClass;
+}
+
+uint8_t PTPSlave::getClockAccuracy() const {
+    std::lock_guard<std::mutex> lock(masterMutex_);
+    return currentMaster_.dataset.clockAccuracy;
+}
+
+PTPAnnounceData PTPSlave::noMaster() {
+    PTPAnnounceData none{};
+    none.dataset.clockClass = 255;
+    none.dataset.clockAccuracy = 0xFE;
+    return none;
 }
 
 void PTPSlave::setMeasurementCallback(PTPMeasurementCallback cb) {
@@ -252,13 +270,9 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
     {
         std::lock_guard<std::mutex> lock(masterMutex_);
         diag.isConnected = hasMaster_;
-        if (hasMaster_) {
-            diag.masterClockID = grandmasterIdentity_.toString();
-            diag.clockClass = static_cast<int>(currentMaster_.dataset.clockClass);
-            diag.clockAccuracy = static_cast<int>(currentMaster_.dataset.clockAccuracy);
-        } else {
-            diag.masterClockID = "";
-        }
+        diag.masterClockID = hasMaster_ ? currentMaster_.grandmasterId().toString() : "";
+        diag.clockClass = static_cast<int>(currentMaster_.dataset.clockClass);
+        diag.clockAccuracy = static_cast<int>(currentMaster_.dataset.clockAccuracy);
     }
 }
 
@@ -983,6 +997,7 @@ bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
                          now - currentMaster_.lastReceived).count()
                   << "ms" << '\n';
         hasMaster_ = false;
+        currentMaster_ = noMaster();
         resetParentState();
         return true;
     }
@@ -993,7 +1008,7 @@ bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
     // relays another clock from then on.
     const PTPClockIdentity grandmaster = best->grandmasterId();
     if (!hasMaster_ || !sameSource(best->dataset, currentMaster_.dataset) ||
-        grandmaster != grandmasterIdentity_) {
+        grandmaster != currentMaster_.grandmasterId()) {
         std::cout << "[PTPSlave] " << (hasMaster_ ? "Switching to" : "Accepted") << " master: "
                   << grandmaster.toString()
                   << " class=" << static_cast<int>(best->dataset.clockClass)
@@ -1004,10 +1019,7 @@ bool PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
     }
 
     currentMaster_ = *best;
-    grandmasterIdentity_ = grandmaster;
     hasMaster_ = true;
-    clockClass_.store(best->dataset.clockClass, std::memory_order_release);
-    clockAccuracy_.store(best->dataset.clockAccuracy, std::memory_order_release);
     if (config_.followAdvertisedIntervals) {
         advertisedAnnounceIntervalMs_.store(logIntervalToMs(best->logAnnounceInterval),
                                             std::memory_order_relaxed);
@@ -1410,9 +1422,9 @@ void PTPSlave::reportMeasurement(bool valid) {
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> lock(masterMutex_);
-        m.grandmasterID = grandmasterIdentity_;
-        m.clockClass = clockClass_.load(std::memory_order_acquire);
-        m.clockAccuracy = clockAccuracy_.load(std::memory_order_acquire);
+        m.grandmasterID = currentMaster_.grandmasterId();
+        m.clockClass = currentMaster_.dataset.clockClass;
+        m.clockAccuracy = currentMaster_.dataset.clockAccuracy;
     }
     m.valid = valid;
 

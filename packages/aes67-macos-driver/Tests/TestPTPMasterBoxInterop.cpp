@@ -314,6 +314,26 @@ TEST_CASE("A new master's offset is not averaged with the last one's") {
     CHECK(slave.getOffsetNs() == 2000);
 }
 
+TEST_CASE("The quality of a lost master is not reported any more") {
+    PTPSlave slave(boxFacingConfig());
+    const auto describesNobody = [&] {
+        const PTPDiagnostics diag = diagnosticsOf(slave);
+        return slave.getClockClass() == 255 && slave.getClockAccuracy() == 0xFE &&
+               diag.clockClass == 255 && diag.clockAccuracy == 0xFE &&
+               slave.getGrandmasterID().empty() && diag.masterClockID.empty();
+    };
+    CHECK(describesNobody());
+
+    const Message box = announce(kBoxClockId, 6, 128, 128, 0, 0x21);
+    deliverMaster(slave, box);
+    CHECK_FALSE(describesNobody());
+    CHECK(slave.getClockAccuracy() == 0x21);
+
+    // From 255 steps away it is no master (sec 9.3.2.5), and there is no other.
+    deliverGeneral(slave, relayedBy(box, kBoxClockId, 255));
+    CHECK(describesNobody());
+}
+
 TEST_CASE("Whoever takes the measurements is told when their master is gone") {
     // Measurements come with each Sync, and a master that is gone sends none:
     // without this the consumer keeps its lock at the last offset for ever.
@@ -349,6 +369,8 @@ TEST_CASE("Whoever takes the measurements is told when their master is gone") {
     deliverGeneral(slave, relayedBy(announce(kBoxClockId, kClockClassFree), kBoxClockId, 255));
     deliverGeneral(slave, relayedBy(announce(kOtherClockId, kClockClassLocked), kOtherClockId, 255));
     CHECK_FALSE(taken.back().valid);
+    CHECK(taken.back().clockClass == 255);
+    CHECK(taken.back().clockAccuracy == 0xFE);
     CHECK(taken.size() == 11);
     deliverGeneral(slave, announce(kRelay, kClockClassFree));
     CHECK(taken.size() == 11);

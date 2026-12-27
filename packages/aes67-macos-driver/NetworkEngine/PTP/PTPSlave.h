@@ -62,8 +62,10 @@ public:
     int64_t getMeanPathDelayNs() const { return pathDelayNs_.load(std::memory_order_acquire); }
     double getFrequencyDriftPpb() const { return frequencyDriftPpb_.load(std::memory_order_acquire); }
     std::string getGrandmasterID() const;
-    uint8_t getClockClass() const { return clockClass_.load(std::memory_order_acquire); }
-    uint8_t getClockAccuracy() const { return clockAccuracy_.load(std::memory_order_acquire); }
+    /// What the master announces of its grandmaster. With no master, 255 and
+    /// 0xFE: the worst class there is, and accuracy unknown.
+    uint8_t getClockClass() const;
+    uint8_t getClockAccuracy() const;
 
     // What the master says it is doing, in milliseconds, or 0 when it has
     // not said anything usable yet. The sync interval is reporting only --
@@ -239,12 +241,13 @@ private:
 
     // ---- PTP State ----
 
+    /// What a slave with no master reports of one: nothing heard, class 255,
+    /// accuracy unknown.
+    static PTPAnnounceData noMaster();
+
     // Current master (from Announce/BMCA)
     mutable std::mutex masterMutex_;
-    // Value-initialised: read before the first Announce arrives -- which is
-    // exactly the window a slave spends listening -- it would otherwise hold
-    // whatever the allocation did.
-    PTPAnnounceData currentMaster_{};
+    PTPAnnounceData currentMaster_{noMaster()};
     bool hasMaster_{false};
     PTPForeignMasterTable foreignMasters_;   // currentMaster_ is its best
 
@@ -270,11 +273,6 @@ private:
     std::atomic<int64_t> pathDelayNs_{0};
     std::atomic<double> frequencyDriftPpb_{0.0};
     std::atomic<bool> locked_{false};
-    std::atomic<uint8_t> clockClass_{255};
-    std::atomic<uint8_t> clockAccuracy_{0xFE};
-
-    // Grandmaster identity (protected by masterMutex_)
-    PTPClockIdentity grandmasterIdentity_;
 
     // Offset filtering — simple moving average
     static constexpr size_t kOffsetFilterSize = 8;

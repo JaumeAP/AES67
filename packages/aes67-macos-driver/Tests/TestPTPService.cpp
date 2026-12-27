@@ -223,7 +223,11 @@ TEST_CASE("A measurement that is no longer valid takes the lock and the offset a
     REQUIRE(ptp.getState().masterOffsetNs.load() == -4242);
 
     m.valid = false;
+    m.clockClass = 255;
+    m.clockAccuracy = 0xFE;
     ptp.takeMeasurement(m);
+    CHECK(ptp.getState().clockClass.load() == 255);
+    CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
     CHECK_FALSE(ptp.getState().isLocked.load());
     CHECK(ptp.getState().masterOffsetNs.load() == 0);
     CHECK(ptp.getState().offsetNs.load() == 0);
