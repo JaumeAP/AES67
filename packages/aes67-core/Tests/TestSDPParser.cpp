@@ -920,5 +920,348 @@ TEST_CASE("A TTL that is not a number falls back to 32 rather than failing") {
     CHECK(parsed->ttl == 32);
 }
 
+// ===========================================================================
+// What RFC 4566 and RFC 3551 settle and this parser used to guess.
+// ===========================================================================
+
+namespace {
+
+const std::string kSessionHead =
+    "v=0\r\n"
+    "o=- 1 1 IN IP4 192.168.1.50\r\n"
+    "s=Studio A\r\n"
+    "c=IN IP4 239.69.0.1/32\r\n"
+    "t=0 0\r\n";
+
+const std::string kAudio =
+    "m=audio 5004 RTP/AVP 96\r\n"
+    "a=rtpmap:96 L24/48000/8\r\n";
+
+/// A description whose connection line is `connection`, all else being good.
+std::optional<SDPSession> withConnection(const std::string& connection) {
+    return SDPParser::parseString("v=0\r\ns=Studio A\r\n" + connection + "\r\n" + kAudio);
+}
+
+} // namespace
+
+TEST_CASE("An rtpmap that states no channel count means one channel") {
+    // RFC 4566 sec 6: the encoding parameter is the number of channels, and it
+    // "may be omitted if the number of channels is one".
+    const auto mono = SDPParser::parseString(
+        kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000\r\n");
+    REQUIRE(mono.has_value());
+    CHECK(mono->numChannels == 1);
+
+    const auto stereo = SDPParser::parseString(
+        kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\n");
+    REQUIRE(stereo.has_value());
+    CHECK(stereo->numChannels == 2);
+}
+
+TEST_CASE("The first audio media is the stream, whatever else is described") {
+    // Every line of the video belongs to the video, including ones this
+    // parser would refuse if they were the audio's.
+    const std::string video =
+        "m=video 6000 RTP/AVP 112\r\n"
+        "i=Camera\r\n"
+        "c=IN IP4 239.99.99.99/300\r\n"
+        "a=rtpmap:112 raw/90000\r\n"
+        "a=sendonly\r\n"
+        "a=ptime:9\r\n"
+        "a=ts-refclk:ptp=IEEE1588-2008:AA-AA-AA-FF-FE-AA-AA-AA:9\r\n"
+        "a=mediaclk:sender\r\n"
+        "a=mid:V\r\n";
+    const std::string application = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+    const std::string secondAudio =
+        "m=audio 5010 RTP/AVP 97\r\n"
+        "c=IN IP4 239.69.0.9/16\r\n"
+        "a=rtpmap:97 L16/96000/2\r\n";
+
+    std::string sdp;
+    SUBCASE("alone") { sdp = kSessionHead + kAudio; }
+    SUBCASE("video after it") { sdp = kSessionHead + kAudio + video; }
+    SUBCASE("video before it") { sdp = kSessionHead + video + kAudio; }
+    SUBCASE("a media whose format is not a number, before it") {
+        sdp = kSessionHead + application + kAudio;
+    }
+    SUBCASE("a second audio after it") { sdp = kSessionHead + kAudio + secondAudio; }
+    SUBCASE("everything at once") {
+        sdp = kSessionHead + application + video + kAudio + video + secondAudio;
+    }
+
+    const auto session = SDPParser::parseString(sdp);
+    REQUIRE(session.has_value());
+    CHECK(session->mediaType == "audio");
+    CHECK(session->port == 5004);
+    CHECK(session->payloadType == 96);
+    CHECK(session->encoding == "L24");
+    CHECK(session->sampleRate == 48000);
+    CHECK(session->numChannels == 8);
+    CHECK(session->connectionAddress == "239.69.0.1");
+    CHECK(session->ttl == 32);
+    CHECK(session->sessionInfo.empty());
+    CHECK(session->direction == "recvonly");
+    CHECK(session->ptimeUs == 1000);
+    CHECK(session->ptpMasterMAC.empty());
+    CHECK(session->mediaClockType == "direct=0");
+    CHECK(session->customAttributes.count("mid") == 0);
+}
+
+TEST_CASE("The connection address is the audio's own, then the session's") {
+    const std::string noConnection = "v=0\r\ns=Studio A\r\nt=0 0\r\n";
+    const std::string videoWithAddress =
+        "m=video 6000 RTP/AVP 112\r\nc=IN IP4 239.99.99.99/32\r\n";
+
+    // RFC 4566 sec 5.7: the media's line overrides the session's, TTL and all.
+    const auto own = SDPParser::parseString(
+        "v=0\r\ns=Studio A\r\nc=IN IP4 239.69.0.1/16\r\n"
+        "m=audio 5004 RTP/AVP 96\r\nc=IN IP4 239.69.0.2\r\na=rtpmap:96 L24/48000/8\r\n");
+    REQUIRE(own.has_value());
+    CHECK(own->connectionAddress == "239.69.0.2");
+    CHECK(own->ttl == 32);
+
+    // Another media's address is not one to fall back on.
+    CHECK_FALSE(SDPParser::parseString(noConnection + kAudio + videoWithAddress).has_value());
+    CHECK_FALSE(SDPParser::parseString(noConnection + videoWithAddress + kAudio).has_value());
+}
+
+TEST_CASE("A description without an audio media describes no stream") {
+    CHECK_FALSE(SDPParser::parseString(kSessionHead).has_value());
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + "m=video 6000 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\n").has_value());
+}
+
+TEST_CASE("Session-level attributes hold for the stream until its own say otherwise") {
+    const std::string sessionLevel = kSessionHead +
+        "a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n"
+        "a=mediaclk:direct=7\r\n"
+        "a=source-filter: incl IN IP4 239.69.0.1 192.168.1.50\r\n"
+        "a=inactive\r\n";
+
+    const auto inherited = SDPParser::parseString(sessionLevel + kAudio);
+    REQUIRE(inherited.has_value());
+    CHECK(inherited->ptpTraceable);
+    CHECK(inherited->mediaClockType == "direct=7");
+    CHECK(inherited->sourceAddress == "192.168.1.50");
+    CHECK(inherited->direction == "inactive");
+
+    const auto overridden = SDPParser::parseString(
+        sessionLevel + kAudio +
+        "a=ts-refclk:ptp=IEEE1588-2008:00-11-22-FF-FE-33-44-55:5\r\n"
+        "a=mediaclk:direct=9\r\n"
+        "a=source-filter: incl IN IP4 239.69.0.1 192.168.1.51\r\n"
+        "a=sendonly\r\n");
+    REQUIRE(overridden.has_value());
+    // Both forms cannot hold at once, and the traceable one is what
+    // generate() writes when both are set.
+    CHECK_FALSE(overridden->ptpTraceable);
+    CHECK(overridden->ptpMasterMAC == "00-11-22-FF-FE-33-44-55");
+    CHECK(overridden->ptpDomain == 5);
+    CHECK(overridden->mediaClockType == "direct=9");
+    CHECK(overridden->sourceAddress == "192.168.1.51");
+    CHECK(overridden->direction == "sendonly");
+}
+
+TEST_CASE("A second description in the same text does not leak into the first") {
+    const auto session = SDPParser::parseString(
+        kSessionHead + kAudio +
+        "v=0\r\no=- 2 1 IN IP4 192.168.1.99\r\ns=Other\r\nc=IN IP4 239.69.0.9/32\r\n"
+        "t=0 0\r\nm=audio 5010 RTP/AVP 96\r\na=rtpmap:96 L16/48000/2\r\n");
+    REQUIRE(session.has_value());
+    CHECK(session->sessionName == "Studio A");
+    CHECK(session->originAddress == "192.168.1.50");
+    CHECK(session->connectionAddress == "239.69.0.1");
+    CHECK(session->port == 5004);
+}
+
+TEST_CASE("A session with no meaningful name is one space, and is accepted") {
+    // RFC 4566 sec 5.3: "If a session has no meaningful name, the value "s= "
+    // SHOULD be used". An empty s= is the one it rules out.
+    const std::string rest = "c=IN IP4 239.69.0.1/32\r\nt=0 0\r\n" + kAudio;
+
+    const auto nameless = SDPParser::parseString("v=0\r\ns= \r\n" + rest);
+    REQUIRE(nameless.has_value());
+    CHECK(nameless->sessionName == " ");
+    // And it survives being written and read again.
+    SDPSession named = *nameless;
+    named.originAddress = "192.168.1.50";
+    const auto again = SDPParser::parseString(SDPParser::generate(named));
+    REQUIRE(again.has_value());
+    CHECK(again->sessionName == " ");
+
+    CHECK_FALSE(SDPParser::parseString("v=0\r\ns=\r\n" + rest).has_value());
+
+    // A name that is there is still trimmed.
+    const auto padded = SDPParser::parseString("v=0\r\ns= Studio A \r\n" + rest);
+    REQUIRE(padded.has_value());
+    CHECK(padded->sessionName == "Studio A");
+}
+
+TEST_CASE("A connection line yields the address it carries or nothing") {
+    SUBCASE("two spaces between fields do not move the address") {
+        for (const std::string line : {"c=IN  IP4 239.1.1.1/32", "c=IN IP4  239.1.1.1/32",
+                                       "c=  IN   IP4   239.1.1.1/32  "}) {
+            CAPTURE(line);
+            const auto session = withConnection(line);
+            REQUIRE(session.has_value());
+            CHECK(session->connectionType == "IN");
+            CHECK(session->connectionNetwork == "IP4");
+            CHECK(session->connectionAddress == "239.1.1.1");
+        }
+    }
+    SUBCASE("addresses and host names") {
+        for (const std::string address : {"192.168.1.7", "0.0.0.0", "studio.example.com",
+                                          "localhost"}) {
+            CAPTURE(address);
+            const auto session = withConnection("c=IN IP4 " + address);
+            REQUIRE(session.has_value());
+            CHECK(session->connectionAddress == address);
+        }
+        for (const std::string address : {"FF15::101", "::1", "::", "2001:db8:0:0:0:0:0:1",
+                                          "::ffff:192.0.2.1", "studio.example.com"}) {
+            CAPTURE(address);
+            const auto session = withConnection("c=IN IP6 " + address);
+            REQUIRE(session.has_value());
+            CHECK(session->connectionAddress == address);
+        }
+    }
+    SUBCASE("what is not one") {
+        for (const std::string line : {
+                 "c=IN IP4 IP4", "c=IN IP4 256.1.1.1", "c=IN IP4 239.1.1", "c=IN IP4 239.1.1.1.1",
+                 "c=IN IP4 239.1.1.", "c=IN IP4 239.01.1.1", "c=IN IP4 /32", "c=IN IP4 -bad.example",
+                 "c=IN IP4 bad..example", "c=IN IP4 a!b.example", "c=IN IP4 FF15::101",
+                 "c=IN IP6 239.1.1.1", "c=IN IP6 1::2::3", "c=IN IP6 1:2:3", "c=IN IP6 12345::1",
+                 "c=IN IP6 1:2:3:4:5:6:7:8:9", "c=IN IP6 :1", "c=IN IP6 1:",
+                 "c=IN IP5 239.1.1.1", "c=XX IP4 239.1.1.1", "c=IN IP4 239.1.1.1 /32"}) {
+            CAPTURE(line);
+            CHECK_FALSE(withConnection(line).has_value());
+        }
+    }
+}
+
+TEST_CASE("The number after an IPv6 address counts addresses, it is not a TTL") {
+    // RFC 4566 sec 5.7: "IPv6 multicast does not use TTL scoping".
+    const auto session = withConnection("c=IN IP6 FF15::101/3");
+    REQUIRE(session.has_value());
+    CHECK(session->connectionAddress == "FF15::101");
+    CHECK(session->ttl == 32);
+    CHECK(SDPParser::generate(*session).find("c=IN IP6 FF15::101\r\n") != std::string::npos);
+}
+
+TEST_CASE("An origin line is read by its fields, not by its spaces") {
+    const std::string rest = "s=Studio A\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\n" + kAudio;
+
+    const auto spaced = SDPParser::parseString(
+        "v=0\r\no=-  7 8  IN IP4  192.168.1.50\r\n" + rest);
+    REQUIRE(spaced.has_value());
+    CHECK(spaced->originUsername == "-");
+    CHECK(spaced->sessionID == 7);
+    CHECK(spaced->sessionVersion == 8);
+    CHECK(spaced->originNetworkType == "IN");
+    CHECK(spaced->originAddressType == "IP4");
+    CHECK(spaced->originAddress == "192.168.1.50");
+
+    CHECK_FALSE(SDPParser::parseString(
+        "v=0\r\no=- 7 8 IN IP4 IP4\r\n" + rest).has_value());
+    CHECK_FALSE(SDPParser::parseString(
+        "v=0\r\no=- 7 8 IN IP4 192.168.1.500\r\n" + rest).has_value());
+    CHECK_FALSE(SDPParser::parseString(
+        "v=0\r\no=- 7 8 IP4 IN 192.168.1.50\r\n" + rest).has_value());
+}
+
+TEST_CASE("A dynamic payload type says nothing without its rtpmap") {
+    // RFC 3551 sec 3 and 6: 96-127 are bound to an encoding by the description
+    // and by nothing else.
+    const auto media = [](const std::string& lines) {
+        return SDPParser::parseString(kSessionHead + lines);
+    };
+    CHECK_FALSE(media("m=audio 5004 RTP/AVP 96\r\n").has_value());
+    CHECK_FALSE(media("m=audio 5004 RTP/AVP 97\r\n").has_value());
+    CHECK_FALSE(media("m=audio 5004 RTP/AVP 127\r\n").has_value());
+    // Somebody else's rtpmap is not this one's.
+    CHECK_FALSE(media("m=audio 5004 RTP/AVP 96\r\na=rtpmap:97 L24/48000/2\r\n").has_value());
+    // Nor is one that came before any media.
+    CHECK_FALSE(media("a=rtpmap:97 L24/48000/2\r\nm=audio 5004 RTP/AVP 97\r\n").has_value());
+    // A static type of another encoding is not L24 either: 0 is PCMU.
+    CHECK_FALSE(media("m=audio 5004 RTP/AVP 0\r\n").has_value());
+}
+
+TEST_CASE("The two static linear types need no rtpmap") {
+    // RFC 3551 table 4: 10 is L16/44100/2 and 11 is L16/44100/1.
+    const auto stereo = SDPParser::parseString(kSessionHead + "m=audio 5004 RTP/AVP 10\r\n");
+    REQUIRE(stereo.has_value());
+    CHECK(stereo->payloadType == 10);
+    CHECK(stereo->encoding == "L16");
+    CHECK(stereo->sampleRate == 44100);
+    CHECK(stereo->numChannels == 2);
+
+    const auto mono = SDPParser::parseString(kSessionHead + "m=audio 5004 RTP/AVP 11\r\n");
+    REQUIRE(mono.has_value());
+    CHECK(mono->encoding == "L16");
+    CHECK(mono->sampleRate == 44100);
+    CHECK(mono->numChannels == 1);
+}
+
+TEST_CASE("A number that does not fit its field is refused, never wrapped") {
+    const auto ttl = [](const std::string& suffix) {
+        return withConnection("c=IN IP4 239.1.1.1/" + suffix);
+    };
+    REQUIRE(ttl("255").has_value());
+    CHECK(ttl("255")->ttl == 255);
+    REQUIRE(ttl("16/4").has_value());
+    CHECK(ttl("16/4")->ttl == 16);
+    for (const std::string bad : {"256", "288", "-1", "99999999999999999999", "16x", "16/x"}) {
+        CAPTURE(bad);
+        CHECK_FALSE(ttl(bad).has_value());
+    }
+
+    const auto media = [](const std::string& port, const std::string& type,
+                          const std::string& format) {
+        return SDPParser::parseString(kSessionHead + "m=audio " + port + " RTP/AVP " + type +
+                                      "\r\na=rtpmap:96 " + format + "\r\n");
+    };
+    REQUIRE(media("5004", "96", "L24/48000/2").has_value());
+    // RFC 4566 sec 5.14: <port>/<number of ports>.
+    REQUIRE(media("5004/2", "96", "L24/48000/2").has_value());
+    CHECK(media("5004/2", "96", "L24/48000/2")->port == 5004);
+
+    for (const std::string port : {"65536", "70000", "-1", "+5004", "5004x", "0x138C",
+                                   "4294972300", "5004/x"}) {
+        CAPTURE(port);
+        CHECK_FALSE(media(port, "96", "L24/48000/2").has_value());
+    }
+    for (const std::string type : {"128", "352", "96x", "+96", "4294967392"}) {
+        CAPTURE(type);
+        CHECK_FALSE(media("5004", type, "L24/48000/2").has_value());
+    }
+    // 4295015296 is 2^32 + 48000.
+    for (const std::string format : {"L24/4295015296/2", "L24/-48000/2", "L24/48000x/2",
+                                     "L24/48000/0", "L24/48000/65538", "L24/48000/-2",
+                                     "L24/48000/2x", "L24/48000/99999999999999999999"}) {
+        CAPTURE(format);
+        CHECK_FALSE(media("5004", "96", format).has_value());
+    }
+    // The payload type an rtpmap names is a number too: 352 is not 96.
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + kAudio + "a=rtpmap:352 L16/48000/2\r\n").has_value());
+    // 4294967296 used to come out as "no framecount".
+    CHECK_FALSE(SDPParser::parseString(
+        kSessionHead + kAudio + "a=framecount:4294967296\r\n").has_value());
+}
+
+TEST_CASE("Encoding names are compared without regard to case") {
+    // RFC 4855 sec 3. What comes out is the one spelling the rest of the
+    // program compares against.
+    for (const auto& [written, canonical] :
+         std::vector<std::pair<std::string, std::string>>{
+             {"l24", "L24"}, {"l16", "L16"}, {"am824", "AM824"}, {"L24", "L24"}}) {
+        CAPTURE(written);
+        const auto session = SDPParser::parseString(
+            kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 " + written + "/48000/2\r\n");
+        REQUIRE(session.has_value());
+        CHECK(session->encoding == canonical);
+    }
+}
+
 } // namespace Tests
 } // namespace AES67

@@ -112,7 +112,10 @@ StreamID StreamManager::addStream(const SDPSession& sdp) {
     return addStream(sdp, *optMapping);
 }
 
-StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping) {
+StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping) {
+    SDPSession sdp = session;
+    sdp.sessionName = localNameFor(session);
+
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
     // Validate stream can be added
@@ -739,7 +742,7 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
         !autoSinkFollowEnabled_.load(std::memory_order_relaxed)) {
         return 0;
     }
-    if (announced.sessionName.empty()) return 0;
+    if (!announced.isNamed()) return 0;
 
     struct Pending {
         StreamID id;

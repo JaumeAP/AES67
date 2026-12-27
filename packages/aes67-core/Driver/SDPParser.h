@@ -100,6 +100,11 @@ struct SDPSession {
     std::string direction{"recvonly"};  // sendonly, recvonly, sendrecv, inactive
     std::map<std::string, std::string> customAttributes;
 
+    /// Whether the name says which session this is. RFC 4566 sec 5.3 writes
+    /// "s= " for a session with no meaningful name, and sessionName keeps that
+    /// space as received; two sessions that both have it are not the same one.
+    bool isNamed() const { return sessionName.find_first_not_of(' ') != std::string::npos; }
+
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;
@@ -122,6 +127,22 @@ public:
     // Parse SDP from string
     //
     static std::optional<SDPSession> parseString(const std::string& sdp);
+
+    /// The lines of `sdp` that describe the stream this driver would open: the
+    /// session-level ones and those of the first audio media, in order.
+    ///
+    /// Any other media goes with all its lines, wherever it stands -- the
+    /// address on a video's c= is the video's (RFC 4566 sec 5.7) -- and so does
+    /// a second description after the first. No m= among the result means that
+    /// no audio is described.
+    ///
+    /// Public because SAPListener lists descriptions parseString() refuses,
+    /// and what it lists them under has to be the same stream.
+    static std::vector<std::string> streamLines(const std::string& sdp);
+
+    /// Reads the value of a c= line. False unless it is exactly the three
+    /// fields RFC 4566 sec 5.7 gives it, naming an address that can be one.
+    static bool parseConnectionLine(const std::string& line, SDPSession& session);
 
     //
     // Generate SDP string from session
@@ -180,7 +201,6 @@ public:
 private:
     // Parsing helper functions
     static bool parseOriginLine(const std::string& line, SDPSession& session);
-    static bool parseConnectionLine(const std::string& line, SDPSession& session);
     static bool parseTimingLine(const std::string& line, SDPSession& session);
     static bool parseMediaLine(const std::string& line, SDPSession& session);
     static bool parseAttributeLine(const std::string& line, SDPSession& session);

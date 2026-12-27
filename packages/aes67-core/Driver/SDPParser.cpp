@@ -33,6 +33,114 @@ std::string formatPTimeMs(uint32_t ptimeUs) {
     return out;
 }
 
+/// The fields of an SDP value. RFC 4566 separates them with one space, and a
+/// writer that used two has still written the same fields: splitting on every
+/// space made an empty one of the gap and moved the rest along, which is how
+/// "c=IN  IP4 239.1.1.1" came to name the address "IP4".
+std::vector<std::string> fieldsOf(const std::string& value) {
+    std::istringstream stream(value);
+    std::vector<std::string> fields;
+    std::string field;
+    while (stream >> field) fields.push_back(field);
+    return fields;
+}
+
+bool allDigits(const std::string& text) {
+    return !text.empty() && text.find_first_not_of("0123456789") == std::string::npos;
+}
+
+/// A decimal number no greater than `max`, or nothing. The std::sto* family
+/// takes a sign, leading blanks and trailing rubbish, and what it returns is
+/// then narrowed: a TTL of 288 became 32 and a rate of 2^32 + 48000 became
+/// 48000.
+std::optional<uint64_t> parseDecimal(const std::string& text, uint64_t max) {
+    if (!allDigits(text)) return std::nullopt;
+    uint64_t value = 0;
+    for (const char c : text) {
+        const uint64_t digit = static_cast<uint64_t>(c - '0');
+        if (value > (max - digit) / 10) return std::nullopt;
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+std::vector<std::string> splitOn(const std::string& text, char separator) {
+    std::vector<std::string> parts(1);
+    for (const char c : text) {
+        if (c == separator) parts.emplace_back();
+        else parts.back() += c;
+    }
+    return parts;
+}
+
+// The three address forms, read by hand: this file is part of the
+// platform-free core, and inet_pton would drag a socket header in.
+
+bool isIPv4Literal(const std::string& text) {
+    const auto octets = splitOn(text, '.');
+    // A leading zero is refused with the rest: RFC 4566's grammar has none,
+    // and inet_addr() would read the octet in base eight.
+    return octets.size() == 4 && std::all_of(octets.begin(), octets.end(), [](const auto& o) {
+        return parseDecimal(o, 255).has_value() && (o.size() == 1 || o[0] != '0');
+    });
+}
+
+bool isIPv6Literal(const std::string& text) {
+    // Sixteen-bit groups on one side of a "::", or -1 for what is not groups.
+    const auto countGroups = [](const std::string& side, bool last) {
+        if (side.empty()) return 0;
+        const auto groups = splitOn(side, ':');
+        int count = 0;
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const std::string& group = groups[i];
+            if (last && i + 1 == groups.size() && isIPv4Literal(group)) {
+                count += 2;
+                continue;
+            }
+            if (group.empty() || group.size() > 4 ||
+                group.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+                return -1;
+            }
+            ++count;
+        }
+        return count;
+    };
+
+    const size_t gap = text.find("::");
+    if (gap == std::string::npos) return countGroups(text, true) == 8;
+    const int before = countGroups(text.substr(0, gap), false);
+    const int after = countGroups(text.substr(gap + 2), true);
+    return before >= 0 && after >= 0 && before + after <= 7;
+}
+
+bool isHostName(const std::string& text) {
+    // Four characters at least is RFC 4566's own rule for a FQDN, and it is
+    // what keeps a stray "IP4" from being one.
+    if (text.size() < 4 || text.size() > 255) return false;
+    auto labels = splitOn(text, '.');
+    if (labels.back().empty()) labels.pop_back();  // a rooted name
+    // A name whose last label is a number is a broken IPv4 address.
+    if (labels.empty() || allDigits(labels.back())) return false;
+    return std::all_of(labels.begin(), labels.end(), [](const std::string& label) {
+        // The underscore is no part of a host name and is common in them.
+        return !label.empty() && label.size() <= 63 && label.front() != '-' &&
+               label.back() != '-' &&
+               label.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                                       "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                       "0123456789-_") == std::string::npos;
+    });
+}
+
+/// Whether <nettype> <addrtype> <address>, as c= and o= both write them, name
+/// an address. "IN" with IP4 or IP6 is all RFC 4566 defines.
+bool isInternetAddress(const std::string& netType, const std::string& addrType,
+                       const std::string& address) {
+    if (netType != "IN") return false;
+    if (addrType == "IP4") return isIPv4Literal(address) || isHostName(address);
+    if (addrType == "IP6") return isIPv6Literal(address) || isHostName(address);
+    return false;
+}
+
 } // namespace
 
 
@@ -89,11 +197,42 @@ std::optional<SDPSession> SDPParser::parseFile(const std::string& filepath) {
     return parseString(buffer.str());
 }
 
+std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
+    enum class Section { Session, Audio, Other };
+    Section section = Section::Session;
+    bool haveAudio = false;
+    bool haveVersion = false;
+    bool haveOrigin = false;
+
+    std::vector<std::string> kept;
+    for (std::string& line : splitLines(sdp)) {
+        const char type = line.size() >= 2 && line[1] == '=' ? line[0] : '\0';
+
+        // v= and o= belong before any media, so one of them again after a
+        // media opens another description. It is not this one's to read.
+        if (type == 'v' || type == 'o') {
+            bool& have = type == 'v' ? haveVersion : haveOrigin;
+            if (have && section != Section::Session) break;
+            have = true;
+        }
+
+        if (type == 'm') {
+            const auto fields = fieldsOf(line.substr(2));
+            const bool audio = !fields.empty() && fields[0] == "audio" && !haveAudio;
+            section = audio ? Section::Audio : Section::Other;
+            haveAudio = haveAudio || audio;
+        }
+        if (section != Section::Other) kept.push_back(std::move(line));
+    }
+    return kept;
+}
+
 std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     SDPSession session;
-    auto lines = splitLines(sdp);
+    bool inMedia = false;
+    bool mediaNamedClock = false;
 
-    for (const auto& line : lines) {
+    for (const auto& line : streamLines(sdp)) {
         if (line.empty() || line[0] == '#') {
             continue;  // Skip empty lines and comments
         }
@@ -125,6 +264,13 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
 
             case 's':  // Session name
                 session.sessionName = trim(value);
+                // RFC 4566 sec 5.3: a session with no meaningful name is
+                // written "s= ", and an empty s= is what it MUST NOT be. The
+                // space is the value, so it is kept; see SDPSession::isNamed().
+                if (session.sessionName.empty() &&
+                    value.find_first_not_of(' ') == std::string::npos) {
+                    session.sessionName = value;
+                }
                 break;
 
             case 'i':  // Session information
@@ -147,9 +293,21 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
                 if (!parseMediaLine(value, session)) {
                     return std::nullopt;
                 }
+                inMedia = true;
                 break;
 
             case 'a':  // Attribute
+                // The media's own reference clock replaces the session's
+                // rather than adding to it (RFC 7273 sec 4). It takes three
+                // fields to hold one, and a named grandmaster over a traceable
+                // one left both standing.
+                if (inMedia && !mediaNamedClock && value.rfind("ts-refclk:", 0) == 0) {
+                    const SDPSession unset;
+                    session.ptpDomain = unset.ptpDomain;
+                    session.ptpMasterMAC = unset.ptpMasterMAC;
+                    session.ptpTraceable = unset.ptpTraceable;
+                    mediaNamedClock = true;
+                }
                 if (!parseAttributeLine(value, session)) {
                     return std::nullopt;
                 }
@@ -161,8 +319,9 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
         }
     }
 
-    // Validate parsed session
-    if (!session.isValid()) {
+    // Validate parsed session. Without an audio media everything the stream is
+    // made of is still this struct's defaults, which nobody described.
+    if (!inMedia || !session.isValid()) {
         return std::nullopt;
     }
 
@@ -188,8 +347,8 @@ int parseDomainOr(const std::string& text, int fallback) {
 
 bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
     // Format: o=<username> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
-    auto parts = splitString(line, ' ');
-    if (parts.size() < 6) {
+    const auto parts = fieldsOf(line);
+    if (parts.size() != 6 || !isInternetAddress(parts[3], parts[4], parts[5])) {
         return false;
     }
 
@@ -212,28 +371,39 @@ bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
 bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session) {
     // Format: c=<nettype> <addrtype> <connection-address>
     // Example: c=IN IP4 239.69.83.171/32
-    auto parts = splitString(line, ' ');
-    if (parts.size() < 3) {
+    const auto parts = fieldsOf(line);
+    if (parts.size() != 3) {
         return false;
     }
 
+    // <address>, with /<ttl>[/<count>] after an IPv4 multicast one and
+    // /<count> after an IPv6 one, which has no TTL (RFC 4566 sec 5.7).
+    const auto pieces = splitOn(parts[2], '/');
+    if (!isInternetAddress(parts[0], parts[1], pieces[0])) {
+        return false;
+    }
+
+    const bool hasTtl = parts[1] == "IP4";
+    // Back to the default first: this line may be overriding the session's,
+    // and the TTL that went with the other address goes with it.
+    uint8_t ttl = SDPSession{}.ttl;
+    size_t countAt = 1;
+    if (hasTtl && pieces.size() > 1) {
+        const auto stated = parseDecimal(pieces[1], 255);
+        if (stated) {
+            ttl = static_cast<uint8_t>(*stated);
+        } else if (pieces[1].find_first_of("0123456789") != std::string::npos) {
+            return false;  // a number, and not one a TTL can be
+        }
+        countAt = 2;
+    }
+    if (pieces.size() > countAt + 1) return false;
+    if (pieces.size() > countAt && !parseDecimal(pieces[countAt], UINT32_MAX)) return false;
+
     session.connectionType = parts[0];
     session.connectionNetwork = parts[1];
-
-    const std::string& addrPart = parts[2];
-
-    // Handle multicast with TTL: address/ttl
-    auto slashPos = addrPart.find('/');
-    if (slashPos != std::string::npos) {
-        session.connectionAddress = addrPart.substr(0, slashPos);
-        try {
-            session.ttl = std::stoi(addrPart.substr(slashPos + 1));
-        } catch (...) {
-            session.ttl = 32;  // Default TTL
-        }
-    } else {
-        session.connectionAddress = addrPart;
-    }
+    session.connectionAddress = pieces[0];
+    session.ttl = ttl;
 
     return true;
 }
@@ -258,7 +428,7 @@ bool SDPParser::parseTimingLine(const std::string& line, SDPSession& session) {
 bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     // Format: m=<media> <port> <proto> <fmt> ...
     // Example: m=audio 5004 RTP/AVP 96
-    auto parts = splitString(line, ' ');
+    const auto parts = fieldsOf(line);
     if (parts.size() < 4) {
         return false;
     }
@@ -269,22 +439,34 @@ bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     // and an unchecked assignment is a silent reduction modulo the width:
     // "m=audio 70000" became port 4464 and a payload type of 353 became 97.
     // A description this cannot represent is one this does not accept.
-    try {
-        const int port = std::stoi(parts[1]);
-        if (port < 0 || port > 65535) return false;
-        session.port = static_cast<uint16_t>(port);
-    } catch (...) {
+    //
+    // The port may be <port>/<number of ports> (RFC 4566 sec 5.14): several
+    // streams on consecutive ports, of which this takes the first.
+    const auto portParts = splitOn(parts[1], '/');
+    const auto port = parseDecimal(portParts[0], 65535);
+    if (!port || portParts.size() > 2 ||
+        (portParts.size() == 2 && !parseDecimal(portParts[1], 65535))) {
         return false;
     }
+    session.port = static_cast<uint16_t>(*port);
 
     session.transport = parts[2];
 
-    try {
-        const int payloadType = std::stoi(parts[3]);
-        if (payloadType < 0 || payloadType > 127) return false; // RFC 3550 sec 5.1
-        session.payloadType = static_cast<uint8_t>(payloadType);
-    } catch (...) {
-        return false;
+    const auto payloadType = parseDecimal(parts[3], 127); // RFC 3550 sec 5.1
+    if (!payloadType) return false;
+    session.payloadType = static_cast<uint8_t>(*payloadType);
+
+    // What the payload type says on its own. RFC 3551 table 4 fixes two linear
+    // formats, which need no a=rtpmap. A dynamic type (96-127) says nothing
+    // until its a=rtpmap does (sec 3), and any other static type is not linear
+    // PCM: the encoding is left empty for the rtpmap to fill, and validation
+    // refuses the description if none did. It used to stay at this struct's
+    // defaults, so an unexplained payload type was opened as L24/48000/2.
+    session.encoding.clear();
+    if (session.payloadType == 10 || session.payloadType == 11) {
+        session.encoding = "L16";
+        session.sampleRate = 44100;
+        session.numChannels = session.payloadType == 10 ? 2 : 1;
     }
 
     return true;
@@ -329,7 +511,7 @@ bool SDPParser::parseAttributeLine(const std::string& line, SDPSession& session)
 bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& session) {
     // Format: <payload type> <encoding name>/<clock rate>/<encoding params>
     // Example: 96 L24/48000/2
-    auto parts = splitString(value, ' ');
+    const auto parts = fieldsOf(value);
     if (parts.size() < 2) {
         return false;
     }
@@ -342,21 +524,18 @@ bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& sessi
     // The whole line is validated first, and only then does it get to say
     // whether it applies here: a malformed record fails the description
     // whatever format it describes.
-    int linePayloadType = 0;
-    uint32_t sampleRate = 0;
-    uint16_t numChannels = session.numChannels;
-    try {
-        linePayloadType = std::stoi(parts[0]);
-        sampleRate = static_cast<uint32_t>(std::stoul(formatParts[1]));
-        if (formatParts.size() >= 3) {
-            // Narrows into uint16_t, and a channel count of 0 or one that does
-            // not fit is not a stream anything here can carry.
-            const long channels = std::stol(formatParts[2]);
-            if (channels < 1 || channels > 65535) return false;
-            numChannels = static_cast<uint16_t>(channels);
-        }
-    } catch (...) {
-        return false;
+    const auto linePayloadType = parseDecimal(parts[0], 127);
+    const auto sampleRate = parseDecimal(formatParts[1], UINT32_MAX);
+    if (!linePayloadType || !sampleRate) return false;
+
+    // RFC 4566 sec 6: the channel count may be omitted when it is one.
+    uint16_t numChannels = 1;
+    if (formatParts.size() >= 3) {
+        // Narrows into uint16_t, and a channel count of 0 or one that does
+        // not fit is not a stream anything here can carry.
+        const auto channels = parseDecimal(formatParts[2], 65535);
+        if (!channels || *channels == 0) return false;
+        numChannels = static_cast<uint16_t>(*channels);
     }
 
     // parts[0] is the payload type this line describes, and it used to be
@@ -371,11 +550,19 @@ bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& sessi
     //
     // m= is parsed before its attributes (parse() walks the description in
     // order and a=rtpmap belongs to the media section above it), so
-    // session.payloadType is the selected format by the time this runs.
-    if (linePayloadType != static_cast<int>(session.payloadType)) return true;
+    // session.payloadType is the selected format by the time this runs. One
+    // that comes before any m= describes no media; whatever it sets here, the
+    // m= line sets again.
+    if (*linePayloadType != session.payloadType) return true;
 
+    // Encoding names are case-insensitive (RFC 4855 sec 3). The ones known
+    // here are kept in the one spelling everything else compares against.
     session.encoding = formatParts[0];
-    session.sampleRate = sampleRate;
+    std::string upper = formatParts[0];
+    std::transform(upper.begin(), upper.end(), upper.begin(),
+                   [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    if (upper == "L16" || upper == "L24" || upper == "AM824") session.encoding = upper;
+    session.sampleRate = static_cast<uint32_t>(*sampleRate);
     session.numChannels = numChannels;
 
     return true;
@@ -403,7 +590,11 @@ bool SDPParser::parsePTimeAttribute(const std::string& value, SDPSession& sessio
 
 bool SDPParser::parseFrameCountAttribute(const std::string& value, SDPSession& session) {
     try {
-        session.framecount = std::stoul(value);
+        // Not parseDecimal: a range, "64-192", is written in the wild, and its
+        // first number is the one used.
+        const unsigned long framecount = std::stoul(value);
+        if (framecount > UINT32_MAX) return false;
+        session.framecount = static_cast<uint32_t>(framecount);
         return true;
     } catch (...) {
         return false;
@@ -586,7 +777,9 @@ std::string SDPParser::generateConnectionLine(const SDPSession& session) {
          << " " << session.connectionNetwork
          << " " << session.connectionAddress;
 
-    if (session.ttl != 0) {
+    // Not after an IPv6 address, where the number would be a count of
+    // addresses (RFC 4566 sec 5.7).
+    if (session.ttl != 0 && session.connectionNetwork != "IP6") {
         line << "/" << static_cast<int>(session.ttl);
     }
 

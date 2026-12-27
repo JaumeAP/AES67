@@ -98,6 +98,20 @@ TEST_CASE("One session heard two ways is one entry that knows both") {
     CHECK(directory.sessions().front().sources.size() == 2);
 }
 
+TEST_CASE("A session with no name is listed by where its audio is") {
+    // RFC 4566 sec 5.3 writes "s= " for a session with no meaningful name, and
+    // a list entry called " " is a blank row nobody can tell from the next.
+    SessionDirectory directory;
+    directory.offer(entry(kSdp, DiscoverySource::SAP, " "));
+    CHECK(directory.sessions().front().sessionName == "239.69.0.1:5004");
+
+    // A route that knows a name supplies it, and one that does not leaves it.
+    directory.offer(entry(kSdp, DiscoverySource::RTSP, "Studio Mic 1"));
+    CHECK(directory.sessions().front().sessionName == "Studio Mic 1");
+    directory.offer(entry(kSdp, DiscoverySource::SAP, " "));
+    CHECK(directory.sessions().front().sessionName == "Studio Mic 1");
+}
+
 TEST_CASE("Two different sessions stay two") {
     SessionDirectory directory;
     DiscoveredSessionEntry second = entry(kSdp, DiscoverySource::SAP, "Studio Mic 2");

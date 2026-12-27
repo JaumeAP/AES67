@@ -77,6 +77,16 @@ TEST_CASE("The fields a receiver has to act on survive the parse") {
     }
 }
 
+TEST_CASE("Of two redundant legs, the first one is the stream, whole") {
+    // daemon-06 is a DUP group: the same audio on two ports from two sources.
+    // The second leg used to overwrite the first one's fields.
+    const auto session = AES67::SDPParser::parseString(readFixture("daemon-06.sdp"));
+    REQUIRE(session.has_value());
+    CHECK(session->port == 5004);
+    CHECK(session->sourceAddress == "192.168.1.17");
+    CHECK(session->customAttributes.at("mid") == "1");
+}
+
 TEST_CASE("Re-generating a parsed session produces something parseable") {
     // A parser that reads a description and writes one that cannot be read
     // back is half a parser, and the failure only shows when another device

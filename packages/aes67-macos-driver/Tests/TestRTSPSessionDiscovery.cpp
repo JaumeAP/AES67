@@ -89,6 +89,19 @@ TEST_CASE("A resolved service is described and becomes a session") {
     CHECK(result.entry.identity == SessionDirectory::identityOf(kSdp, "239.69.0.1", 5004));
 }
 
+TEST_CASE("A description with no meaningful name is listed under the service's") {
+    // "s= ", RFC 4566 sec 5.3. The service that was asked does have a name.
+    const RTSPSessionDiscovery::DescribeResult result = RTSPSessionDiscovery::describe(
+        resolvedService(), [](const std::string&, std::string&) {
+            std::string sdp = kSdp;
+            const std::string named = "s=Studio Mic 1";
+            sdp.replace(sdp.find(named), named.size(), "s= ");
+            return sdp;
+        });
+    REQUIRE(result.ok);
+    CHECK(result.entry.sessionName == "Studio Mic 1");
+}
+
 TEST_CASE("A service nobody can describe is not listed") {
     const RTSPSessionDiscovery::DescribeResult refused =
         RTSPSessionDiscovery::describe(resolvedService(), &answersWithNothing);

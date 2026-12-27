@@ -445,6 +445,11 @@ TEST_CASE("Sink Follow Not Bound") {
     // Empty announced name -> never binds.
     SDPSession nameless = stored; nameless.sessionName = ""; nameless.port = 7000;
     CHECK(StreamManager::evaluateSinkFollow(stored, nameless) == SFD::NotBound);
+    // Nor does the one space RFC 4566 sec 5.3 writes for "no meaningful name":
+    // two sessions that both have none are not thereby the same one.
+    SDPSession storedBlank = stored; storedBlank.sessionName = " ";
+    SDPSession blank = nameless; blank.sessionName = " ";
+    CHECK(StreamManager::evaluateSinkFollow(storedBlank, blank) == SFD::NotBound);
 
     // Same name but a different unicast source when both are known.
     SDPSession otherSender = stored;
@@ -623,6 +628,30 @@ TEST_CASE("An Accepted Update Commits To Both The Mapper And The Stream") {
     REQUIRE(after.has_value());
     CHECK(after->deviceChannelStart == moved.deviceChannelStart);
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
+    // RFC 4566 sec 5.3 writes "s= " for those. The driver finds, removes and
+    // re-points a stream by name, so two called " " would be one to it.
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+
+    SDPSession first = createTestSDP(" ", 5004, 2, 48000);
+    first.connectionAddress = "239.69.7.1";
+    SDPSession second = first;
+    second.connectionAddress = "239.69.7.2";
+    REQUIRE_FALSE(fixture.manager.addStream(first).isNull());
+    REQUIRE_FALSE(fixture.manager.addStream(second).isNull());
+
+    std::set<std::string> names;
+    for (const StreamInfo& info : fixture.manager.getActiveStreams()) names.insert(info.name);
+    CHECK(names == std::set<std::string>{"239.69.7.1:5004", "239.69.7.2:5004"});
+    for (const SDPSession& session : fixture.manager.getReceiveSessions()) {
+        CHECK(names.count(session.sessionName) == 1);
+    }
+
+    // One that has a name keeps it.
+    CHECK(StreamManager::localNameFor(createTestSDP("Cam1", 5004, 2, 48000)) == "Cam1");
 }
 
 TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {

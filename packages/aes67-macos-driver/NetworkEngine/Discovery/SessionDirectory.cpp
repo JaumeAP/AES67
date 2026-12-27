@@ -44,6 +44,12 @@ std::vector<std::string> originFields(const std::string& sdp) {
     return {};
 }
 
+/// Whether a name says anything: not empty, and not the one space RFC 4566
+/// SS 5.3 writes for a session with no meaningful name.
+bool isMeaningful(const std::string& name) {
+    return name.find_first_not_of(' ') != std::string::npos;
+}
+
 } // namespace
 
 std::string SessionDirectory::identityOf(const std::string& sdp,
@@ -79,7 +85,7 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         if (!entry.sessionDescription.empty()) {
             existing.sessionDescription = entry.sessionDescription;
         }
-        if (!entry.sessionName.empty())      existing.sessionName = entry.sessionName;
+        if (isMeaningful(entry.sessionName)) existing.sessionName = entry.sessionName;
         if (!entry.multicastAddress.empty()) existing.multicastAddress = entry.multicastAddress;
         if (entry.port != 0)                 existing.port = entry.port;
         if (!entry.sourceAddress.empty())    existing.sourceAddress = entry.sourceAddress;
@@ -90,6 +96,11 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
     DiscoveredSessionEntry fresh = entry;
     fresh.identity = identity;
     fresh.lastSeen = now;
+    // This list is what a person picks from, and nameless rows cannot be told
+    // apart; where the audio is can.
+    if (!isMeaningful(fresh.sessionName) && !fresh.multicastAddress.empty()) {
+        fresh.sessionName = fresh.multicastAddress + ":" + std::to_string(fresh.port);
+    }
     entries_.push_back(std::move(fresh));
 }
 

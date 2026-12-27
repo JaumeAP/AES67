@@ -173,6 +173,15 @@ public:
     /// Add an RX stream with explicit channel mapping.
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping);
 
+    /// The name a stream goes by here: its session's, or where it listens when
+    /// the session has none ("s= ", RFC 4566 sec 5.3). Streams are looked up,
+    /// listed and given their NMOS ids by name, and a blank one shared by two
+    /// of them would remove or re-point the wrong one.
+    static std::string localNameFor(const SDPSession& sdp) {
+        return sdp.isNamed() ? sdp.sessionName
+                             : sdp.connectionAddress + ":" + std::to_string(sdp.port);
+    }
+
     /// Import an RX stream from an SDP file on disk.
     StreamID importSDPFile(const std::string& filepath);
 
@@ -325,7 +334,7 @@ public:
                                                  const SDPSession& announced) {
         // Defined inline so it can be unit-tested without linking the rest of
         // StreamManager (receivers, sockets, PTP).
-        if (announced.sessionName.empty() ||
+        if (!announced.isNamed() ||
             stored.sessionName != announced.sessionName) {
             return SinkFollowDecision::NotBound;
         }
