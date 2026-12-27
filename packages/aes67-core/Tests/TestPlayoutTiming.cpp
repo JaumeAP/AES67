@@ -253,6 +253,63 @@ TEST_CASE("The room is what the reads need, however large the ring") {
     CHECK(guard.next(2016, 48).drop);
 }
 
+namespace {
+
+/// A guard and the ring it looks after, written 48 frames at a time.
+struct GuardedRing {
+    RingGuard guard{8192};
+    size_t level{0};
+
+    bool write() {
+        const RingGuard::Step step = guard.next(level, 48);
+        level += step.silence + (step.drop ? 0 : 48);
+        return !step.drop;
+    }
+    /// One read of `frames`, of which something is left behind.
+    void read(size_t frames) {
+        while (level < frames + 96) REQUIRE(write());
+        level -= frames;
+    }
+    /// How much is in the ring when a packet is first left out.
+    size_t fill() {
+        while (write()) {}
+        return level;
+    }
+};
+
+} // namespace
+
+TEST_CASE("A reader that stalls once does not enlarge the room") {
+    // Three reads of 512 between two packets, as one that was held up makes.
+    GuardedRing ring;
+    for (const size_t frames : {512, 512, 1536, 512, 512}) ring.read(frames);
+    CHECK(ring.fill() <= 2048);
+
+    // The same from the start, and one or two reads in turn between packets.
+    GuardedRing early;
+    for (const size_t frames : {1536, 512, 512}) early.read(frames);
+    CHECK(early.fill() <= 2048);
+    GuardedRing uneven;
+    for (const size_t frames : {128, 256, 128, 256, 128}) uneven.read(frames);
+    CHECK(uneven.fill() <= 2048);
+
+    // A size that comes again is how much the device reads.
+    GuardedRing larger;
+    for (const size_t frames : {512, 512, 1536, 1536}) larger.read(frames);
+    CHECK(larger.fill() > 3072 - 48);
+    CHECK(larger.level <= 3072);
+}
+
+TEST_CASE("What waits for the first read is no more than the least room") {
+    // It is played first, late by all that waited.
+    GuardedRing ring;
+    CHECK(ring.fill() <= 2048);
+
+    // A device that takes all of it may read more at a time than that.
+    ring.level = 0;
+    while (ring.level < 4096) REQUIRE(ring.write());
+}
+
 TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
     RingGuard guard(2048);
     size_t level = 0;

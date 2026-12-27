@@ -11,7 +11,7 @@
 // that end, where every packet that is a little late is a gap and every one a
 // little early is cut, for as long as the stream lasts. So the ring is put
 // back in the middle in one go, which is one interruption that is counted,
-// and then none until the drift has crossed half the ring again.
+// and then none until the drift has crossed half of the room again.
 //
 // The middle is where the ring has as much to spare below what a read leaves
 // behind as above what it finds. That depends on how much the device reads at
@@ -19,7 +19,9 @@
 //
 // What waits in the ring is latency, so a ring is not filled just because it is
 // large: the room used is two reads, and 2048 frames at least. The ring has to
-// hold that much for a device that reads much at a time.
+// hold that much for a device that reads much at a time. Several reads between
+// two writes look like one, so it takes two in a row to make the room larger:
+// a reader that was held up once is not one that reads much.
 //
 // Freestanding: no clock, no allocation, no lock. One thread calls it.
 //
@@ -47,16 +49,20 @@ public:
     Step next(size_t level, size_t frames) {
         Step step;
         const bool wasRead = level < expected_;
+        beingRead_ = beingRead_ || wasRead;
         if (wasRead && level > 0) {
             // Something was left behind, so this was the size of a whole read.
+            const size_t before = block_;
             block_ = expected_ - level;
-            largest_ = std::max(largest_, block_);
+            largest_ = std::max(largest_, std::min(before, block_));
             wholeReads_ = std::min(wholeReads_ + 1, kConvinced);
         }
 
-        // All of it while nobody knows how much is read at a time.
+        // All of it once somebody reads and nobody knows yet how much at a
+        // time. Not before: what waits for the first read is played late.
+        const bool unknown = beingRead_ && largest_ == 0;
         const size_t room =
-            largest_ == 0 ? capacity_ : std::min(capacity_, std::max(kLeastRoom, 2 * largest_));
+            unknown ? capacity_ : std::min(capacity_, std::max(kLeastRoom, 2 * largest_));
         const size_t margin = (room - std::min(block_, room)) / 2;
 
         if (dropping_) {
@@ -93,8 +99,9 @@ private:
 
     size_t capacity_;
     size_t expected_{0};  ///< the level if nobody has read since the last write
-    size_t block_{0};
-    size_t largest_{0};
+    bool beingRead_{false};
+    size_t block_{0};     ///< the last whole read
+    size_t largest_{0};   ///< the largest there have been two of in a row
     int wholeReads_{0};
     bool dropping_{false};
     size_t dropped_{0};
