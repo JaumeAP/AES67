@@ -72,10 +72,10 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     std::string raw;
     char chunk[4096];
     size_t whole = std::string::npos;
-    bool late = false;
+    int failure = 0;
     while (raw.size() < whole && raw.size() <= kMaxBodyBytes + 8192) {
         const ssize_t n = receiveBefore(deadline, fd, chunk, sizeof(chunk));
-        late = n < 0 && errno == ETIMEDOUT;
+        if (n < 0) failure = errno;
         if (n <= 0) break;
         raw.append(chunk, static_cast<size_t>(n));
         if (whole == std::string::npos) whole = statedLength(raw);
@@ -86,9 +86,11 @@ HTTPResponse HTTPClient::perform(const std::string& method,
         response.error = "no answer from " + host_;
         return response;
     }
-    if (late) {
-        response.error = "the answer from " + host_ + " was not over within " +
-                         std::to_string(timeoutMs_) + " ms";
+    if (failure != 0) {
+        response.error = "the answer from " + host_ +
+                         (failure == ETIMEDOUT
+                              ? " was not over within " + std::to_string(timeoutMs_) + " ms"
+                              : " broke off");
         return response;
     }
 
@@ -118,7 +120,14 @@ HTTPResponse HTTPClient::perform(const std::string& method,
             response.error = "the answer declares a body this will not read: " + *stated;
             return response;
         }
-        if (response.body.size() > *length) response.body.resize(*length);
+        if (response.body.size() < *length) {
+            // Closed before the end (RFC 9112 sec 8): part of a description can
+            // still read as one.
+            response.status = 0;
+            response.error = "the answer from " + host_ + " broke off";
+            return response;
+        }
+        response.body.resize(*length);
     }
 
     if (response.body.size() > kMaxBodyBytes) {

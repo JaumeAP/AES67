@@ -223,6 +223,41 @@ TEST_CASE("A length that is not a number is refused") {
     CHECK_FALSE(response.error.empty());
 }
 
+TEST_CASE("An answer that breaks off is an error, not a short one") {
+    // RFC 9112 sec 8: a body shorter than its length is not the whole of it.
+    SUBCASE("closed before the length it said") {
+        FakeServer server("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nv=0\r\n");
+        REQUIRE(server.start());
+        HTTPClient client("127.0.0.1", server.port(), 2000);
+        const HTTPResponse response = client.get("/");
+        CHECK(response.status == 0);
+        CHECK_FALSE(response.error.empty());
+        CHECK_FALSE(response.ok());
+    }
+    SUBCASE("reset, with no length said") {
+        TestSupport::LoopbackListener listener;
+        REQUIRE(listener.open());
+        std::thread server([&] {
+            const int client = ::accept(listener.fd(), nullptr, nullptr);
+            if (client < 0) return;
+            char scratch[2048];
+            ::recv(client, scratch, sizeof(scratch), 0);
+            const std::string answer = "HTTP/1.1 200 OK\r\n\r\nv=0\r\n";
+            ::send(client, answer.data(), answer.size(), 0);
+            // Time for the client to read that: a reset throws away the rest.
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            const struct linger reset {1, 0};
+            ::setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+            ::close(client);
+        });
+        HTTPClient client("127.0.0.1", listener.port(), 2000);
+        const HTTPResponse response = client.get("/");
+        server.join();
+        CHECK(response.status == 0);
+        CHECK(response.error.find("broke off") != std::string::npos);
+    }
+}
+
 TEST_CASE("A body larger than this will read is refused, not truncated") {
     // Declaring a gigabyte is how a hostile server would ask this to
     // allocate one. It is answered with an error and no status.
