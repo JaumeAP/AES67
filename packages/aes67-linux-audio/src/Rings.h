@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include "NetworkEngine/StreamChannelMapper.h"
 #include "Shared/RingBuffer.hpp"
 
 #include <array>
@@ -16,7 +17,7 @@
 
 namespace AES67::LinuxAudio {
 
-using Rings = std::array<SPSCRingBuffer<float>, 128>;
+using Rings = std::array<SPSCRingBuffer<float>, StreamChannelMapper::kMaxDeviceChannels>;
 
 /// RingGuard lets a ring fill to this only while it does not know yet how much
 /// the card reads at a time. After that RingGuard::roomFor() is the limit, which
