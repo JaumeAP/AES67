@@ -55,6 +55,10 @@ struct SAPAnnouncement {
     uint16_t msgIdHash{0};
     std::array<uint8_t, 16> originatingSource{};
 
+    /// SessionDirectory::originIdentity() of the description. Kept, because it
+    /// is compared with that of every listed session at each packet.
+    std::string originIdentity;
+
     SAPAnnouncement()  {}
 };
 

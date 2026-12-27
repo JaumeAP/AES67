@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
-#include <string>
 #include <tuple>
 #include <vector>
 
@@ -84,13 +83,12 @@ private:
     /// Whether the host has announced the same session, by its `o=` line, with
     /// another description after this one.
     bool saidOtherwiseSince(const SAPAnnouncement& known) const {
-        const std::string origin = SessionDirectory::originIdentity(known.sessionDescription);
-        return !origin.empty() &&
+        return !known.originIdentity.empty() &&
                std::any_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
                    return other.lastSeen > known.lastSeen &&
                           other.sourceAddress == known.sourceAddress &&
-                          other.sessionDescription != known.sessionDescription &&
-                          SessionDirectory::originIdentity(other.sessionDescription) == origin;
+                          other.originIdentity == known.originIdentity &&
+                          other.sessionDescription != known.sessionDescription;
                });
     }
 
