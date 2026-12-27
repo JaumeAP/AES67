@@ -22,12 +22,14 @@ on:
       - 'packages/aes67-core/**'
       - 'packages/aes67-profiles/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/t41-ptp'
       - '.github/workflows/macos.yml'
   pull_request:
     paths:
       - 'packages/aes67-macos-driver/**'
       - 'packages/aes67-macos-manager/**'
       - 'packages/aes67-macos-controller/**'
+      - 'packages/t41-ptp'
       - '.github/workflows/macos.yml'
 
 jobs:

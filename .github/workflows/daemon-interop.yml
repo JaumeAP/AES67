@@ -30,6 +30,7 @@ on:
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/t41-ptp'
       - 'external/aes67-linux-daemon'
       - '.github/workflows/daemon-interop.yml'
   pull_request:
@@ -40,6 +41,7 @@ on:
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/t41-ptp'
       - 'external/aes67-linux-daemon'
       - '.github/workflows/daemon-interop.yml'
 

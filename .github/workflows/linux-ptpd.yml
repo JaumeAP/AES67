@@ -17,6 +17,7 @@ on:
       - 'packages/aes67-core/**'
       - 'packages/aes67-profiles/**'
       - 'packages/t41-ptp'
+      - 'scripts/check-tidy.sh'
       - '.github/workflows/linux-ptpd.yml'
   pull_request:
     paths:
@@ -24,6 +25,8 @@ on:
       - 'packages/aes67-core/**'
       - 'packages/aes67-profiles/**'
       - 'packages/t41-ptp'
+      - 'scripts/check-tidy.sh'
+      - '.github/workflows/linux-ptpd.yml'
 
 jobs:
   build:
