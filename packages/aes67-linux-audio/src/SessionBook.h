@@ -51,14 +51,19 @@ private:
     std::string error_;  ///< why nothing is heard, empty while it listens
     std::unique_ptr<SAPListener> listener_;  ///< null while it cannot listen
     Clock::time_point nextTry_{};
-    std::map<std::string, std::optional<SDPSession>> read_;
+
+    /// What the parser made of a description.
+    struct Reading {
+        std::optional<SDPSession> session;
+        std::string refusal;  ///< why there is none
+    };
+    std::map<std::string, Reading> read_;
     std::vector<SDPSession> sessions_;
 
-    /// Announced by another host than the one its description names.
+    /// Announced, and not taken.
     struct Refused {
         std::string name;
-        std::string origin;
-        std::string sender;
+        std::string why;
     };
     std::vector<Refused> refused_;
 };

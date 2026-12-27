@@ -172,6 +172,26 @@ TEST_CASE("An announcement counts only from the host it names as its origin") {
     CHECK(book.whyMissing("Studio A") == "no session \"Studio A\" announced yet");
 }
 
+TEST_CASE("A session whose description cannot be used is told of with the reason") {
+    // No a=rtpmap line, so nothing says what its samples are.
+    std::vector<SAPAnnouncement> odd = heard({announcedAs("Studio A", "239.1.1.2")});
+    std::string& text = odd[0].sessionDescription;
+    const size_t map = text.find("a=rtpmap");
+    REQUIRE(map != std::string::npos);
+    text.erase(map, text.find('\n', map) - map + 1);
+    odd[0].sessionName = "Studio A";
+    std::string reason;
+    REQUIRE_FALSE(SDPParser::parseString(text, &reason));
+    REQUIRE_FALSE(reason.empty());
+
+    SessionBook book("127.0.0.1");
+    for (int time = 0; time < 2; ++time) {  // read, and then remembered
+        book.read(odd);
+        CHECK(book.sessions().empty());
+        CHECK(book.whyMissing("Studio A") == "\"Studio A\" cannot be used: " + reason);
+    }
+}
+
 TEST_CASE("A file is read, read again while nothing arrives, and refused with the reason") {
     char path[] = "/tmp/aes67-description-XXXXXX";
     const int fd = ::mkstemp(path);

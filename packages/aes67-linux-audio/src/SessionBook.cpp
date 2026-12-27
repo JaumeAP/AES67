@@ -41,7 +41,7 @@ void SessionBook::tick(Clock::time_point now) {
 }
 
 void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
-    std::map<std::string, std::optional<SDPSession>> now;
+    std::map<std::string, Reading> now;
     std::vector<SDPSession> all;
     refused_.clear();
     for (const SAPAnnouncement& one : heard) {
@@ -50,16 +50,22 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
         auto known = now.find(text);
         if (known == now.end()) {
             const auto before = read_.find(text);
-            known = now.emplace(text, before != read_.end() ? before->second
-                                                            : SDPParser::parseString(text))
-                        .first;
+            known = now.emplace(text, before != read_.end() ? before->second : Reading{}).first;
+            if (before == read_.end()) {
+                known->second.session = SDPParser::parseString(text, &known->second.refusal);
+            }
         }
-        const std::optional<SDPSession>& session = known->second;
-        if (!session) continue;
-        if (isFromItsOrigin(*session, one.sourceAddress)) {
+        const auto& [session, refusal] = known->second;
+        if (!session) {
+            refused_.push_back({one.sessionName, "cannot be used: " + refusal});
+        } else if (isFromItsOrigin(*session, one.sourceAddress)) {
             all.push_back(*session);
         } else {
-            refused_.push_back({session->sessionName, session->originAddress, one.sourceAddress});
+            const std::string& origin = session->originAddress;
+            refused_.push_back({session->sessionName,
+                                "is announced by " + one.sourceAddress + " and names " +
+                                    (origin.empty() ? "nobody" : origin) +
+                                    " as its origin: only that host's own announcement counts"});
         }
     }
     read_ = std::move(now);
@@ -71,10 +77,7 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
 std::string SessionBook::whyMissing(const std::string& name) const {
     if (!error_.empty()) return error_;
     for (const Refused& one : refused_) {
-        if (one.name != name) continue;
-        return "\"" + name + "\" is announced by " + one.sender + " and names " +
-               (one.origin.empty() ? "nobody" : one.origin) +
-               " as its origin: only that host's own announcement counts";
+        if (one.name == name) return "\"" + name + "\" " + one.why;
     }
     return "no session \"" + name + "\" announced yet";
 }
