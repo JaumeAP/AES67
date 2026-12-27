@@ -328,7 +328,7 @@ TEST_CASE("A clock that is set is left, and followed again from where it is") {
     int64_t step = 0;
     SUBCASE("forward") { step = 5 * kSecond; }
     SUBCASE("back") { step = -5 * kSecond; }
-    SUBCASE("by milliseconds") { step = 3000000; }
+    SUBCASE("by milliseconds") { step = -3000000; }
 
     Pair pair(-37 * kSecond, 50.0);
     std::vector<PTPMeasurement> taken;

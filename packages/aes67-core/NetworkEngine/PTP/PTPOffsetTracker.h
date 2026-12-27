@@ -22,11 +22,18 @@
 //   - kStepAfter in a row that disagree with the line and agree with each other
 //     are no jitter: one of the clocks was set. The filter starts again from
 //     them, unlocked, and what came before the step is forgotten.
+//   - Unless it is locked and they are only late, by less than kQueueingNs.
+//     That is what a busy network or a busy host does to a Sync, and three in a
+//     row are common. A clock set by so little looks the same at first, so those
+//     are a step only when there have been kLoseAfter of them. The same goes
+//     for early ones that the line's own error explains, which on a line
+//     without jitter are none.
 //
 // Freestanding: no clock, no lock, no allocation. One thread at a time.
 //
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -44,52 +51,78 @@ public:
     /// every 2 s, is 0.4 ms. That is 0.9 ms. More than 1 ms is what a sender
     /// has to correct its RTP timestamps for (SenderTimestamp.h), so an offset
     /// that uncertain is no lock.
+    ///
+    /// The time a Sync spends in the queues of the network is not in that sum:
+    /// it has no bound to add. What it makes late by more than this is left
+    /// out, and kQueueingNs keeps it from being taken for a step.
     static constexpr double kToleranceNs = 1'000'000.0;
+
+    /// The longest that queues are taken to hold a Sync up: the 1.2 ms of a
+    /// full frame at 10 Mb/s, eight times over.
+    static constexpr double kQueueingNs = 10'000'000.0;
 
     /// Two crystals of 100 ppm, and an NTP client moving one of them at the
     /// 500 ppm a kernel allows, are 700 ppm. A steeper line is a clock being
     /// pulled about, and is not locked to even if it is a straight one.
+    ///
+    /// The slope has an error of its own, which at 128 Syncs a second is
+    /// 1000 ppm for 0.05 ms of jitter. A line is too steep when it is so by
+    /// more than kErrors standard errors.
     static constexpr double kMaxRate = 1000e-6;
+    static constexpr double kErrors = 3.0;
 
     static constexpr size_t kWindow = 8;
     static constexpr int kLockAfter = 8;
     static constexpr int kLoseAfter = 8;
     static constexpr int kStepAfter = 3;
 
+    static_assert(kStepAfter >= 3, "with two points any jitter between them is the slope");
+    static_assert(kStepAfter < kLockAfter, "a filter that starts again is not locked");
+    static_assert(kStepAfter < kLoseAfter, "a step is found before the lock is lost for lack of one");
+    static_assert(kWindow >= kStepAfter, "what starts it again has to fit in the line");
+    static_assert(kQueueingNs > kToleranceNs, "what is within the tolerance is not left out");
+
     enum class Outcome {
         Agreed,
-        LeftOut,  ///< too far from the line; it and the lock are as they were
-        Stepped,  ///< started again from the last measurements
+        LeftOut,    ///< too far from the line; it and the lock are as they were
+        Restarted,  ///< started again from the last measurements, unlocked
     };
 
     /// `offsetNs` measured at `timeNs` of the slave's clock. Any 64-bit values.
     Outcome add(int64_t timeNs, int64_t offsetNs) {
-        if (line_.count() == 0 || within(line_, timeNs, offsetNs)) {
+        const std::optional<double> distance = line_.distance(timeNs, offsetNs);
+        if (line_.count() == 0 || within(distance)) {
             line_.add(timeNs, offsetNs);
             elsewhere_.clear();
-            const bool plausible =
-                line_.count() < kWindow || std::abs(line_.slope()) <= kMaxRate;
-            count(plausible);
+            count(line_.count() < kWindow || line_.leastSlope() <= kMaxRate);
             return Outcome::Agreed;
         }
 
-        if (elsewhere_.count() != 0 && !within(elsewhere_, timeNs, offsetNs)) elsewhere_.clear();
+        if (!within(elsewhere_.distance(timeNs, offsetNs))) elsewhere_.clear();
         elsewhere_.add(timeNs, offsetNs);
+        // Late by what a queue can hold it up, or early by no more than the line
+        // can be wrong: late ones that were within the tolerance lift it.
+        const bool maybeJitter =
+            locked() && distance && *distance < kQueueingNs &&
+            *distance > -(kToleranceNs + kErrors * line_.errorAt(timeNs));
         count(false);
-        const bool stepped = elsewhere_.count() >= static_cast<size_t>(kStepAfter);
+        const bool stepped =
+            !maybeJitter && elsewhere_.count() >= static_cast<size_t>(kStepAfter);
         if (!stepped && disagreed_ < kLoseAfter) return Outcome::LeftOut;
 
         line_ = elsewhere_;
         elsewhere_.clear();
-        locked_ = false;
-        agreed_ = static_cast<int>(line_.count());
+        // Never locked at once, not even with eight in it: whoever reads the
+        // offset has to see that it is another one.
+        agreed_ = std::min(static_cast<int>(line_.count()), kLockAfter - 1);
         disagreed_ = 0;
-        return Outcome::Stepped;
+        return Outcome::Restarted;
     }
 
     void reset() { *this = PTPOffsetTracker{}; }
 
-    bool locked() const { return locked_; }
+    /// The count is full once it is locked and stays so until the lock is lost.
+    bool locked() const { return agreed_ >= kLockAfter; }
 
     /// The filtered offset at the last measurement that agreed; 0 before any.
     int64_t offsetNs() const { return line_.value(); }
@@ -109,7 +142,17 @@ private:
         void clear() { *this = Line{}; }
         size_t count() const { return count_; }
         double slope() const { return slope_; }
+        /// The least the slope can be, either way, allowing for its error.
+        double leastSlope() const { return std::max(0.0, std::abs(slope_) - kErrors * slopeError_); }
         double deviation() const { return deviation_; }
+        /// The standard error of where the line is at `timeNs`, which grows
+        /// with the distance from the middle of its points.
+        double errorAt(int64_t timeNs) const {
+            if (count_ < 3) return 0.0;
+            const double away = less(timeNs, points_[newest_].timeNs) - meanTime_;
+            return std::hypot(deviation_ / std::sqrt(static_cast<double>(count_)),
+                              slopeError_ * away);
+        }
 
         int64_t value() const {
             if (count_ == 0) return 0;
@@ -134,7 +177,11 @@ private:
                 __builtin_sub_overflow(offsetNs, points_[newest_].offsetNs, &dv)) {
                 return std::nullopt;
             }
-            return static_cast<double>(dv) - fitted_ - slope_ * static_cast<double>(dt);
+            // Only by the slope that is sure and that a clock can have: jitter
+            // tilts the line, and an end of it drawn out by that tilt leaves the
+            // measurements it has to agree with.
+            const double slope = std::copysign(std::min(leastSlope(), kMaxRate), slope_);
+            return static_cast<double>(dv) - fitted_ - slope * static_cast<double>(dt);
         }
 
     private:
@@ -149,6 +196,7 @@ private:
         void fit() {
             fitted_ = 0.0;
             slope_ = 0.0;
+            slopeError_ = 0.0;
             deviation_ = 0.0;
             // Two points have a line, and any jitter between them is its slope.
             if (count_ < 3) return;
@@ -169,6 +217,7 @@ private:
             }
             slope_ = tt > 0.0 ? tv / tt : 0.0;
             fitted_ = meanV - slope_ * meanT;
+            meanTime_ = meanT;
 
             double squares = 0.0;
             for (size_t i = 0; i < count_; ++i) {
@@ -176,6 +225,7 @@ private:
                 squares += off * off;
             }
             deviation_ = std::sqrt(squares / (n - 2.0));
+            slopeError_ = tt > 0.0 ? deviation_ / std::sqrt(tt) : 0.0;
         }
 
         /// The i-th newest point. Each agreed with the one before, so these
@@ -197,11 +247,12 @@ private:
         size_t count_{0};
         double fitted_{0.0};  ///< the line at the newest point, less that point
         double slope_{0.0};
+        double meanTime_{0.0};  ///< of the points, less that of the newest
+        double slopeError_{0.0};
         double deviation_{0.0};
     };
 
-    static bool within(const Line& line, int64_t timeNs, int64_t offsetNs) {
-        const std::optional<double> distance = line.distance(timeNs, offsetNs);
+    static bool within(const std::optional<double>& distance) {
         return distance && std::abs(*distance) <= kToleranceNs;
     }
 
@@ -209,22 +260,16 @@ private:
         if (agrees) {
             disagreed_ = 0;
             if (agreed_ < kLockAfter) ++agreed_;
-            if (agreed_ >= kLockAfter) locked_ = true;
             return;
         }
         if (disagreed_ < kLoseAfter) ++disagreed_;
-        if (!locked_) agreed_ = 0;
-        if (disagreed_ >= kLoseAfter) {
-            locked_ = false;
-            agreed_ = 0;
-        }
+        if (!locked() || disagreed_ >= kLoseAfter) agreed_ = 0;
     }
 
     Line line_;
     Line elsewhere_;  ///< the last ones left out, while they agree with each other
-    int agreed_{0};
+    int agreed_{0};   ///< in a row until it is locked; kLockAfter while it is
     int disagreed_{0};
-    bool locked_{false};
 };
 
 }  // namespace AES67

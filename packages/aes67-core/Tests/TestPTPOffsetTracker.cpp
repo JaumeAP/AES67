@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <random>
+#include <utility>
 
 using AES67::PTPOffsetTracker;
 using Outcome = PTPOffsetTracker::Outcome;
@@ -159,7 +160,7 @@ TEST_CASE("A step is told at the third and is locked again at the eighth") {
     int64_t step = 0;
     bool ofTheSlave = false;
     SUBCASE("the master forward") { step = -5 * kMs; }
-    SUBCASE("the master back") { step = 5 * kMs; }
+    SUBCASE("the master back") { step = 20 * kMs; }
     SUBCASE("the master a leap second") { step = -kSecond; }
     SUBCASE("the master starts again at zero") { step = kNow; }
     SUBCASE("this host forward") { step = 3600 * kSecond; ofTheSlave = true; }
@@ -178,7 +179,7 @@ TEST_CASE("A step is told at the third and is locked again at the eighth") {
     CHECK(clocks.next(tracker) == Outcome::LeftOut);
     CHECK(clocks.next(tracker) == Outcome::LeftOut);
     CHECK(tracker.locked());
-    CHECK(clocks.next(tracker) == Outcome::Stepped);
+    CHECK(clocks.next(tracker) == Outcome::Restarted);
     CHECK_FALSE(tracker.locked());
     // Nothing of the time before the step is in it.
     CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
@@ -189,6 +190,72 @@ TEST_CASE("A step is told at the third and is locked again at the eighth") {
     clocks.next(tracker);
     CHECK(tracker.locked());
     CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
+}
+
+TEST_CASE("A step that looks like a queue is told at the eighth") {
+    PTPOffsetTracker tracker;
+    Clocks clocks{-37 * kSecond, 100.0};
+    REQUIRE(untilLocked(tracker, clocks) == 8);
+    const int64_t before = tracker.offsetNs();
+    clocks.offset += 5 * kMs;
+    for (int i = 1; i <= 7; ++i) {
+        CHECK(clocks.next(tracker) == Outcome::LeftOut);
+        CHECK(tracker.locked());
+        CHECK(tracker.offsetNs() == before);
+    }
+    // Eight of them agree already, and still it says once that it is not locked.
+    CHECK(clocks.next(tracker) == Outcome::Restarted);
+    CHECK_FALSE(tracker.locked());
+    CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
+    clocks.next(tracker);
+    CHECK(tracker.locked());
+}
+
+TEST_CASE("Three late in a row are a step only while there is no lock to lose") {
+    PTPOffsetTracker locked;
+    Clocks a{-37 * kSecond};
+    REQUIRE(untilLocked(locked, a) == 8);
+    for (int i = 0; i < 3; ++i) CHECK(a.next(locked, 1500 * kUs) == Outcome::LeftOut);
+    CHECK(locked.locked());
+    CHECK(a.next(locked) == Outcome::Agreed);
+
+    PTPOffsetTracker starting;
+    Clocks b{-37 * kSecond};
+    for (int i = 0; i < 7; ++i) b.next(starting);
+    b.next(starting, 1500 * kUs);
+    b.next(starting, 1500 * kUs);
+    CHECK(b.next(starting, 1500 * kUs) == Outcome::Restarted);
+}
+
+TEST_CASE("It stays locked through the jitter of a host and the queues of a network") {
+    // Both are late: a normal one around some mean, which is all in the offset,
+    // and an exponential one, whose size is its mean.
+    struct Kind {
+        bool queued;
+        int64_t size;
+        double floor;  ///< of the time locked
+    };
+    for (const Kind kind : {Kind{false, 50 * kUs, 0.999}, Kind{false, 200 * kUs, 0.999},
+                            Kind{true, 300 * kUs, 0.999}, Kind{true, 500 * kUs, 0.995},
+                            Kind{true, kMs, 0.90}}) {
+        for (const int64_t rate : {8, 16, 32, 128}) {
+            CAPTURE(kind.queued);
+            CAPTURE(kind.size);
+            CAPTURE(rate);
+            std::mt19937 random(1588);
+            std::normal_distribution<double> host(0.0, static_cast<double>(kind.size));
+            std::exponential_distribution<double> queue(1.0 / static_cast<double>(kind.size));
+            PTPOffsetTracker tracker;
+            Clocks clocks{-37 * kSecond, 50.0, kSecond / rate};
+            constexpr int kMany = 100000;
+            int locked = 0;
+            for (int i = 0; i < kMany; ++i) {
+                clocks.next(tracker, std::llround(kind.queued ? queue(random) : host(random)));
+                locked += tracker.locked() ? 1 : 0;
+            }
+            CHECK(static_cast<double>(locked) / kMany >= kind.floor);
+        }
+    }
 }
 
 TEST_CASE("A first measurement that was wrong does not hold it up") {
@@ -221,6 +288,19 @@ TEST_CASE("Nor is one that runs away in a straight line") {
     PTPOffsetTracker tracker;
     Clocks clocks{0, 3000.0};
     CHECK(untilLocked(tracker, clocks, 1000) == -1);
+    // Nor with jitter on it, which makes the slope less certain.
+    for (const auto& [interval, size] :
+         {std::pair{kSync, 100.0 * kUs}, std::pair{kSecond / 128, 5.0 * kUs}}) {
+        CAPTURE(interval);
+        std::mt19937 random(1588);
+        std::normal_distribution<double> jitter(0.0, size);
+        PTPOffsetTracker shaken;
+        Clocks running{0, 3000.0, interval};
+        for (int i = 0; i < 20000; ++i) {
+            running.next(shaken, std::llround(jitter(random)));
+            REQUIRE_FALSE(shaken.locked());
+        }
+    }
     // The same clock at a rate there is.
     PTPOffsetTracker slower;
     Clocks possible{0, 700.0};
@@ -249,7 +329,7 @@ TEST_CASE("The ends of the 64 bits are offsets like any other") {
     // Further away than a difference can say.
     CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::LeftOut);
     CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::LeftOut);
-    CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::Stepped);
+    CHECK(tracker.add(INT64_MAX, INT64_MIN) == Outcome::Restarted);
     CHECK(tracker.offsetNs() == INT64_MIN);
     CHECK_FALSE(tracker.locked());
 

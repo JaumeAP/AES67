@@ -1347,7 +1347,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     // Sync is compared with. It always fits: both are below 2^63, see
     // parseTimestamp.
     const PTPOffsetTracker::Outcome outcome = offsets_.add(sync.t2Ns, sync.t2Ns - sync.t1Ns);
-    if (outcome == PTPOffsetTracker::Outcome::Stepped) startAgainAfterStep(sync.t2Ns);
+    if (outcome == PTPOffsetTracker::Outcome::Restarted) startAgainAfterStep(sync.t2Ns);
 
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
