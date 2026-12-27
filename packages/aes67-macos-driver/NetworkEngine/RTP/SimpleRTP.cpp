@@ -61,8 +61,8 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, const char*
         return false;
     }
 
-    // A unicast stream joins no group, and would otherwise hear on this port
-    // those of every other receiver on the host.
+    // For a socket bound to the port alone, below: it would otherwise hear on
+    // that port the groups of every other receiver on the host.
     hearOwnMulticastOnly(sockfd_);
 
     // Only a multicast destination gets a group join, and the two options
