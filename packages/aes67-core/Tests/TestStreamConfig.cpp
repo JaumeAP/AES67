@@ -217,6 +217,34 @@ TEST_CASE("A quote too many in an edited file costs a name and not the streams")
     CHECK(read->back().description == "5 inch");
 }
 
+TEST_CASE("Two quotes too many do not hide what stands between them") {
+    auto config = StreamConfigManager::createConfig(
+        createTestSDP("5 inch A", 5004, 2, 48000), createTestMapping(2, 0), "5 inch B");
+    config.mapping.streamName = "5 inch C";
+    auto bracketed = config;
+    bracketed.description = "PLACE";
+    const std::string plain = StreamConfigManager::toJSON({config, bracketed, config});
+    const auto quoteIn = [](std::string& json, size_t at) { json.insert(at + 1, "\""); };
+
+    // In both names of one stream, and in the descriptions of two.
+    std::string names = plain;
+    quoteIn(names, names.find("5 inch C"));
+    quoteIn(names, names.find("5 inch A"));
+    std::string descriptions = plain;
+    quoteIn(descriptions, descriptions.rfind("5 inch B"));
+    quoteIn(descriptions, descriptions.find("5 inch B"));
+    for (std::string json : {names, descriptions}) {
+        // And a name as earlier versions wrote it is still only a name.
+        json.replace(json.find("PLACE"), 5, "Mix [1}");
+        CAPTURE(json);
+        const auto read = StreamConfigManager::fromJSON(json);
+        REQUIRE(read.has_value());
+        REQUIRE(read->size() == 3);
+        CHECK((*read)[1].description == "Mix [1}");
+        for (const auto& stream : *read) CHECK(stream.mapping.routes == config.mapping.routes);
+    }
+}
+
 TEST_CASE("What the interface was set to is written, not the address found for it") {
     // "auto" is another address on another network; the one found for it today
     // is for this run only.
