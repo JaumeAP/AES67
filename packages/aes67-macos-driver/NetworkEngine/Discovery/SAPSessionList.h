@@ -8,10 +8,12 @@
 #pragma once
 
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace AES67 {
@@ -22,8 +24,11 @@ public:
     /// come from. Expiry is the real mechanism.
     static constexpr size_t kMost = 50;
 
-    /// Files an announcement or a deletion. Gives whether it is a session that
-    /// was not listed: a repeat, which announcers send indefinitely, is not.
+    /// Files an announcement or a deletion. Gives whether it is news. A repeat,
+    /// which announcers send indefinitely, is not: the description that is
+    /// listed, whose time was not over, and the last one its host sent of that
+    /// session. One that changes and changes back is announced under two hashes
+    /// (RFC 2974 sec 3), and its first description is listed still.
     bool take(const SAPAnnouncement& heard) {
         const auto existing =
             std::find_if(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& known) {
@@ -36,9 +41,13 @@ public:
             return false;
         }
         if (existing != sessions_.end()) {
+            const bool isRepeat =
+                existing->sessionDescription == heard.sessionDescription &&
+                heard.lastSeen - existing->lastSeen <= SAPListener::kSessionTimeout &&
+                !saidOtherwiseSince(*existing);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
-            return false;
+            return !isRepeat;
         }
         sessions_.push_back(heard);
         if (sessions_.size() > kMost) {
@@ -67,6 +76,19 @@ public:
     }
 
 private:
+    /// Whether the host has announced the same session, by its `o=` line, with
+    /// another description after this one.
+    bool saidOtherwiseSince(const SAPAnnouncement& known) const {
+        const std::string origin = SessionDirectory::originIdentity(known.sessionDescription);
+        return !origin.empty() &&
+               std::any_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
+                   return other.lastSeen > known.lastSeen &&
+                          other.sourceAddress == known.sourceAddress &&
+                          other.sessionDescription != known.sessionDescription &&
+                          SessionDirectory::originIdentity(other.sessionDescription) == origin;
+               });
+    }
+
     std::vector<SAPAnnouncement> sessions_;
 };
 

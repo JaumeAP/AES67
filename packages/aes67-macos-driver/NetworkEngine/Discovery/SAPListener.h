@@ -32,8 +32,9 @@ struct SAPAnnouncement {
     /// matching session instead of waiting out kSessionTimeout.
     bool isDeletion{false};
 
-    /// True in a callback for a session that is listed already: it is still
-    /// there, and whoever acts on what is new has nothing to do.
+    /// True in a callback for what the session's host said last, said again:
+    /// the session is still there, and whoever acts on what is new has nothing
+    /// to do. See SAPSessionList::take().
     bool isRepeat{false};
 
     /// SAP session identity, straight from the packet header and present in

@@ -408,6 +408,45 @@ TEST_CASE("What another host sends touches nobody's entry") {
     }
 }
 
+TEST_CASE("A repeat is what the host said last, said again") {
+    const std::string movedSDP = std::string(kSDP).replace(kSDP.find("239.1.1.1"), 9, "239.1.1.9");
+    const auto announced = [](const std::string& sdp, uint8_t hash, int second) {
+        std::vector<char> packet = buildSAP(sdp);
+        packet[2] = 0;
+        packet[3] = static_cast<char>(hash);
+        SAPAnnouncement heard = parse(packet);
+        heard.lastSeen = std::chrono::steady_clock::time_point{} + std::chrono::seconds(second);
+        return heard;
+    };
+    SAPSessionList list;
+    SUBCASE("without a hash, another group is news") {
+        CHECK(list.take(announced(kSDP, 0, 0)));
+        CHECK_FALSE(list.take(announced(kSDP, 0, 30)));
+        CHECK(list.take(announced(movedSDP, 0, 60)));
+        CHECK_FALSE(list.take(announced(movedSDP, 0, 90)));
+        CHECK(list.take(announced(kSDP, 0, 120)));
+    }
+    SUBCASE("changed and changed back, each under its hash") {
+        CHECK(list.take(announced(kSDP, 1, 0)));
+        CHECK(list.take(announced(movedSDP, 2, 30)));
+        CHECK(list.take(announced(kSDP, 1, 60)));
+        CHECK_FALSE(list.take(announced(kSDP, 1, 90)));
+        CHECK(list.take(announced(movedSDP, 2, 120)));
+    }
+    SUBCASE("after its time was over") {
+        CHECK(list.take(announced(kSDP, 1, 0)));
+        CHECK_FALSE(list.take(announced(kSDP, 1, 300)));
+        CHECK(list.take(announced(kSDP, 1, 601)));
+    }
+    SUBCASE("another session of the same host changes nothing") {
+        const std::string second = std::string(movedSDP).replace(movedSDP.find("o=- 1"), 5, "o=- 2");
+        CHECK(list.take(announced(kSDP, 1, 0)));
+        CHECK(list.take(announced(second, 2, 1)));
+        CHECK_FALSE(list.take(announced(kSDP, 1, 30)));
+        CHECK_FALSE(list.take(announced(second, 2, 31)));
+    }
+}
+
 TEST_CASE("Copies from a thousand hosts do not grow the list, nor push a live session out") {
     SAPSessionList list;
     SAPAnnouncement real = parse(buildSAP(kSDP), "192.168.1.50");
