@@ -179,6 +179,12 @@ TEST_CASE("A Content-Length this will not honour leaves the body empty") {
         "RTSP/1.0 200 OK\r\nContent-Length: -1\r\n\r\nv=0\r\n");
     REQUIRE(negative.has_value());
     CHECK(negative->body.empty());
+
+    // It begins as a number and is none.
+    const auto half = RTSPClient::parseResponse(
+        "RTSP/1.0 200 OK\r\nContent-Length: 5x\r\n\r\nv=0\r\n");
+    REQUIRE(half.has_value());
+    CHECK(half->body.empty());
 }
 
 TEST_CASE("A body shorter than declared is what arrived, not zero padding") {

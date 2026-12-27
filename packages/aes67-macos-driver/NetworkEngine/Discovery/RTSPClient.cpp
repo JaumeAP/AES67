@@ -7,10 +7,10 @@
 
 #include "RTSPClient.h"
 #include "NetworkEngine/Discovery/URLAuthority.h"
+#include "Ravenna/HttpRequest.h"
 #include <unistd.h>
 #include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <sstream>
 #include <iostream>
 
@@ -27,12 +27,9 @@ constexpr size_t kMaxRTSPBodyBytes = 1 << 20; // 1 MiB
 const std::string kScheme = "rtsp://";
 
 bool parseContentLength(const std::string& text, size_t& out) {
-    errno = 0;
-    char* end = nullptr;
-    unsigned long value = std::strtoul(text.c_str(), &end, 10);
-    if (end == text.c_str() || errno == ERANGE) return false;
-    if (value > kMaxRTSPBodyBytes) return false;
-    out = static_cast<size_t>(value);
+    const auto value = Ravenna::digitsOnly(text);
+    if (!value || *value > kMaxRTSPBodyBytes) return false;
+    out = *value;
     return true;
 }
 
@@ -421,7 +418,7 @@ std::optional<std::string> RTSPClient::readResponse() {
     char buffer[4096];
     ssize_t bytesRead;
 
-    // Read until we get end of headers (\r\n\r\n)
+    // Read until we get end of headers (an empty line)
     bool headersComplete = false;
     size_t contentLength = 0;
 
@@ -435,14 +432,14 @@ std::optional<std::string> RTSPClient::readResponse() {
         response.append(buffer, bytesRead);
 
         // Check for end of headers
-        size_t headerEnd = response.find("\r\n\r\n");
+        const size_t headerEnd = Ravenna::endOfHeaders(response);
         if (headerEnd != std::string::npos) {
             headersComplete = true;
 
             // Extract Content-Length if present. Through parseResponse(), so
             // that the reader and the parser agree on what the header is
             // called: its name has no one spelling (RFC 2326 sec 4.2).
-            const auto head = parseResponse(response.substr(0, headerEnd + 4));
+            const auto head = parseResponse(response.substr(0, headerEnd));
             if (head) {
                 const auto stated = head->headers.find("Content-Length");
                 if (stated != head->headers.end() &&
@@ -455,7 +452,7 @@ std::optional<std::string> RTSPClient::readResponse() {
 
     // Read body if Content-Length specified
     if (contentLength > 0) {
-        size_t bodyStart = response.find("\r\n\r\n") + 4;
+        const size_t bodyStart = Ravenna::endOfHeaders(response);
         size_t currentBodySize = response.size() - bodyStart;
 
         while (currentBodySize < contentLength) {
