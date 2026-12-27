@@ -222,8 +222,26 @@ the daemon, so they need different port numbers, or another way to be told apart
 **Suggested fix:** once that is settled, drop an Announce whose source port is
 this one.
 
+### Any jump of the offset counts as a drift
+
+**Where:** the drift estimate in `PTPSlave::calculateOffset`.
+
+**What happens:** the change of the filtered offset over at least half a second is
+taken for a drift, whatever its size. Only one that does not fit in 64 bits is
+left out. A master that steps its clock by a second is reported as a drift of up
+to 1e8 ppb, which then fades over many Syncs, while no crystal is off by more than
+a few hundred thousand ppb.
+
+**Suggested fix:** a bound on what a drift can plausibly be. A change above it is
+a step: leave the drift as it was and measure from the new offset on, as is done
+now when the subtraction overflows.
+
 ### Smaller ones in PTP
 
+- `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
+  that fails, with the slave running and deaf. The `poll()` form of
+  `waitReadable` in `SelectWait.h`, as `PTPMaster::receiveThread` uses it, has
+  room for any descriptor, and the loop can try again.
 - An Announce is parsed in `PTPSlave::handleAnnounce` and in
   `PTPMaster::handleForeignAnnounce`, with the offsets written in both files.
 - The interval the parent announces is kept twice, in the record of the foreign
