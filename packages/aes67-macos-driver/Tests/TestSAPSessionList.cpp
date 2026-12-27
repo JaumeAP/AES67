@@ -12,23 +12,23 @@
 //   listed               | another          | any        | news
 //   listed               | the same         | any        | a repeat
 //   listed and overtaken | the same         | not 0      | news
-//   listed and overtaken,| the same         | 0          | a repeat
-//    by one still listed |                  |            |
-//   listed and overtaken,| the same         | 0          | news
-//    by one that is gone |                  |            |
-//   listed, and one of   | the same         | 0          | a repeat
-//    another name, group |                  |            |
-//    or port is new or   |                  |            |
-//    gone                |                  |            |
+//   listed and overtaken,| the same         | 0 or no o= | a repeat
+//    by one still listed |                  | line       |
+//   listed and overtaken,| the same         | 0 or no o= | news
+//    by one that is gone |                  | line       |
+//   listed, and one of   | the same         | 0 or no o= | a repeat
+//    another name, and   |                  | line       |
+//    at another group or |                  |            |
+//    port, is new or gone|                  |            |
 //   listed               | a deletion       | any        | not listed
 //
 // "The same session" is what SAPListener::sameSession() says: one host, one
 // originating source and one hash, and without a hash one name. News overtakes
 // whatever else its host said, under other hashes, of the session its o= line
-// names. An id of 0 names none: there one of the same name is overtaken, and
-// one at the same address and port, which is one entry of the directory. It may
-// still be a second session of the host's, so as long as the one that came last
-// is listed, all are taken to be there.
+// names. An id of 0 names none, nor does a line that is missing: there one of
+// the same name is overtaken, and one at the same address and port, which is
+// one entry of the directory. It may still be a second session of the host's,
+// so as long as the one that came last is listed, all are taken to be there.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -47,9 +47,11 @@ namespace {
 
 constexpr std::chrono::steady_clock::time_point kBegun{};
 
-/// The description of a session, at 239.1.1.<group>.
+/// The description of a session, at 239.1.1.<group>. Without an id it has no o=
+/// line.
 std::string sdp(int group, const std::string& id = "1", const std::string& name = "Studio Mic 1") {
-    return "v=0\r\no=- " + id + " 1 IN IP4 192.168.1.50\r\ns=" + name +
+    const std::string origin = id.empty() ? "" : "o=- " + id + " 1 IN IP4 192.168.1.50\r\n";
+    return "v=0\r\n" + origin + "s=" + name +
            "\r\nc=IN IP4 239.1.1." + std::to_string(group) +
            "/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n";
 }
@@ -150,19 +152,28 @@ TEST_CASE("Two sessions of one host that chose no id are both there") {
     }
 }
 
-TEST_CASE("With a session id of 0, a new name that is withdrawn is followed back") {
-    SAPSessionList list;
-    CHECK(list.take(heard(0, 1, sdp(1, "0"))));
-    CHECK(list.take(heard(30, 2, sdp(1, "0", "Studio Mic 2"))));
-    CHECK_FALSE(list.take(heard(40, 2, "")));
-    CHECK(list.take(heard(60, 1, sdp(1, "0"))));
-    CHECK_FALSE(list.take(heard(90, 1, sdp(1, "0"))));
+TEST_CASE("With no session id, a new name that is withdrawn is followed back") {
+    for (const std::string id : {"0", ""}) {
+        CAPTURE(id);
+        SAPSessionList list;
+        CHECK(list.take(heard(0, 1, sdp(1, id))));
+        CHECK(list.take(heard(30, 2, sdp(1, id, "Studio Mic 2"))));
+        CHECK_FALSE(list.take(heard(40, 2, "")));
+        CHECK(list.take(heard(60, 1, sdp(1, id))));
+        CHECK_FALSE(list.take(heard(90, 1, sdp(1, id))));
+    }
 }
 
-TEST_CASE("With a session id of 0, the directory shows nothing that is gone") {
-    // Three names, at two groups and two ports, each announced or withdrawn in
-    // any order. The directory tells them apart by address and port and the
-    // list by name too, so each combination of the three is tried.
+TEST_CASE("With no session id, the directory follows what is announced at each place") {
+    // The first of nine sessions, and then three steps, each of them one of the
+    // nine announced or withdrawn: three names at each of three places, which
+    // differ in the group or in the port. The directory tells them apart by
+    // place and the list by name too. A place where nothing is announced any
+    // more is not looked at: its entry stays for its time, see "A session
+    // withdrawn over SAP" in docs/deferred-findings.md.
+    std::string id;
+    SUBCASE("it is 0") { id = "0"; }
+    SUBCASE("there is no o= line") {}
     struct Place {
         int group;
         std::string port;
@@ -170,14 +181,15 @@ TEST_CASE("With a session id of 0, the directory shows nothing that is gone") {
     std::vector<SAPAnnouncement> all;
     for (const Place& place : {Place{1, "5004"}, Place{1, "5006"}, Place{2, "5004"}}) {
         for (const std::string name : {"Mic 1", "Mic 2", "Mic 3"}) {
-            std::string description = sdp(place.group, "0", name);
+            std::string description = sdp(place.group, id, name);
             description.replace(description.find("5004"), 4, place.port);
             all.push_back(heard(0, static_cast<uint8_t>(all.size() + 1), description));
         }
     }
     const int kinds = static_cast<int>(all.size());
     const int steps = 2 * kinds;  // announce one of them, or withdraw it
-    int wrong = 0;
+    int areInTurns = 0;    // orders after which repeats go on being news
+    int areOutOfDate = 0;  // entries that show what is not announced there now
     for (int order = 0; order < steps * steps * steps; ++order) {
         SAPSessionList list;
         SessionDirectory directory;
@@ -209,7 +221,7 @@ TEST_CASE("With a session id of 0, the directory shows nothing that is gone") {
             }
         }
         announceAll();
-        if (announceAll()) ++wrong;  // they take turns
+        if (announceAll()) ++areInTurns;
         for (const DiscoveredSessionEntry& entry :
              directory.sessions(kBegun + std::chrono::seconds(second))) {
             bool isPlaceUsed = false;
@@ -222,10 +234,11 @@ TEST_CASE("With a session id of 0, the directory shows nothing that is gone") {
                 isPlaceUsed = true;
                 if (all[which].sessionDescription == entry.sessionDescription) isSaid = true;
             }
-            if (isPlaceUsed && !isSaid) ++wrong;
+            if (isPlaceUsed && !isSaid) ++areOutOfDate;
         }
     }
-    CHECK(wrong == 0);
+    CHECK(areInTurns == 0);
+    CHECK(areOutOfDate == 0);
 }
 
 TEST_CASE("With a session id of 0, a session of another name changes nothing") {
