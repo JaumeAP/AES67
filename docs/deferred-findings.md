@@ -63,6 +63,12 @@ fixes it.
   then a test that saves has to make its file first, as
   `Tests/support/ConfigFile.h` does.
 
+- **A move that cannot be made is tried at every announcement.** When the new
+  receiver of a followed sink does not start, `StreamManager` starts the old one
+  again and keeps nothing of the failure, so the next announcement of the same
+  description stops the old receiver once more, with a gap in the audio each
+  time. What was refused has to be remembered until the description changes.
+
 ## Code to tidy
 
 - **Which source a moved receiver hears is decided in several places.**
