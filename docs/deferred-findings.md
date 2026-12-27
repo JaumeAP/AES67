@@ -57,9 +57,10 @@ fixes it.
 - **Moved to another group or port by the parameters alone, a sink can be taken
   back.** An IS-05 patch with a `multicast_ip` or a `destination_port` and no
   transport file does not say who sends there, so the sink keeps the origin of
-  the sender it left. If that sender announces itself with SAP, its next
-  announcement points the sink at the old place again. The sink has to forget
-  its origin, and what depends on it has to do without one.
+  the sender it left. What that sender repeats over SAP changes nothing, but
+  when it announces something new, or is heard again after its time was over,
+  the sink goes back to it. The sink has to forget its origin, and what depends
+  on it has to do without one.
 
 - **Two sinks of one name are one receiver to a controller.** The NMOS id of a
   receive stream is made from its name (`AES67Device::connectionReceivers` and
@@ -82,16 +83,16 @@ fixes it.
   then a test that saves has to make its file first, as
   `Tests/support/ConfigFile.h` does.
 
-- **A move that cannot be made is tried at every announcement.** When the new
-  receiver of a followed sink does not start, `StreamManager` starts the old one
-  again and keeps only the reason, `refusedMove`, so as to log it once. The next
-  announcement of the same description stops the old receiver once more, with a
-  gap in the audio each time. A move that `canCarry` refuses is tried again too.
-  That does not touch the audio, but `NetworkUtils::hasMulticastRoute` runs
-  `netstat` in a shell for each try, with
-  `streamsMutex_` held and everything that wants the streams waiting. The
-  description that was refused has to be remembered until it changes, or until
-  something on this side does.
+- **A move that was refused is not tried again until the session says something
+  new.** When `canCarry` refuses the new description of a followed sink, or its
+  new receiver does not start, `StreamManager` goes on with the old one and keeps
+  only the reason, `refusedMove`. A repeat of the announcement does not reach it,
+  so the sink stays where its sender no longer is, also after what was in the way
+  on this side is gone: a route, a clock, channels in use. The description that
+  was refused has to be kept, and tried again when one of those changes; not at
+  every repeat, since each try stops the old receiver for a moment and
+  `NetworkUtils::hasMulticastRoute` runs `netstat` in a shell with
+  `streamsMutex_` held.
 
 - **A settings file edited by hand can still lose streams.** With a stray quote
   and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
@@ -229,20 +230,6 @@ fixes it.
   can be set in three ways that mean something and one that does not. One
   atomic enumeration (running, failed, stuck) says it.
 
-## Comparing nameless SAP announcements reads both descriptions again
-
-**Where:** `SAPListener::sameSession`
-(`packages/aes67-macos-driver/NetworkEngine/Discovery/SAPListener.cpp`).
-
-**What happens:** with no message id hash and no name, the `o=` lines are read
-from both texts for every listed entry of the same host, under the lock: 0.8 ms
-a packet with 50 such entries. About 1250 such packets a second keep the listener busy and real
-announcements are lost. Audio does not take this lock.
-
-**Suggested fix:** work out the origin identity once in `parseAnnouncement()`
-and keep it in `SAPAnnouncement`. Moving `originIdentity` to `SDPFields` at the
-same time takes `SessionDirectory` out of the packet reader.
-
 ## A SAP deletion without a hash removes nothing
 
 **Where:** `SAPListener::parseAnnouncement`, which returns before it reads the
@@ -306,6 +293,8 @@ request. The RTSP client escapes its path; this one does not.
 - `HTTPClient::perform` reads the head of an answer twice.
 - The three optionals of `PlaybackStream` and of `CaptureStream` that are set
   together could be one struct.
+- `SessionDirectory` and `SAPSessionList` each have the ageing of a list written
+  out: what expires, how many it holds and which goes first.
 - `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
   platform code, as an exemption by name in its check.
 
