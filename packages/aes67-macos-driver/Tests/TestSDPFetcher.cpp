@@ -26,6 +26,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -302,6 +304,52 @@ TEST_CASE("RTSP DESCRIBE Is A Source Like Any Other") {
     CHECK(refused.error.find("not a URL") != std::string::npos);
 
     server.stop();
+}
+
+TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
+    // Each byte is well within the timeout, and all of them together are not.
+    std::signal(SIGPIPE, SIG_IGN);
+    std::string scheme;
+    std::string answer;
+    SUBCASE("http, in the body") {
+        scheme = "http";
+        answer = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+    }
+    SUBCASE("http, in the head") {
+        scheme = "http";
+        answer = "HTTP/1.1 200 OK\r\nX: ";
+    }
+    SUBCASE("rtsp, in the body") {
+        scheme = "rtsp";
+        answer = "RTSP/1.0 200 OK\r\nContent-Length: 1000\r\n\r\n";
+    }
+    SUBCASE("rtsp, in the head") {
+        scheme = "rtsp";
+        answer = "RTSP/1.0 200 OK\r\nX: ";
+    }
+    TestSupport::LoopbackListener listener;
+    REQUIRE(listener.open(1));
+    std::thread server([&] {
+        const int client = ::accept(listener.fd(), nullptr, nullptr);
+        if (client < 0) return;
+        char scratch[2048];
+        ::recv(client, scratch, sizeof(scratch), 0);
+        ::send(client, answer.data(), answer.size(), 0);
+        for (int i = 0; i < 40; ++i) {  // four seconds of it
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (::send(client, "v", 1, 0) < 0) break;
+        }
+        ::close(client);
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    const auto result = SDPFetcher::fetch(
+        scheme + "://127.0.0.1:" + std::to_string(listener.port()) + "/", 400);
+    const auto took = std::chrono::steady_clock::now() - begun;
+    server.join();
+    CHECK_FALSE(result.ok());
+    CHECK_FALSE(result.error.empty());
+    CHECK(took >= std::chrono::milliseconds(400));
+    CHECK(took < std::chrono::milliseconds(2000));
 }
 
 TEST_CASE("HTTPS Says So Instead Of Failing Late") {

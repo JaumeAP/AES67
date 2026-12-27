@@ -9,6 +9,7 @@
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
 #include "Ravenna/HTTPClient.h"
+#include "Ravenna/SocketDeadline.h"
 #include <string>
 #include <optional>
 #include <map>
@@ -73,7 +74,8 @@ public:
     // Configuration
     //
 
-    // Set timeout for requests (milliseconds)
+    // Set timeout for requests (milliseconds): for the whole of one, connecting
+    // included. Only the lookup of the host's name comes on top of it.
     void setTimeout(int timeoutMs) { timeoutMs_ = timeoutMs; }
 
     // Set user agent string
@@ -125,7 +127,8 @@ private:
         const std::string& body = ""
     );
 
-    // Connect to server
+    // Connect to server, if not connected yet. Every request begins with it, so
+    // the time a request has begins with it too.
     bool connect();
 
     // Disconnect from server
@@ -142,6 +145,7 @@ private:
     // Connection
     int socket_{-1};
     int timeoutMs_{5000};
+    SocketDeadline deadline_{};  // of the request under way
 
     // RTSP state
     int cseq_{1};

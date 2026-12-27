@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 
@@ -259,6 +260,31 @@ TEST_CASE("A server that says nothing is an error, not a hang") {
 
     CHECK(response.status == 0);
     CHECK_FALSE(response.error.empty());
+}
+
+TEST_CASE("An answer is over when it is as long as it said") {
+    // The server was asked to close and does not: the answer is there all the
+    // same, and nothing is left to wait for.
+    TestSupport::LoopbackListener listener;
+    REQUIRE(listener.open());
+    std::thread server([&] {
+        const int client = ::accept(listener.fd(), nullptr, nullptr);
+        if (client < 0) return;
+        char scratch[2048];
+        ::recv(client, scratch, sizeof(scratch), 0);
+        const std::string answer = okAnswer("v=0\r\n");
+        ::send(client, answer.data(), answer.size(), 0);
+        ::recv(client, scratch, sizeof(scratch), 0);  // until the client is gone
+        ::close(client);
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    HTTPClient client("127.0.0.1", listener.port(), 3000);
+    const HTTPResponse response = client.get("/");
+    const auto took = std::chrono::steady_clock::now() - begun;
+    server.join();
+    CHECK(response.ok());
+    CHECK(response.body == "v=0\r\n");
+    CHECK(took < std::chrono::milliseconds(1500));
 }
 
 TEST_CASE("A port with nothing behind it fails at connect") {

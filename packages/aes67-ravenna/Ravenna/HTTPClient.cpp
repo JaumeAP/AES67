@@ -5,10 +5,10 @@
 
 #include "Ravenna/HTTPClient.h"
 
-#include <fcntl.h>
+#include "Ravenna/SocketDeadline.h"
+
 #include <netdb.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -72,7 +72,19 @@ std::string headerValue(const std::string& head, const std::string& name) {
     return {};
 }
 
-int connectTo(const std::string& host, uint16_t port, int timeoutMs, std::string& error) {
+/// How long an answer is, head and body, as far as it says so itself.
+size_t statedLength(const std::string& raw) {
+    const size_t headEnd = raw.find("\r\n\r\n");
+    long declared = 0;
+    if (headEnd == std::string::npos ||
+        !parseSmallNumber(headerValue(raw.substr(0, headEnd), "Content-Length"), declared)) {
+        return std::string::npos;
+    }
+    return headEnd + 4 + static_cast<size_t>(declared);
+}
+
+int connectTo(const std::string& host, uint16_t port, SocketDeadline deadline,
+              std::string& error) {
     struct addrinfo hints {};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -83,50 +95,9 @@ int connectTo(const std::string& host, uint16_t port, int timeoutMs, std::string
         return -1;
     }
 
-    const int fd = ::socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if (fd < 0) {
-        ::freeaddrinfo(result);
-        error = "cannot create a socket";
-        return -1;
-    }
-
-    struct timeval timeout {};
-    timeout.tv_sec = timeoutMs / 1000;
-    timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(timeoutMs % 1000) * 1000;
-    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-    // SO_SNDTIMEO does not bound connect(): a host that answers nothing at
-    // all -- unplugged, firewalled, an address with nobody behind it -- takes
-    // the operating system's own retry sequence, over a minute, and whatever
-    // asked for this waits the whole of it. So the connect is made
-    // non-blocking and given the same timeout as the rest of the exchange.
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-
-    bool connected = ::connect(fd, result->ai_addr, result->ai_addrlen) == 0;
-    if (!connected && errno == EINPROGRESS) {
-        struct pollfd waiting {};
-        waiting.fd = fd;
-        waiting.events = POLLOUT;
-        if (::poll(&waiting, 1, timeoutMs) > 0) {
-            // Writable is not the same as connected: the error has to be read
-            // off the socket, or a refused connection looks like a good one.
-            int failure = 0;
-            socklen_t length = sizeof(failure);
-            connected = ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &length) == 0 &&
-                        failure == 0;
-        }
-    }
-    ::fcntl(fd, F_SETFL, flags);
-
-    if (!connected) {
-        ::close(fd);
-        ::freeaddrinfo(result);
-        error = "cannot connect to " + host + ":" + portText;
-        return -1;
-    }
+    const int fd = connectBefore(deadline, result->ai_addr, result->ai_addrlen);
     ::freeaddrinfo(result);
+    if (fd < 0) error = "cannot connect to " + host + ":" + portText;
     return fd;
 }
 
@@ -142,7 +113,8 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     HTTPResponse response;
 
     std::string error;
-    const int fd = connectTo(host_, port_, timeoutMs_, error);
+    const SocketDeadline deadline = deadlineAfter(timeoutMs_);
+    const int fd = connectTo(host_, port_, deadline, error);
     if (fd < 0) {
         response.error = error;
         return response;
@@ -165,19 +137,28 @@ HTTPResponse HTTPClient::perform(const std::string& method,
         return response;
     }
 
-    // Read until the server closes, bounded: a server that keeps talking
-    // is cut off rather than followed.
+    // Read until it is all there or the server closes, bounded in size and in
+    // time: a server that keeps talking is cut off rather than followed.
     std::string raw;
     char chunk[4096];
-    while (raw.size() <= kMaxBodyBytes + 8192) {
-        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+    size_t whole = std::string::npos;
+    bool late = false;
+    while (raw.size() < whole && raw.size() <= kMaxBodyBytes + 8192) {
+        const ssize_t n = receiveBefore(deadline, fd, chunk, sizeof(chunk));
+        late = n < 0 && errno == ETIMEDOUT;
         if (n <= 0) break;
         raw.append(chunk, static_cast<size_t>(n));
+        if (whole == std::string::npos) whole = statedLength(raw);
     }
     ::close(fd);
 
     if (raw.empty()) {
         response.error = "no answer from " + host_;
+        return response;
+    }
+    if (late) {
+        response.error = "the answer from " + host_ + " was not over within " +
+                         std::to_string(timeoutMs_) + " ms";
         return response;
     }
 

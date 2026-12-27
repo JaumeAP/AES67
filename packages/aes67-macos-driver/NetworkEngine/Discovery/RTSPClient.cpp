@@ -12,8 +12,6 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -386,6 +384,7 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
 // Connect to server
 //
 bool RTSPClient::connect() {
+    deadline_ = deadlineAfter(timeoutMs_);
     if (socket_ >= 0) {
         return true;  // Already connected
     }
@@ -416,26 +415,11 @@ bool RTSPClient::connect() {
     serverAddr.sin_family = AF_INET;
     serverAddr.sin_port = htons(port_);
 
-    // Create socket
-    socket_ = socket(AF_INET, SOCK_STREAM, 0);
-    if (socket_ < 0) {
-        std::cerr << "RTSPClient: Failed to create socket" << '\n';
-        return false;
-    }
-
-    // Set timeout
-    struct timeval timeout;
-    timeout.tv_sec = timeoutMs_ / 1000;
-    timeout.tv_usec = (timeoutMs_ % 1000) * 1000;
-    setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(socket_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
     // Connect
-
-    if (::connect(socket_, reinterpret_cast<sockaddr*>(&serverAddr), sizeof(serverAddr)) < 0) {
+    socket_ = connectBefore(deadline_, reinterpret_cast<sockaddr*>(&serverAddr),
+                            sizeof(serverAddr));
+    if (socket_ < 0) {
         std::cerr << "RTSPClient: Failed to connect to " << host_ << ":" << port_ << '\n';
-        close(socket_);
-        socket_ = -1;
         return false;
     }
 
@@ -471,7 +455,7 @@ std::optional<std::string> RTSPClient::readResponse() {
     size_t contentLength = 0;
 
     while (!headersComplete) {
-        bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
+        bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer) - 1);
         if (bytesRead <= 0) {
             return std::nullopt;
         }
@@ -504,7 +488,10 @@ std::optional<std::string> RTSPClient::readResponse() {
         size_t currentBodySize = response.size() - bodyStart;
 
         while (currentBodySize < contentLength) {
-            bytesRead = recv(socket_, buffer, sizeof(buffer) - 1, 0);
+            bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer) - 1);
+            if (bytesRead < 0 && errno == ETIMEDOUT) {
+                return std::nullopt;  // the rest of it may still be on its way
+            }
             if (bytesRead <= 0) {
                 break;
             }
