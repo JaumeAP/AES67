@@ -273,33 +273,6 @@ request. The RTSP client escapes its path; this one does not.
 
 ## PTP
 
-### A grandmaster on the PTP timescale is 37 seconds away
-
-**Where:** `PTPSlave` (`packages/aes67-macos-driver/NetworkEngine/PTP/`),
-`handleAnnounce` and the times t2 and t3.
-
-**What happens:** a grandmaster on the PTP timescale sends TAI, which is ahead
-of UTC by the `currentUtcOffset` of its Announce (octets 44 and 45), 37 seconds
-today. The slave takes t2 from `SO_TIMESTAMP` and t3 from `CLOCK_REALTIME`,
-which are UTC, and reads neither that offset nor the flags that go with it in
-the second octet of flagField: `currentUtcOffsetValid` (0x04) and `ptpTimescale`
-(0x08). The offset it measures is therefore about 37 seconds, and lock needs one
-below 10 ms (`kLockToleranceNs`), so it never locks. This driver's own master
-sends its system time with both flags clear and is not affected.
-
-**Suggested fix:** keep the offset and both flags of the parent's Announce and,
-when both flags are set, add that many seconds to t2 and t3. A change of the
-offset, at a leap second, resets the filters as a new parent does.
-
-**To decide first:**
-
-1. What to do when `ptpTimescale` is set and `currentUtcOffsetValid` is not,
-   which is what a grandmaster with no traceable time says: use the offset it
-   announces all the same, or refuse to lock and say why.
-2. Which timescale the driver works in. `PTPClock` applies the measured offset
-   to local time, so its consumers need the same conversion, or they would take
-   a UTC time for the master's.
-
 ### The table of foreign masters is handed its timing at every Announce
 
 **Where:** `PTPForeignMasterTable::record`
@@ -365,15 +338,16 @@ not check the version, so a version 1 station is listed as a master in domain 95
 domain as a parameter, which answers `NotOurs` for another domain, profile or
 version and for less than a whole header.
 
-### What the slave knows of its parent is 18 loose members
+### What the slave knows of its parent is loose members
 
 **Where:** `PTPSlave::forgetParent` and `PTPSlave::resetPathDelay`
 (`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
 
 **What happens:** the parent, the exchanges in flight, the advertised intervals,
-both filters, the drift and the lock are separate members, and forgetting the
-parent means clearing each by hand. One added later and not cleared there carries
-over from a master to the next, which is a fault this class has had.
+the path delay's filter and the drift are separate members, and forgetting the
+parent means clearing each by hand. Only the offset's filter and the lock are a
+value of their own, `PTPOffsetTracker`. One added later and not cleared there
+carries over from a master to the next, which is a fault this class has had.
 
 **Suggested fix:** hold them as values that are replaced whole, in a class of
 `aes67-core` with no sockets or threads. The slave keeps the sockets, and the
@@ -396,19 +370,24 @@ the daemon, so they need different port numbers, or another way to be told apart
 **Suggested fix:** once that is settled, drop an Announce whose source port is
 this one.
 
-### Any jump of the offset counts as a drift
+### The media clock loop is not closed
 
-**Where:** the drift estimate in `PTPSlave::calculateOffset`.
+**Where:** `PhaseLockedLoop::update`
+(`packages/aes67-core/NetworkEngine/PTP/PhaseLockedLoop.cpp`), and in `PTPClock`
+what is built on it: `recordMediaClockReference`, `rtpTimestampToPTPTime`,
+`getClockDriftRatio` and `isMediaClockLocked`.
 
-**What happens:** the change of the filtered offset over at least half a second is
-taken for a drift, whatever its size. Only one that does not fit in 64 bits is
-left out. A master that steps its clock by a second is reported as a drift of up
-to 1e8 ppb, which then fades over many Syncs, while no crystal is off by more than
-a few hundred thousand ppb.
+**What happens:** the frequency correction the loop works out is not taken off the
+next phase error, so a drift adds up: at 200 ppm the error passes the 1 ms of its
+lock after 5 s, the loop unlocks, takes a new reference and starts over. Nothing in
+production calls any of it: a sender's timestamps come from
+`PTPClock::getLockedTime`.
 
-**Suggested fix:** a bound on what a drift can plausibly be. A change above it is
-a step: leave the drift as it was and measure from the new offset on, as is done
-now when the subtraction overflows.
+**To decide first:** whether media clock recovery will be used at all. If not,
+remove the class and those functions.
+
+**Suggested fix:** if it will, compare each phase with the last one plus what the
+correction accounts for.
 
 ### Smaller ones in PTP
 
