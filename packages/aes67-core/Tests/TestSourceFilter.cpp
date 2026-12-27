@@ -74,6 +74,27 @@ TEST_CASE("A source filter is about one destination") {
     CHECK(sdp.find("source-filter") == sdp.rfind("source-filter"));
 }
 
+TEST_CASE("The source is named by a filter about this stream's address") {
+    const std::string own = "a=source-filter: incl IN IP4 239.69.83.171 10.0.0.1\r\n";
+    const std::string other = "a=source-filter: incl IN IP4 239.69.83.172 10.0.0.2\r\n";
+    for (const std::string& lines : {own + other, other + own}) {
+        CAPTURE(lines);
+        const auto session = parseWithFilters(lines);
+        REQUIRE(session);
+        CHECK(session->sourceAddress == "10.0.0.1");
+        CHECK(session->sourceFilters.size() == 2);
+    }
+    CHECK(parseWithFilters(other)->sourceAddress.empty());
+    CHECK(parseWithFilters("a=source-filter: incl IN IP4 * 10.0.0.3\r\n")->sourceAddress == "10.0.0.3");
+
+    // Said for the whole session, before the media says its address.
+    const auto early = SDPParser::parseString(
+        "v=0\r\no=- 1 1 IN IP4 192.168.1.100\r\ns=Studio A\r\nt=0 0\r\n" + own +
+        "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.83.171/32\r\na=rtpmap:97 L24/48000/2\r\n");
+    REQUIRE(early);
+    CHECK(early->sourceAddress == "10.0.0.1");
+}
+
 TEST_CASE("Moving a stream takes its filters along, whole") {
     auto session = parseWithFilters("a=source-filter: incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2\r\n"
                                     "a=source-filter: excl IN IP4 239.69.83.171 10.0.0.66\r\n"

@@ -210,6 +210,14 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
     malformed = readLines(sections.audio[chooseMedia(session, sections)], session);
     if (!malformed.empty()) return refuse(malformed);
 
+    // Only incl names a source; excl lists who is not to be heard. Asked here,
+    // because a filter can come before the address it has to be about.
+    for (const SDPSourceFilter& filter : session.sourceFilters) {
+        if (filter.exclude || !filter.appliesTo(session.connectionAddress)) continue;
+        session.sourceAddress = filter.sources.front();
+        break;
+    }
+
     const auto errors = session.getValidationErrors();
     if (!errors.empty()) return refuse(printable(errors.front()));
 
@@ -608,8 +616,6 @@ bool SDPParser::parseSourceFilterAttribute(const std::string& value, SDPSession&
     const auto filter = SDPSourceFilter::parse(value);
     if (!filter) return false;
 
-    // Only incl names a source; excl lists who is not to be heard.
-    if (!filter->exclude) session.sourceAddress = filter->sources.front();
     session.sourceFilters.push_back(*filter);
     return true;
 }
