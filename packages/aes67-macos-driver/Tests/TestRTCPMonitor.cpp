@@ -157,6 +157,40 @@ TEST_CASE("Nothing usable makes no reporter") {
     CHECK(monitor.reporters().empty());
 }
 
+TEST_CASE("A receiver that says goodbye is gone at once") {
+    // RFC 3550 sec 6.6. Ignoring it left the receiver listed for the whole
+    // timeout, a minute after it had said it was leaving.
+    RTCPMonitor monitor;
+    deliver(monitor, receiverReport(0xAAAA0001), "192.168.1.61");
+    deliver(monitor, receiverReport(0xBBBB0002), "192.168.1.62");
+    deliver(monitor, receiverReport(0xCCCC0003), "192.168.1.63");
+
+    // The usual shape: a last report, then the BYE, in one datagram.
+    std::vector<uint8_t> goodbye = receiverReport(0xAAAA0001);
+    goodbye.insert(goodbye.end(), {0x81, 203, 0, 1});
+    appendBE32(goodbye, 0xAAAA0001);
+    deliver(monitor, goodbye, "192.168.1.61");
+
+    auto reporters = monitor.reporters();
+    CHECK(reporters.size() == 2);
+    CHECK(find(reporters, 0xAAAA0001) == nullptr);
+    CHECK(find(reporters, 0xBBBB0002) != nullptr);
+
+    // On its own, naming one that is here and one nobody has heard of.
+    std::vector<uint8_t> bare = {0x82, 203, 0, 2};
+    appendBE32(bare, 0xBBBB0002);
+    appendBE32(bare, 0xDDDD0004);
+    deliver(monitor, bare, "192.168.1.62");
+
+    reporters = monitor.reporters();
+    REQUIRE(reporters.size() == 1);
+    CHECK(reporters[0].ssrc == 0xCCCC0003);
+
+    // And it can come back.
+    deliver(monitor, receiverReport(0xAAAA0001), "192.168.1.61");
+    CHECK(monitor.reporters().size() == 2);
+}
+
 TEST_CASE("The address recorded is the sender's, not the report's") {
     // An SSRC is a 32-bit number its owner picks; the address is what the
     // packet came from. Confusing the two would let one host be counted as

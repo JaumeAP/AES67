@@ -173,7 +173,8 @@ public:
     void deliverPacket(const uint8_t* data, size_t length, const std::string& sourceIp) {
         if (length < 4) return;
         RTCPParseResult parsed = RTCPReceiverTable::parse(data, length);
-        if (parsed.reporterSSRCs.empty() && parsed.cnames.empty()) return;
+        if (parsed.reporterSSRCs.empty() && parsed.cnames.empty() &&
+            parsed.leavingSSRCs.empty()) return;
 
         const auto now = std::chrono::steady_clock::now();
 
@@ -184,6 +185,9 @@ public:
             const std::string cname = named != parsed.cnames.end() ? named->second : std::string();
             table_.record(ssrc, sourceIp, cname, now);
         }
+        // After the reports, because a BYE travels behind one from the same
+        // receiver (RFC 3550 §6.1) and recording that last would bring it back.
+        for (uint32_t ssrc : parsed.leavingSSRCs) table_.remove(ssrc);
     }
 
 private:
