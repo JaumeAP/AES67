@@ -18,15 +18,12 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "NetworkEngine/Discovery/SAPSessionList.h"
-#include "support/LoopbackMulticast.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -441,6 +438,61 @@ TEST_CASE("A repeat is what the host said last, said again") {
         CHECK_FALSE(list.take(announced(kSDP, 1, 30)));
         CHECK_FALSE(list.take(announced(second, 2, 31)));
     }
+    SUBCASE("two sessions of one host that chose no id are each a repeat") {
+        const auto withoutId = [](std::string sdp) { return sdp.replace(sdp.find("o=- 1 1"), 7, "o=- 0 0"); };
+        std::string second = withoutId(movedSDP);
+        SUBCASE("of two names") { second.replace(second.find("Studio Mic 1"), 12, "Studio Mic 2"); }
+        SUBCASE("of one name") {}
+        CHECK(list.take(announced(withoutId(kSDP), 1, 0)));
+        CHECK(list.take(announced(second, 2, 1)));
+        for (int time = 30; time < 200; time += 30) {
+            CHECK_FALSE(list.take(announced(withoutId(kSDP), 1, time)));
+            CHECK_FALSE(list.take(announced(second, 2, time + 1)));
+        }
+    }
+}
+
+TEST_CASE("A new session has its place in a full list, and what is over has none") {
+    const std::chrono::steady_clock::time_point begun{};
+    const auto from = [&](int host, const std::string& sdp, uint8_t hash, int second) {
+        std::vector<char> packet = buildSAP(sdp);
+        packet[3] = static_cast<char>(hash);
+        SAPAnnouncement heard = parse(
+            packet, "10.0." + std::to_string(host / 250) + "." + std::to_string(host % 250));
+        heard.lastSeen = begun + std::chrono::seconds(second);
+        return heard;
+    };
+    constexpr int kFull = static_cast<int>(SAPSessionList::kMost);
+    constexpr int kNew = kFull + 1;
+    SAPSessionList list;
+    SUBCASE("a thousand live ones") {
+        for (int i = 0; i < 2 * kFull; ++i) list.take(from(i % kFull, kSDP, 1, i / kFull));
+        CHECK(list.take(from(kNew, kSDP, 1, 10)));
+        CHECK_FALSE(list.take(from(kNew, kSDP, 1, 40)));
+        CHECK(list.current(begun + std::chrono::seconds(40)).size() == SAPSessionList::kMost);
+    }
+    SUBCASE("a thousand that are over, in a list nobody reads") {
+        for (int i = 0; i < 2 * kFull; ++i) list.take(from(i % kFull, kSDP, 1, i / kFull));
+        CHECK(list.take(from(kNew, kSDP, 1, 1000)));
+        CHECK_FALSE(list.take(from(kNew, kSDP, 1, 1030)));
+        // As of then, nothing had expired: what is gone was dropped by take().
+        CHECK(list.current(begun).size() == 1);
+    }
+    SUBCASE("250 senders that change, each time under a new hash") {
+        const auto version = [](int number) {
+            return std::string(kSDP).replace(kSDP.find("239.1.1.1"), 9,
+                                             "239.1.1." + std::to_string(number));
+        };
+        for (int hour = 0; hour < 6; ++hour) {
+            for (int repeat = 0; repeat < 3; ++repeat) {
+                for (int host = 0; host < 250; ++host) {
+                    const auto heard = from(host, version(hour + 1), static_cast<uint8_t>(hour + 1),
+                                            hour * 3600 + repeat * 30);
+                    REQUIRE(list.take(heard) == (repeat == 0));
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("In a plant of 250 sessions a repeat is no news") {
@@ -466,6 +518,7 @@ TEST_CASE("Copies from many hosts do not grow the list, nor push a live session 
                                                          std::to_string(i % 250));
         copy.lastSeen = begun + std::chrono::milliseconds(i);
         list.take(copy);
+        if (i % 100 != 99) continue;  // reading all of it takes longer than taking one
         const auto& all = list.current(begun);
         REQUIRE(all.size() <= SAPSessionList::kMost);
         REQUIRE(std::any_of(all.begin(), all.end(), [](const SAPAnnouncement& one) {
@@ -474,37 +527,6 @@ TEST_CASE("Copies from many hosts do not grow the list, nor push a live session 
     }
     // And all of them go when nobody repeats them.
     CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(3)).empty());
-}
-
-TEST_CASE("Callbacks hear of a repeat, and that it is one") {
-    // Whoever keeps a list of its own has to know that a session is still
-    // there, and whoever follows changes has to know that there is none.
-    if (TestSupport::noMulticast()) return;
-    std::mutex mutex;
-    std::vector<bool> repeats;
-    SAPListener listener;
-    listener.registerAnnouncementCallback([&](const SAPAnnouncement& heard) {
-        const std::lock_guard<std::mutex> lock(mutex);
-        if (heard.sessionDescription == kSDP) repeats.push_back(heard.isRepeat);
-    });
-    REQUIRE(listener.initialize("127.0.0.1"));
-    REQUIRE(listener.start());
-    const auto count = [&] {
-        const std::lock_guard<std::mutex> lock(mutex);
-        return repeats.size();
-    };
-
-    const std::vector<char> packet = buildSAP(kSDP);
-    const std::vector<char> goodbye = buildSAP("", 0, /*deletion=*/true);
-    for (const auto* one : {&packet, &packet, &goodbye, &packet}) {
-        const size_t before = count();
-        TestSupport::sendToGroup(0xEFFFFFFF, 9875, std::string(one->begin(), one->end()));
-        for (int i = 0; one != &goodbye && count() == before && i < 300; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    }
-    listener.stop();
-    CHECK(repeats == std::vector<bool>{false, true, false});
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {

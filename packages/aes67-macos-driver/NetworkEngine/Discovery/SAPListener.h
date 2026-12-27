@@ -34,7 +34,8 @@ struct SAPAnnouncement {
 
     /// True in a callback for what the session's host said last, said again:
     /// the session is still there, and whoever acts on what is new has nothing
-    /// to do. See SAPSessionList::take().
+    /// to do. See SAPSessionList::take(). In getDiscoveredStreams(): heard more
+    /// than once.
     bool isRepeat{false};
 
     /// SAP session identity, straight from the packet header and present in

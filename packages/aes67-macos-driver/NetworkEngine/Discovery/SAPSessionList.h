@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -32,6 +33,9 @@ public:
     /// session. One that changes and changes back is announced under two hashes
     /// (RFC 2974 sec 3), and its first description is listed still.
     bool take(const SAPAnnouncement& heard) {
+        // Here too and not only on reading: the driver never reads the list.
+        dropExpired(heard.lastSeen);
+
         const auto existing =
             std::find_if(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& known) {
                 return SAPListener::sameSession(known, heard);
@@ -43,53 +47,66 @@ public:
             return false;
         }
         if (existing != sessions_.end()) {
-            const bool isRepeat =
-                existing->sessionDescription == heard.sessionDescription &&
-                heard.lastSeen - existing->lastSeen <= SAPListener::kSessionTimeout &&
-                !saidOtherwiseSince(*existing);
+            const bool isRepeat = existing->sessionDescription == heard.sessionDescription &&
+                                  !saidOtherwiseSince(*existing);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
             existing->isRepeat = true;  // in the list: heard more than once
             return !isRepeat;
         }
-        sessions_.push_back(heard);
-        if (sessions_.size() > kMost) {
+        if (sessions_.size() >= kMost) {
             // One heard only once, and of those the LEAST-recently-seen, not
             // the earliest-inserted: a live session that keeps refreshing must
-            // never be evicted ahead of a stale one.
+            // never be evicted ahead of a stale one. Chosen before the new one
+            // is there, or among sessions that all repeat it would be the one
+            // to go, every time.
             sessions_.erase(std::min_element(
                 sessions_.begin(), sessions_.end(),
                 [](const SAPAnnouncement& a, const SAPAnnouncement& b) {
                     return std::tie(a.isRepeat, a.lastSeen) < std::tie(b.isRepeat, b.lastSeen);
                 }));
         }
+        sessions_.push_back(heard);
         return true;
     }
 
-    /// What is still announced. Expired here rather than on a timer: this is
-    /// the only place the list is read, so the sweep costs nothing extra and a
-    /// caller can never be handed a session that has already timed out.
+    /// What is still announced. Swept here as well as in take(), so that a
+    /// caller is never handed a session that has already timed out, also when
+    /// nothing has been heard since.
     const std::vector<SAPAnnouncement>& current(std::chrono::steady_clock::time_point now) {
+        dropExpired(now);
+        return sessions_;
+    }
+
+private:
+    void dropExpired(std::chrono::steady_clock::time_point now) {
         sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                        [&](const SAPAnnouncement& session) {
                                            return now - session.lastSeen >
                                                   SAPListener::kSessionTimeout;
                                        }),
                         sessions_.end());
-        return sessions_;
     }
 
-private:
     /// Whether the host has announced the same session, by its `o=` line, with
-    /// another description after this one.
+    /// another description after this one. Not for a session id of 0, which is
+    /// what a sender that never chose one writes for all it has (see
+    /// sameOrigin() in SinkFollow.h): its sessions would each be news in turns.
     bool saidOtherwiseSince(const SAPAnnouncement& known) const {
-        return !known.originIdentity.empty() &&
+        return hasSessionId(known.originIdentity) &&
                std::any_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
                    return other.lastSeen > known.lastSeen &&
                           other.sourceAddress == known.sourceAddress &&
                           other.originIdentity == known.originIdentity &&
                           other.sessionDescription != known.sessionDescription;
                });
+    }
+
+    /// Of SessionDirectory::originIdentity(), "o:<user> <sess-id> <address>".
+    static bool hasSessionId(const std::string& identity) {
+        const size_t id = identity.find(' ');
+        return id != std::string::npos &&
+               identity.find_first_not_of('0', id + 1) != identity.find(' ', id + 1);
     }
 
     std::vector<SAPAnnouncement> sessions_;
