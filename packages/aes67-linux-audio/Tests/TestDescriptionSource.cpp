@@ -161,6 +161,15 @@ TEST_CASE("An announcement counts only from the host it names as its origin") {
     CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
     book.read({repeated, forged});
     CHECK(book.sessions().empty());
+
+    // And whoever waits for it is told, rather than that nobody announces it.
+    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
+    CHECK_FALSE(source.poll(std::nullopt, false, kNow));
+    CHECK(source.note() == "\"Studio A\" is announced by 198.51.100.9 and names 192.0.2.1 as its "
+                           "origin: only that host's own announcement counts");
+    CHECK(book.whyMissing("Studio B") == "no session \"Studio B\" announced yet");
+    book.read({});
+    CHECK(book.whyMissing("Studio A") == "no session \"Studio A\" announced yet");
 }
 
 TEST_CASE("A file is read, read again while nothing arrives, and refused with the reason") {

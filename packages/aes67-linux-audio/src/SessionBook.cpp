@@ -43,6 +43,7 @@ void SessionBook::tick(Clock::time_point now) {
 void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     std::map<std::string, std::optional<SDPSession>> now;
     std::vector<SDPSession> all;
+    refused_.clear();
     for (const SAPAnnouncement& one : heard) {
         // The same text may come from two hosts, and only one is its origin.
         const std::string& text = one.sessionDescription;
@@ -54,7 +55,12 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
                         .first;
         }
         const std::optional<SDPSession>& session = known->second;
-        if (session && isFromItsOrigin(*session, one.sourceAddress)) all.push_back(*session);
+        if (!session) continue;
+        if (isFromItsOrigin(*session, one.sourceAddress)) {
+            all.push_back(*session);
+        } else {
+            refused_.push_back({session->sessionName, session->originAddress, one.sourceAddress});
+        }
     }
     read_ = std::move(now);
     sessions_.clear();
@@ -63,7 +69,14 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
 }
 
 std::string SessionBook::whyMissing(const std::string& name) const {
-    return !error_.empty() ? error_ : "no session \"" + name + "\" announced yet";
+    if (!error_.empty()) return error_;
+    for (const Refused& one : refused_) {
+        if (one.name != name) continue;
+        return "\"" + name + "\" is announced by " + one.sender + " and names " +
+               (one.origin.empty() ? "nobody" : one.origin) +
+               " as its origin: only that host's own announcement counts";
+    }
+    return "no session \"" + name + "\" announced yet";
 }
 
 }  // namespace AES67::LinuxAudio

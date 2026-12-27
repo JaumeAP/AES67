@@ -53,6 +53,14 @@ private:
     Clock::time_point nextTry_{};
     std::map<std::string, std::optional<SDPSession>> read_;
     std::vector<SDPSession> sessions_;
+
+    /// Announced by another host than the one its description names.
+    struct Refused {
+        std::string name;
+        std::string origin;
+        std::string sender;
+    };
+    std::vector<Refused> refused_;
 };
 
 }  // namespace AES67::LinuxAudio
