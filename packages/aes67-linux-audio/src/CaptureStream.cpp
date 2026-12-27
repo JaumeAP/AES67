@@ -1,0 +1,125 @@
+#include "CaptureStream.h"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace AES67::LinuxAudio {
+namespace {
+
+constexpr double kMarginSeconds = 0.004;
+constexpr double kMostExtraSeconds = 0.010;
+constexpr int kTimesLevel = 2;
+
+}  // namespace
+
+CaptureStream::CaptureStream(Rings& rings, size_t firstRing, std::vector<size_t> cardChannels,
+                             unsigned rate, size_t packetFrames)
+    : rings_(rings),
+      cardChannels_(std::move(cardChannels)),
+      rate_(rate),
+      packetFrames_(packetFrames) {
+    for (size_t i = 0; i < cardChannels_.size(); ++i) ringNumbers_.push_back(firstRing + i);
+}
+
+void CaptureStream::prepare(const CardFormat& card) {
+    card_ = card;
+    outPerIn_ = static_cast<double>(rate_) / card.rate;
+    // The transmitter takes a whole packet and the level swings by one around
+    // its mean, so two packets and the margin are never less than one packet
+    // and the margin.
+    before_ = 2 * packetFrames_ + static_cast<size_t>(kMarginSeconds * rate_);
+    mostExtra_ = static_cast<size_t>(kMostExtraSeconds * rate_);
+    const double block = static_cast<double>(card.period) * outPerIn_;
+
+    resampler_.emplace(1.0 / outPerIn_, cardChannels_.size(), card.period);
+    loop_.emplace(rate_, static_cast<double>(before_) + block);
+    const size_t maxOutput = 2 * static_cast<size_t>(std::ceil(block)) + 16;
+    in_.assign(cardChannels_.size(), std::vector<float>(card.period));
+    out_.assign(cardChannels_.size(), std::vector<float>(maxOutput));
+    silence_.assign(static_cast<size_t>(loop_->target()), 0.0F);
+    inPointers_.clear();
+    outPointers_.clear();
+    for (size_t i = 0; i < cardChannels_.size(); ++i) {
+        inPointers_.push_back(in_[i].data());
+        outPointers_.push_back(out_[i].data());
+    }
+    running_ = false;
+    timesLevel_ = 0;
+    meter_.target.store(static_cast<uint32_t>(before_));
+}
+
+void CaptureStream::restart() {
+    if (running_) stop();
+}
+
+void CaptureStream::stop() {
+    running_ = false;
+    timesLevel_ = 0;
+    meter_.running.store(false, std::memory_order_relaxed);
+    meter_.restarts.fetch_add(1, std::memory_order_relaxed);
+}
+
+void CaptureStream::fillWithSilence(size_t level) {
+    for (const size_t ring : ringNumbers_) {
+        const size_t there = rings_[ring].available();
+        if (there < level) rings_[ring].write(silence_.data(), level - there);
+    }
+}
+
+bool CaptureStream::aligned() {
+    const size_t first = rings_[ringNumbers_.front()].available();
+    const bool level = std::all_of(ringNumbers_.begin(), ringNumbers_.end(), [&](size_t ring) {
+        return rings_[ring].available() == first;
+    });
+    // A dry ring is level with the others and says nothing.
+    timesLevel_ = level && first >= packetFrames_ ? timesLevel_ + 1 : 0;
+    return timesLevel_ >= kTimesLevel;
+}
+
+void CaptureStream::take(const float* interleaved, size_t waiting) {
+    if (!resampler_ || cardChannels_.empty()) return;
+
+    size_t level = leastWaiting(rings_, ringNumbers_);
+    meter_.fill.store(static_cast<uint32_t>(level), std::memory_order_relaxed);
+    if (running_ && level < packetFrames_) stop();
+    double total = static_cast<double>(level) + static_cast<double>(waiting) * outPerIn_;
+    if (running_ && total > loop_->target() + static_cast<double>(mostExtra_)) stop();
+
+    if (!running_) {
+        if (!aligned()) {
+            fillWithSilence(static_cast<size_t>(loop_->target()));
+            return;
+        }
+        // A card that holds more than this period needs less in the ring.
+        const double wanted = loop_->target() - static_cast<double>(waiting) * outPerIn_;
+        fillWithSilence(std::clamp(static_cast<size_t>(std::max(0.0, wanted)),
+                                   packetFrames_ + (before_ - packetFrames_) / 2, before_));
+        resampler_->reset();
+        loop_->restart();
+        running_ = true;
+        meter_.running.store(true, std::memory_order_relaxed);
+        level = leastWaiting(rings_, ringNumbers_);
+        total = static_cast<double>(level) + static_cast<double>(waiting) * outPerIn_;
+    }
+
+    // Here the ring fills too fast when the card does, and reading the card's
+    // samples faster gives fewer of the stream's: the same sign as when
+    // playing.
+    resampler_->setCorrection(
+        loop_->update(total, static_cast<double>(card_.period) / card_.rate));
+    meter_.driftPpm.store(static_cast<float>(-loop_->driftPpm()), std::memory_order_relaxed);
+
+    for (size_t i = 0; i < cardChannels_.size(); ++i) {
+        for (size_t frame = 0; frame < card_.period; ++frame) {
+            in_[i][frame] = interleaved[frame * card_.channels + cardChannels_[i]];
+        }
+    }
+    const size_t frames = std::min(resampler_->outputFor(card_.period), out_.front().size());
+    resampler_->process(inPointers_.data(), card_.period, outPointers_.data(), frames);
+    for (size_t i = 0; i < ringNumbers_.size(); ++i) {
+        rings_[ringNumbers_[i]].write(out_[i].data(), frames);
+    }
+}
+
+}  // namespace AES67::LinuxAudio

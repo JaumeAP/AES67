@@ -1,0 +1,104 @@
+cmake_minimum_required(VERSION 3.20)
+
+# Before the first project(), as the driver's own CMakeLists.txt explains: the
+# shared code has to be built for the same macOS and architecture as this.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
+endif()
+
+project(aes67_linux_audio VERSION 0.1.0 LANGUAGES CXX)
+
+# Instrumentation, once for the whole tree: see aes67-linux-ptpd.
+#
+#   -DAES67_SANITIZE=address,undefined   ASan and UBSan
+#   -DAES67_SANITIZE=thread              ThreadSanitizer
+#   -DAES67_COVERAGE=ON                  coverage counters
+set(AES67_SANITIZE "" CACHE STRING "Sanitizers to build with, e.g. address,undefined")
+option(AES67_COVERAGE "Build with coverage counters" OFF)
+get_property(_aes67_instrumented GLOBAL PROPERTY AES67_INSTRUMENTATION_APPLIED)
+if(NOT _aes67_instrumented)
+    set_property(GLOBAL PROPERTY AES67_INSTRUMENTATION_APPLIED ON)
+    if(AES67_SANITIZE)
+        message(STATUS "Sanitizers enabled: ${AES67_SANITIZE}")
+        add_compile_options(-fsanitize=${AES67_SANITIZE} -fno-omit-frame-pointer -g)
+        add_link_options(-fsanitize=${AES67_SANITIZE})
+    endif()
+    if(AES67_COVERAGE)
+        message(STATUS "Coverage counters enabled")
+        add_compile_options(--coverage -O0 -g)
+        add_link_options(--coverage)
+    endif()
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# The network code is the macOS driver's, the part of it that builds on both
+# systems (aes67_net_portable). Only that library is wanted here: no tests, no
+# tools, no examples, and nothing of it installed.
+set(AES67_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver"
+    CACHE PATH "Directory holding the aes67-macos-driver package")
+option(BUILD_TESTS "Build the tests" ON)
+if(NOT TARGET aes67_net_portable)
+    block()
+        foreach(unwanted BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS BUILD_PTP_DAEMON)
+            set(${unwanted} OFF)
+        endforeach()
+        add_subdirectory(${AES67_DRIVER_DIR} ${CMAKE_CURRENT_BINARY_DIR}/aes67-driver
+                         EXCLUDE_FROM_ALL)
+    endblock()
+endif()
+
+find_package(Threads REQUIRED)
+
+# Everything that does not need ALSA, which is nearly everything, builds and is
+# tested on macOS too.
+add_library(aes67_linux_audio STATIC
+    src/CaptureStream.cpp
+    src/CardRunner.cpp
+    src/Engines.cpp
+    src/FilterTable.cpp
+    src/PlaybackStream.cpp
+    src/RateLoop.cpp
+    src/Resampler.cpp
+    src/Rings.cpp
+    src/SampleFormat.cpp
+)
+target_include_directories(aes67_linux_audio PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${AES67_DRIVER_DIR})
+target_link_libraries(aes67_linux_audio PUBLIC
+    aes67_net_portable aes67_ravenna aes67_core Threads::Threads)
+target_compile_options(aes67_linux_audio PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+# The dot products of the resampler, and nothing in them that -O3 may not do.
+set_source_files_properties(src/Resampler.cpp src/FilterTable.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:-O3>")
+
+if(BUILD_TESTS)
+    if(NOT DEFINED AES67_DOCTEST_DIR)
+        set(AES67_DOCTEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../external/doctest/doctest"
+            CACHE PATH "Directory holding doctest.h")
+    endif()
+    if(EXISTS "${AES67_DOCTEST_DIR}/doctest.h")
+        if(NOT TARGET doctest_headers)
+            add_library(doctest_headers INTERFACE)
+            target_include_directories(doctest_headers INTERFACE ${AES67_DOCTEST_DIR})
+        endif()
+        enable_testing()
+
+        foreach(suite SampleFormat Resampler RateLoop Streams)
+            add_executable(TestAudiod${suite} Tests/Test${suite}.cpp)
+            target_include_directories(TestAudiod${suite} PRIVATE Tests)
+            target_link_libraries(TestAudiod${suite} PRIVATE aes67_linux_audio doctest_headers)
+            target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
+            add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
+            set_tests_properties(Audiod.${suite} PROPERTIES LABELS "unit" TIMEOUT 120)
+        endforeach()
+    else()
+        message(WARNING
+            "${AES67_DOCTEST_DIR} is empty - run: git submodule update --init --recursive")
+    endif()
+endif()
