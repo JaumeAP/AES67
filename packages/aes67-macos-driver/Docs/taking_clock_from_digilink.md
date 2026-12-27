@@ -94,9 +94,11 @@ arithmetic one:
 > that is the optimistic case. It surfaces as periodic clicks or dropouts
 > that get blamed on the network for weeks.
 
-The receive path here has adaptive rate matching (`RTPReceiver`'s
-P-controller) which absorbs some of this, but it is a shock absorber, not
-a clock. It cannot make two clock domains one.
+The receive path here does not make up for any of this. It collects the
+drift in the device's ring buffer and, when that runs out or is full, puts it
+back in the middle with one interruption (`RingGuard` in the core). That
+makes the interruptions few, not none: it is a shock absorber and not a
+clock. It cannot make two clock domains one.
 
 ### The minimal fix: one box
 
