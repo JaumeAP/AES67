@@ -2,13 +2,14 @@
 // SocketDeadline.h
 // AES67 RAVENNA session layer
 //
-// One moment by which a whole exchange with a server is over, connecting
-// included. SO_RCVTIMEO bounds each recv() and not their sum: a server that
-// sends a byte a second holds a client with a timeout of three seconds for as
-// long as it likes.
+// One moment by which something over a TCP connection is over: for a client the
+// whole exchange, connecting included, and for a server the request, and then
+// the answer. SO_RCVTIMEO bounds each recv() and not their sum: a peer that
+// sends a byte a second holds whoever waits three seconds for each of them for
+// as long as it likes.
 //
-// The time begins after the lookup of the server's name. getaddrinfo() takes no
-// limit, and one that is slow must not leave nothing for the exchange itself.
+// A client's time begins after the lookup of the server's name. getaddrinfo()
+// takes no limit, and one that is slow must not leave nothing for the exchange.
 //
 #pragma once
 
@@ -27,9 +28,11 @@ inline SocketDeadline deadlineAfter(int timeoutMs) {
     return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 }
 
-/// For a connected socket the two functions below are to be used on: it does not
-/// block, and sending to somebody who has gone is an error and not a SIGPIPE.
-/// connectTo() does it; a server does it with what accept() gives.
+/// Makes a socket one that does not block, which sendBefore() and
+/// receiveBefore() need, and on macOS one that gives an error and no SIGPIPE for
+/// sending to somebody who has gone. Linux has no such option: there the flag
+/// that sendBefore() gives each send does it, and any other send() has to give
+/// it too. connectTo() calls this; a server calls it with what accept() gives.
 void prepareSocket(int fd);
 
 /// Looks the host up and connects to it over TCP, with a socket that does not
