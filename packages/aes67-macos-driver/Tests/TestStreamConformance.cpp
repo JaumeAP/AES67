@@ -469,6 +469,29 @@ TEST_CASE("A packet that only came late is played and leaves none") {
     CHECK(describe(listener.packets()) == "1..100");
 }
 
+TEST_CASE("A packet that was only late is not a lost one") {
+    std::vector<uint16_t> arrivals;
+    uint64_t lost = 0;
+    uint64_t late = 0;
+    uint16_t port = 0;
+    SUBCASE("swapped with the next") {
+        arrivals = {1010, 1012, 1011, 1013}; port = 15135; lost = 0; late = 1;
+    }
+    SUBCASE("never came") {
+        arrivals = {1010, 1012, 1013}; port = 15136; lost = 1; late = 0;
+    }
+    SUBCASE("came twice, and another one never") {
+        arrivals = {1010, 1012, 1011, 1011, 1013, 1015}; port = 15137; lost = 1; late = 2;
+    }
+
+    const Wire wire(port);
+    Listener listener(stereo(port));
+    for (const uint16_t sequence : arrivals) wire.send(kSender, sequence, sequence);
+    listener.finish();
+    CHECK(listener.statistics().packetsLost == lost);
+    CHECK(listener.statistics().outOfOrderPackets == late);
+}
+
 TEST_CASE("A packet that comes after its silence is not played as well") {
     // A cushion of three packets, run dry, then a packet that shows two are
     // missing. Their places are filled; when they do come it is too late.

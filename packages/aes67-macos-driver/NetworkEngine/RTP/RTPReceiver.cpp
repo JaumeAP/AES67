@@ -520,6 +520,13 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
     if (!jitterBuffer_.addPacket(payload, payloadSize, place.position, playing)) {
         // Jitter buffer full or slot already occupied
         stats_.overruns.fetch_add(1, std::memory_order_relaxed);
+    } else if (place.outOfOrder) {
+        // Counted as lost when a later one arrived, and here it is. Not below
+        // zero: the counters may have been reset in between.
+        uint64_t lost = stats_.packetsLost.load(std::memory_order_relaxed);
+        while (lost > 0 && !stats_.packetsLost.compare_exchange_weak(
+                               lost, lost - 1, std::memory_order_relaxed)) {
+        }
     }
 
     // Tell the consume thread, in this order: see consumeLoop()
