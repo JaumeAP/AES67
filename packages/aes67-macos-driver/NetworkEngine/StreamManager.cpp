@@ -416,6 +416,7 @@ StreamID StreamManager::createTxStream(
     streams_[id] = std::move(managed);
     txChannelsInUse_.fetch_add(numChannels, std::memory_order_relaxed);
     adoptGrandmaster(sdp.ptpMasterMAC);
+    ensurePTPClockForDomain(sdp.ptpDomain);
 
     const StreamInfo added = streams_[id].info;
     lock.unlock();   // see addStream
@@ -1220,10 +1221,8 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
 
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
     //
-    // The RTP timestamp follows the PTP clock of the stream's own domain. That
-    // clock is made first, so that a stream joining a domain already locked
-    // starts from it.
-    ensurePTPClockForDomain(sdp.ptpDomain);
+    // The RTP timestamp follows the PTP clock of the stream's own domain, from
+    // the moment there is one and it is locked.
     return std::make_unique<RTPTransmitter>(
         sdp, mapping, outputChannels_, networkInterface, sourcePort, effectiveDscp,
         [domain = sdp.ptpDomain, &clocks = PTPClockManager::getInstance()] {

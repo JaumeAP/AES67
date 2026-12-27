@@ -8,9 +8,15 @@
 #include "doctest.h"
 
 #include "NetworkEngine/StreamManager.h"
+#include "NetworkEngine/PTP/PTPClock.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
+#include "NetworkEngine/TxSession.h"
 #include "Driver/SDPParser.h"
 #include "support/SdpFixture.h"
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <set>
@@ -618,6 +624,47 @@ TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched O
               other, StreamManager::RepointTrigger::Controller) == 1);
     fixture.manager.setAutoSinkFollow(true);
     CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
+    std::cout << "Test: a transmitter with its port taken starts no clock... ";
+    PTPClockManager& clocks = PTPClockManager::getInstance();
+    const auto running = [&clocks](int domain) {
+        const std::vector<int> domains = clocks.getActiveDomains();
+        return std::find(domains.begin(), domains.end(), domain) != domains.end();
+    };
+    const int domain = announcedTxSession("Probe", "239.69.8.8", 5004, 2, 48000, -1).ptpDomain;
+    clocks.removeClock(domain);
+
+    // A socket that does not share its port is what a transmitter cannot bind
+    // beside.
+    const int taken = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(taken >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    socklen_t length = sizeof(address);
+    REQUIRE(::bind(taken, reinterpret_cast<sockaddr*>(&address), length) == 0);
+    REQUIRE(::getsockname(taken, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    const uint16_t port = ntohs(address.sin_port);
+
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    fixture.manager.setPTPEnabled(true);
+    fixture.manager.setIOActive(true);
+    CHECK(fixture.manager.createTxStream("Port Taken", "239.69.8.8", 5004, 2,
+                                         createTestMapping(2, 0), port).isNull());
+    CHECK_FALSE(running(domain));
+    ::close(taken);
+
+    // The same stream with its port free starts, and then there is a clock.
+    fixture.manager.setIOActive(false);
+    CHECK_FALSE(fixture.manager.createTxStream("Port Free", "239.69.8.8", 5004, 2,
+                                               createTestMapping(2, 0)).isNull());
+    CHECK(running(domain));
+    fixture.manager.removeAllStreams();
+    clocks.removeClock(domain);
     std::cout << "PASS" << std::endl;
 }
 
