@@ -7,16 +7,17 @@
 // sends a byte a second holds a client with a timeout of three seconds for as
 // long as it likes.
 //
-// What it does not bound is the lookup of a name, getaddrinfo(), which the
-// resolver gives no timeout to.
+// The time begins after the lookup of the server's name. getaddrinfo() takes no
+// limit, and one that is slow must not leave nothing for the exchange itself.
 //
 #pragma once
 
-#include <sys/socket.h>
 #include <sys/types.h>
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 
 namespace AES67 {
 
@@ -26,9 +27,16 @@ inline SocketDeadline deadlineAfter(int timeoutMs) {
     return std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 }
 
-/// A TCP connection, or -1 when there is none by then. The socket blocks, and
-/// a send on it takes no longer than the time that was left.
-int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t length);
+/// Looks the host up and connects to it over TCP, with a socket that does not
+/// block, for the two functions below. -1 with the reason in `error` when there
+/// is no connection within `timeoutMs`, which count from the end of the lookup;
+/// `deadline` is when they are over, for the rest of the exchange.
+int connectTo(const std::string& host, uint16_t port, int timeoutMs, SocketDeadline& deadline,
+              std::string& error);
+
+/// Whether all of it was handed to the system by then. When not, errno says why,
+/// ETIMEDOUT for the time.
+bool sendBefore(SocketDeadline deadline, int fd, const void* data, size_t size);
 
 /// What recv() gives. -1 with errno ETIMEDOUT when nothing came by then.
 ssize_t receiveBefore(SocketDeadline deadline, int fd, void* buffer, size_t size);

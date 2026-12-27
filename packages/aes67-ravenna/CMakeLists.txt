@@ -109,7 +109,7 @@ if(AES67_RAVENNA_TOOLS_AND_TESTS)
             # code, so this package keeps its dependency count at zero.
             foreach(suite RtspMessages DnsSd SessionCatalogue Json ConnectionApi ReceiverRouting
                      ChannelMappingApi NmosRoot NodeApi HTTPClient RavennaKitParity RegistryBrowser
-                     ListenSocket)
+                     ListenSocket SocketDeadline)
                 add_executable(Test${suite} Tests/Test${suite}.cpp)
                 target_link_libraries(Test${suite} PRIVATE aes67_ravenna doctest_headers)
                 add_test(NAME ${suite} COMMAND Test${suite})

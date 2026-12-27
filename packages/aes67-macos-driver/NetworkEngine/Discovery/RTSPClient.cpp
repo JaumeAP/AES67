@@ -7,15 +7,10 @@
 
 #include "RTSPClient.h"
 #include "NetworkEngine/Discovery/URLAuthority.h"
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netdb.h>
 #include <unistd.h>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <sstream>
 #include <iostream>
 
@@ -256,8 +251,7 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     std::string requestStr = request.str();
 
     // Send request
-    ssize_t sent = send(socket_, requestStr.c_str(), requestStr.length(), 0);
-    if (sent < 0) {
+    if (!sendBefore(deadline_, socket_, requestStr.data(), requestStr.size())) {
         std::cerr << "RTSPClient: Failed to send request" << '\n';
         return std::nullopt;
     }
@@ -384,8 +378,8 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
 // Connect to server
 //
 bool RTSPClient::connect() {
-    deadline_ = deadlineAfter(timeoutMs_);
     if (socket_ >= 0) {
+        deadline_ = deadlineAfter(timeoutMs_);
         return true;  // Already connected
     }
     if (host_.empty()) {
@@ -393,33 +387,10 @@ bool RTSPClient::connect() {
         return false;
     }
 
-    // Resolve hostname.
-    //
-    // getaddrinfo rather than gethostbyname: the older call hands back a
-    // structure whose layout is the resolver's own, and reading an address
-    // out of its h_addr_list is a load off a pointer nothing promised was
-    // aligned -- UBSan says so on this platform. It is also not thread-safe
-    // and speaks only IPv4, and this runs inside coreaudiod.
-    struct addrinfo hints {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* resolved = nullptr;
-    if (::getaddrinfo(host_.c_str(), nullptr, &hints, &resolved) != 0 || resolved == nullptr) {
-        std::cerr << "RTSPClient: Failed to resolve host " << host_ << '\n';
-        return false;
-    }
-
-    sockaddr_in serverAddr{};
-    std::memcpy(&serverAddr, resolved->ai_addr, sizeof(serverAddr));
-    ::freeaddrinfo(resolved);
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port = htons(port_);
-
-    // Connect
-    socket_ = connectBefore(deadline_, reinterpret_cast<sockaddr*>(&serverAddr),
-                            sizeof(serverAddr));
+    std::string error;
+    socket_ = connectTo(host_, port_, timeoutMs_, deadline_, error);
     if (socket_ < 0) {
-        std::cerr << "RTSPClient: Failed to connect to " << host_ << ":" << port_ << '\n';
+        std::cerr << "RTSPClient: " << error << '\n';
         return false;
     }
 

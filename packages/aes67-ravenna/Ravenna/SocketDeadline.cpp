@@ -6,8 +6,9 @@
 #include "Ravenna/SocketDeadline.h"
 
 #include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
-#include <sys/time.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -38,19 +39,18 @@ bool readyBefore(SocketDeadline deadline, int fd, short events) {
     }
 }
 
-} // namespace
-
+/// A TCP connection, or -1 when there is none by then.
 int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t length) {
     const int fd = ::socket(address->sa_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
 
-    // SO_SNDTIMEO does not bound connect(): a host that answers nothing at
-    // all -- unplugged, firewalled, an address with nobody behind it -- takes
-    // the operating system's own retry sequence, over a minute, and whatever
-    // asked for this waits the whole of it. So the connect is made
-    // non-blocking and waited for no longer than the rest of the exchange.
-    const int flags = ::fcntl(fd, F_GETFL, 0);
-    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    // A host that answers nothing at all -- unplugged, firewalled, an address
+    // with nobody behind it -- takes the operating system's own retry
+    // sequence, over a minute, and whatever asked for this waits the whole of
+    // it. So the connect is made non-blocking and waited for no longer than
+    // the rest of the exchange. It stays so: macOS does not honour
+    // MSG_DONTWAIT on a send, which would then wait for whoever reads.
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     bool connected = ::connect(fd, address, length) == 0;
     if (!connected && errno == EINPROGRESS && readyBefore(deadline, fd, POLLOUT)) {
         // Writable is not the same as connected: the error has to be read
@@ -63,25 +63,61 @@ int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t le
         ::close(fd);
         return -1;
     }
-    ::fcntl(fd, F_SETFL, flags);
-
-    // At least a millisecond: none at all means for ever here.
-    const int left = std::max(1, millisecondsLeft(deadline));
-    struct timeval timeout {};
-    timeout.tv_sec = left / 1000;
-    timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(left % 1000) * 1000;
-    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
     return fd;
 }
 
-ssize_t receiveBefore(SocketDeadline deadline, int fd, void* buffer, size_t size) {
-    // The clock first: with a server that always has another byte ready, the
-    // wait would never be the thing that ends this.
-    if (std::chrono::steady_clock::now() >= deadline || !readyBefore(deadline, fd, POLLIN)) {
-        errno = ETIMEDOUT;
+} // namespace
+
+int connectTo(const std::string& host, uint16_t port, int timeoutMs, SocketDeadline& deadline,
+              std::string& error) {
+    // getaddrinfo() and not gethostbyname(), which is not safe between threads
+    // and gives an address nothing promises to be aligned.
+    struct addrinfo hints {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* found = nullptr;
+    const std::string portText = std::to_string(port);
+    const bool known =
+        ::getaddrinfo(host.c_str(), portText.c_str(), &hints, &found) == 0 && found != nullptr;
+    deadline = deadlineAfter(timeoutMs);
+    if (!known) {
+        error = "cannot resolve " + host;
         return -1;
     }
-    return ::recv(fd, buffer, size, 0);
+    const int fd = connectBefore(deadline, found->ai_addr, found->ai_addrlen);
+    ::freeaddrinfo(found);
+    if (fd < 0) error = "cannot connect to " + host + ":" + portText;
+    return fd;
+}
+
+bool sendBefore(SocketDeadline deadline, int fd, const void* data, size_t size) {
+    const char* next = static_cast<const char*>(data);
+    while (size > 0) {
+        if (!readyBefore(deadline, fd, POLLOUT)) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+        const ssize_t sent = ::send(fd, next, size, 0);
+        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+        if (sent > 0) {
+            next += sent;
+            size -= static_cast<size_t>(sent);
+        }
+    }
+    return true;
+}
+
+ssize_t receiveBefore(SocketDeadline deadline, int fd, void* buffer, size_t size) {
+    while (true) {
+        // The clock first: with a server that always has another byte ready,
+        // the wait would never be the thing that ends this.
+        if (std::chrono::steady_clock::now() >= deadline || !readyBefore(deadline, fd, POLLIN)) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        const ssize_t got = ::recv(fd, buffer, size, 0);
+        if (got >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return got;
+    }
 }
 
 } // namespace AES67

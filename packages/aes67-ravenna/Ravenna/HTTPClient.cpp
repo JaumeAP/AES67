@@ -7,9 +7,6 @@
 
 #include "Ravenna/SocketDeadline.h"
 
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -83,24 +80,6 @@ size_t statedLength(const std::string& raw) {
     return headEnd + 4 + static_cast<size_t>(declared);
 }
 
-int connectTo(const std::string& host, uint16_t port, SocketDeadline deadline,
-              std::string& error) {
-    struct addrinfo hints {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* result = nullptr;
-    const std::string portText = std::to_string(port);
-    if (::getaddrinfo(host.c_str(), portText.c_str(), &hints, &result) != 0 || result == nullptr) {
-        error = "cannot resolve " + host;
-        return -1;
-    }
-
-    const int fd = connectBefore(deadline, result->ai_addr, result->ai_addrlen);
-    ::freeaddrinfo(result);
-    if (fd < 0) error = "cannot connect to " + host + ":" + portText;
-    return fd;
-}
-
 } // namespace
 
 HTTPClient::HTTPClient(std::string host, uint16_t port, int timeoutMs)
@@ -112,13 +91,9 @@ HTTPResponse HTTPClient::perform(const std::string& method,
                                  const std::string& contentType) {
     HTTPResponse response;
 
-    std::string error;
-    const SocketDeadline deadline = deadlineAfter(timeoutMs_);
-    const int fd = connectTo(host_, port_, deadline, error);
-    if (fd < 0) {
-        response.error = error;
-        return response;
-    }
+    SocketDeadline deadline;
+    const int fd = connectTo(host_, port_, timeoutMs_, deadline, response.error);
+    if (fd < 0) return response;
 
     std::ostringstream request;
     request << method << " " << path << " HTTP/1.1\r\n"
@@ -131,7 +106,7 @@ HTTPResponse HTTPClient::perform(const std::string& method,
             << body;
     const std::string requestText = request.str();
 
-    if (::send(fd, requestText.data(), requestText.size(), 0) < 0) {
+    if (!sendBefore(deadline, fd, requestText.data(), requestText.size())) {
         ::close(fd);
         response.error = "cannot send the request to " + host_;
         return response;

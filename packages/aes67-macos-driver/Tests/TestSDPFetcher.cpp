@@ -21,6 +21,8 @@
 #include "NetworkEngine/Discovery/RTSPServer.h"
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -36,6 +38,23 @@
 #include <vector>
 
 using namespace AES67;
+
+namespace {
+
+/// How long looking up a name takes.
+std::chrono::milliseconds lookupTakes{0};
+
+} // namespace
+
+/// The library calls this one, as the program's own functions come before the
+/// system's: the system's answer, after a while.
+extern "C" int getaddrinfo(const char* host, const char* service, const struct addrinfo* hints,
+                           struct addrinfo** result) {
+    std::this_thread::sleep_for(lookupTakes);
+    static const auto real =
+        reinterpret_cast<decltype(&getaddrinfo)>(::dlsym(RTLD_NEXT, "getaddrinfo"));
+    return real(host, service, hints, result);
+}
 
 namespace {
 
@@ -350,6 +369,28 @@ TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
     CHECK_FALSE(result.error.empty());
     CHECK(took >= std::chrono::milliseconds(400));
     CHECK(took < std::chrono::milliseconds(2000));
+}
+
+TEST_CASE("A Slow Lookup Does Not Use Up The Time For The Exchange") {
+    lookupTakes = std::chrono::milliseconds(400);
+    SUBCASE("http") {
+        OneShotHTTP server(httpAnswer(kSDP));
+        REQUIRE(server.start());
+        const auto result = SDPFetcher::fetch(
+            "http://127.0.0.1:" + std::to_string(server.port()) + "/", 300);
+        CHECK(result.error == "");
+        CHECK(result.text == kSDP);
+    }
+    SUBCASE("rtsp") {
+        RTSPServer server(0);
+        REQUIRE(server.start(rtspProvider));
+        const auto result = SDPFetcher::fetch(
+            "rtsp://127.0.0.1:" + std::to_string(server.boundPort()) + "/", 300);
+        CHECK(result.error == "");
+        CHECK(result.text.find("s=Studio Mic 1") != std::string::npos);
+        server.stop();
+    }
+    lookupTakes = std::chrono::milliseconds(0);
 }
 
 TEST_CASE("HTTPS Says So Instead Of Failing Late") {
