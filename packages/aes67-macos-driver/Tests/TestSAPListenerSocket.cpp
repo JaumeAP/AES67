@@ -11,6 +11,11 @@
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "support/LoopbackMulticast.h"
 #include "support/OpenDescriptors.h"
+#include "support/SapPacket.h"
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <mutex>
@@ -25,12 +30,6 @@ namespace {
 const std::string kSDP =
     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Studio Mic 1\r\nc=IN IP4 239.1.1.1/32\r\n"
     "t=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n";
-
-/// RFC 2974 sec 3: the flags, no authentication, a hash and the source.
-std::string packet(bool deletion, const std::string& body) {
-    return std::string{deletion ? '\x24' : '\x20', '\0', '\x12', '\x34', '\x7F', '\0', '\0',
-                       '\x01'} + body;
-}
 
 } // namespace
 
@@ -54,7 +53,8 @@ TEST_CASE("Callbacks hear of a repeat, and that it is one") {
 
     for (const bool deletion : {false, false, true, false}) {
         const size_t before = count();
-        TestSupport::sendToGroup(0xEFFFFFFF, 9875, packet(deletion, deletion ? "" : kSDP));
+        TestSupport::sendToGroup(0xEFFFFFFF, 9875,
+                                 TestSupport::sapPacket(0x34, deletion ? "" : kSDP, deletion));
         for (int i = 0; !deletion && count() == before && i < 300; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -75,6 +75,29 @@ TEST_CASE("A listener that could not listen leaves nothing open and can be asked
     REQUIRE(listener.start());
     CHECK(TestSupport::openDescriptors() == before + 1);
     listener.stop();
+    CHECK(TestSupport::openDescriptors() == before);
+
+    // Another socket of the program's gets the number that is free now, and a
+    // second stop() leaves it alone.
+    const int other = ::socket(AF_INET, SOCK_DGRAM, 0);
+    listener.stop();
+    CHECK(::fcntl(other, F_GETFD) >= 0);
+    ::close(other);
+}
+
+TEST_CASE("A listener has one socket, and none once it is stopped") {
+    if (TestSupport::noMulticast()) return;
+    const int before = TestSupport::openDescriptors();
+    SAPListener listener;
+    REQUIRE(listener.initialize("127.0.0.1"));
+    SUBCASE("it was never started") {}
+    SUBCASE("it was initialized twice") { REQUIRE(listener.initialize("127.0.0.1")); }
+    SUBCASE("it was initialized again while it ran") {
+        REQUIRE(listener.start());
+        REQUIRE(listener.initialize("127.0.0.1"));
+        CHECK(listener.start());
+    }
+    CHECK(TestSupport::openDescriptors() == before + 1);
     listener.stop();
     CHECK(TestSupport::openDescriptors() == before);
 }

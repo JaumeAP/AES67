@@ -31,6 +31,8 @@ public:
     }
     
     bool initialize(const std::string& interfaceIP) {
+        stop();  // whatever socket it had
+
         // Create UDP socket
         sockFd_ = socket(AF_INET, SOCK_DGRAM, 0);
         if (sockFd_ < 0) {
@@ -143,6 +145,7 @@ public:
     
     void stop() {
         if (!running_) {
+            closeSocket();  // initialized and never started
             return;
         }
         

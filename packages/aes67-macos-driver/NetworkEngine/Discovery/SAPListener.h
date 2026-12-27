@@ -93,6 +93,8 @@ public:
     /// interface, that listened on the wrong one, and on loopback it heard
     /// nothing at all while RTPSocket, which has always joined on the
     /// configured interface, heard everything.
+    ///
+    /// A socket it had already is closed first, as stop() does it.
     bool initialize(const std::string& interfaceIP = std::string());
     
     // Start listening for SAP announcements
