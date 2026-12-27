@@ -35,8 +35,14 @@ fi
 # Every file the build knows of, or with --built only those it has compiled. A
 # package that takes a few files out of another one's library has the whole
 # library in its compile database, with files for another system among them.
+#
+#   check-tidy.sh build --built aes67-core aes67-ravenna
+#
+# The names after it are the packages that some of those files have to come
+# from: one that gives none was left out by mistake, and not for being clean.
 build_dir="${1:-build}"
 which="${2:-}"
+expected=("${@:3}")
 if [ -n "$which" ] && [ "$which" != "--built" ]; then
   echo "FAIL: not an option: $which" >&2; exit 1
 fi
@@ -53,13 +59,18 @@ sources="$(python3 -c "
 import json, os
 db = json.load(open('$build_dir/compile_commands.json'))
 if '$which' == '--built':
-    db = [e for e in db if os.path.exists(os.path.join(e['directory'], e['output']))]
+    # From the top build folder, whatever folder the command runs in.
+    db = [e for e in db if os.path.exists(os.path.join('$build_dir', e['output']))]
 print('\n'.join(e['file'] for e in db
                 if '/Tests/' not in e['file'] and '/external/' not in e['file']))")"
 
 if [ -z "$sources" ]; then
   echo "FAIL: nothing to analyse in $build_dir" >&2; exit 1
 fi
+for name in ${expected[@]+"${expected[@]}"}; do
+  grep -q "/$name/" <<< "$sources" || {
+    echo "FAIL: no file of $name among those to analyse" >&2; exit 1; }
+done
 
 echo "==> clang-tidy ($("$TIDY" --version | sed -n 's/.*LLVM version \(.*\)/\1/p'))"
 # shellcheck disable=SC2086
