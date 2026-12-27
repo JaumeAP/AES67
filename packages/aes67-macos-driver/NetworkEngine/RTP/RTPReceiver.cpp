@@ -164,6 +164,7 @@ bool RTPReceiver::start() {
     runStart_.store(0, std::memory_order_relaxed);
     newestPosition_.store(0, std::memory_order_relaxed);
     playingPosition_.store(1, std::memory_order_relaxed);
+    prepareRings();
 
     // Start receive thread (producer - adds packets to jitter buffer)
     running_ = true;
@@ -377,16 +378,14 @@ void RTPReceiver::consumeLoop() {
     // RTPTransmitter::transmitLoop().
     auto nextConsumeTime = std::chrono::steady_clock::now();
 
-    // Adaptive rate matching state
-    double rateAdjustment = 0.0;        // current fractional adjustment
-    size_t packetsSinceRateCheck = 0;
+    RTP::RateMatcher rate(prefillPacketCount_);
 
     while (running_) {
         std::this_thread::sleep_until(nextConsumeTime);
 
         // Advance target time (with rate adjustment applied)
         auto adjustedInterval = std::chrono::nanoseconds(
-            static_cast<int64_t>(packetInterval_.count() * (1.0 + rateAdjustment))
+            static_cast<int64_t>(packetInterval_.count() * (1.0 + rate.adjustment()))
         );
         nextConsumeTime += adjustedInterval;
 
@@ -408,6 +407,7 @@ void RTPReceiver::consumeLoop() {
         playingPosition_.store(cursor.playing(), std::memory_order_release);
 
         if (step.action == RTP::PlayoutCursor::Action::Wait) continue;
+        rate.observe(step.waiting);
 
         if (step.action == RTP::PlayoutCursor::Action::Underrun) {
             stats_.underruns.fetch_add(1, std::memory_order_relaxed);
@@ -421,35 +421,6 @@ void RTPReceiver::consumeLoop() {
                 decodeL16(jitterReadBuffer_, outputLength);
             } else if (sdp_.encoding == "L24") {
                 decodeL24(jitterReadBuffer_, outputLength);
-            }
-        }
-
-        // ── Adaptive rate matching ──────────────────────────────────
-        // Every kRateCheckIntervalPackets, sample the first mapped channel's
-        // ring buffer fill level and nudge the consume rate to keep it near 50%.
-        ++packetsSinceRateCheck;
-        if (packetsSinceRateCheck >= kRateCheckIntervalPackets) {
-            packetsSinceRateCheck = 0;
-
-            // The first channel this stream actually writes to, which is not
-            // the block start once a controller has routed it elsewhere.
-            size_t deviceCh = firstDeviceChannel();
-            if (deviceCh < 128) {
-                const auto& ringBuf = deviceChannels_[deviceCh];
-                const size_t cap = ringBuf.capacity();
-                if (cap > 0) {
-                    double fillRatio = static_cast<double>(ringBuf.available()) /
-                                       static_cast<double>(cap);
-                    double error = fillRatio - kTargetFillRatio;
-
-                    // Positive error (buffer too full) → speed up consumption (negative adjust)
-                    // Negative error (buffer too empty) → slow down consumption (positive adjust)
-                    rateAdjustment -= error * kRateAdjustmentGain;
-
-                    // Clamp to maximum adjustment range
-                    if (rateAdjustment > kMaxRateAdjustment) rateAdjustment = kMaxRateAdjustment;
-                    if (rateAdjustment < -kMaxRateAdjustment) rateAdjustment = -kMaxRateAdjustment;
-                }
             }
         }
     }
@@ -612,14 +583,44 @@ void RTPReceiver::decodeL24(const uint8_t* payload, size_t payloadSize) {
     mapChannelsToDevice(audioBuffer_.data(), frameCount);
 }
 
-size_t RTPReceiver::firstDeviceChannel() const {
-    if (mapping_.routes.empty()) return mapping_.deviceChannelStart;
-
-    size_t lowest = 128;
+void RTPReceiver::prepareRings() {
+    writtenChannels_.clear();
     for (const ChannelRoute& route : mapping_.routes) {
-        if (route.deviceChannel < lowest) lowest = route.deviceChannel;
+        if (route.deviceChannel < deviceChannels_.size() && route.streamChannel < sdp_.numChannels) {
+            writtenChannels_.push_back(route.deviceChannel);
+        }
     }
-    return lowest;
+    if (mapping_.routes.empty()) {
+        const size_t end = mapping_.deviceChannelStart + sdp_.numChannels;
+        for (size_t channel = mapping_.deviceChannelStart;
+             end <= deviceChannels_.size() && channel < end; ++channel) {
+            writtenChannels_.push_back(channel);
+        }
+    }
+
+    size_t capacity = 0;
+    if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();
+    ringGuard_ = RTP::RingGuard(capacity);
+    silence_.assign(capacity, 0.0f);
+}
+
+bool RTPReceiver::makeRoom(size_t frameCount) {
+    // The fullest channel: the device reads them one after the other, and
+    // until it has read the last one the read is not over.
+    size_t level = 0;
+    for (const size_t channel : writtenChannels_) {
+        level = std::max(level, deviceChannels_[channel].available());
+    }
+
+    const RTP::RingGuard::Step step = ringGuard_.next(level, frameCount);
+    if (step.underrun) stats_.underruns.fetch_add(1, std::memory_order_relaxed);
+    if (step.overrun) stats_.overruns.fetch_add(1, std::memory_order_relaxed);
+    if (step.silence > 0) {
+        for (const size_t channel : writtenChannels_) {
+            deviceChannels_[channel].write(silence_.data(), step.silence);
+        }
+    }
+    return !step.drop;
 }
 
 void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t frameCount) {
@@ -638,6 +639,8 @@ void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t fram
         return;
     }
 
+    if (!makeRoom(frameCount)) return;
+
     float channelBuffer[kMaxFramesPerPacket];
 
     // Write each stream channel to its mapped device channel
@@ -645,19 +648,12 @@ void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t fram
     //                   → deviceChannels[0]: [ch0_f0, ch0_f1, ...]
     //                   → deviceChannels[1]: [ch1_f0, ch1_f1, ...]
 
-    bool hadUnderrun = false;
-
     // The samples are passed rather than captured: what this writes has to
     // have been deinterleaved first, and saying so in the signature is the
     // only place that dependency is visible.
     const auto writeTo = [&](size_t deviceChannel, const float* samples) {
         if (deviceChannel >= 128) return;
-        const size_t written = deviceChannels_[deviceChannel].write(samples, frameCount);
-        if (written < frameCount && !hadUnderrun) {
-            // Ring buffer full - count underrun once per packet
-            stats_.underruns.fetch_add(1, std::memory_order_relaxed);
-            hadUnderrun = true;
-        }
+        deviceChannels_[deviceChannel].write(samples, frameCount);
     };
 
     for (size_t streamChannel = 0; streamChannel < sdp_.numChannels; ++streamChannel) {

@@ -29,6 +29,7 @@ public:
         Action action{Action::Wait};
         uint64_t position{0};  ///< for Play
         bool skipped{false};   ///< positions were given up to catch up
+        uint64_t waiting{0};   ///< how many were received and not taken yet
     };
 
     /// `cushion` is how many packets have to be waiting before a run is
@@ -52,6 +53,7 @@ public:
             waiting = cushion_;
             step.skipped = true;
         }
+        step.waiting = waiting;
 
         // A new run needs a cushion of its own, once the old one is played.
         if (runStart != runSeen_ && next_ >= runStart) {

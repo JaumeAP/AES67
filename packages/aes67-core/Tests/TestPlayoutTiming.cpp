@@ -1,0 +1,279 @@
+//
+// TestPlayoutTiming.cpp
+// AES67 core
+//
+// The rate the playing thread runs at (RateMatcher), what it does at the ends
+// of the device's ring (RingGuard), and both together with PlayoutCursor over
+// several minutes of a stream. The minutes are counted and not waited for: no
+// clock, no thread and no socket.
+//
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "NetworkEngine/RTP/PlayoutCursor.h"
+#include "NetworkEngine/RTP/RateMatcher.h"
+#include "NetworkEngine/RTP/RingGuard.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+using AES67::RTP::PlayoutCursor;
+using AES67::RTP::RateMatcher;
+using AES67::RTP::RingGuard;
+
+namespace {
+
+double adjustmentFor(uint64_t cushion, uint64_t waiting) {
+    RateMatcher matcher(cushion);
+    for (uint32_t i = 0; i < RateMatcher::kWindowPackets; ++i) matcher.observe(waiting);
+    return matcher.adjustment();
+}
+
+// ============================================================================
+// Several minutes of a stream
+// ============================================================================
+
+// What the driver has: a ring of 2048 frames, read 512 at a time at 48 kHz,
+// and a cushion of six packets in a jitter buffer of 256.
+constexpr double kRate = 48000.0;
+constexpr size_t kRing = 2048;
+constexpr size_t kBlock = 512;
+constexpr uint64_t kCushion = 6;
+constexpr uint64_t kSlots = 256;
+
+/// From starting to the point where everything has settled.
+constexpr double kSettled = 2.0;
+
+struct Outcome {
+    int shortReads{0};              ///< reads that found less than a block
+    int skips{0};                   ///< the cursor gave positions up
+    int dry{0};                     ///< no packet was waiting when one was due
+    std::vector<double> recoveries; ///< when the ring was put back in the middle
+    uint64_t fewest{kSlots};        ///< packets waiting, at the least
+    uint64_t most{0};               ///< and at the most
+};
+
+/// A sender whose clock is `ppm` faster than the reader's. The playing thread
+/// is woken by the reader's clock, as both are the same machine's. `sign` is
+/// what the rate adjustment is multiplied by: 1, or -1 to turn it round. Not
+/// `guarded`, the ring takes what fits and nobody looks after it.
+///
+/// Everything is counted from kSettled on.
+Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool guarded = true) {
+    const double packetTime = frames / kRate;
+    const double sentEvery = packetTime / (1.0 + ppm * 1e-6);
+    const double readEvery = kBlock / kRate;
+
+    PlayoutCursor cursor(kCushion, kSlots);
+    RateMatcher matcher(kCushion);
+    RingGuard guard(kRing);
+    Outcome outcome;
+
+    // Up to 0.8 of a packet late, never the same twice running and never out
+    // of order: what a network does to a stream.
+    uint64_t sent = 0;
+    const auto arrival = [&](uint64_t number) {
+        return static_cast<double>(number) * sentEvery +
+               packetTime * 0.1 * static_cast<double>((number * 5) % 9);
+    };
+
+    size_t ring = 0;
+    double due = packetTime * 0.37;     // no phase in common with the sender
+    double nextRead = readEvery * 0.61;
+    while (due < seconds) {
+        while (nextRead <= due) {
+            const size_t got = std::min(ring, kBlock);
+            ring -= got;
+            if (nextRead > kSettled && got < kBlock) ++outcome.shortReads;
+            nextRead += readEvery;
+        }
+        while (arrival(sent) <= due) ++sent;
+
+        const PlayoutCursor::Step step = cursor.next(sent, /*runStart=*/1);
+        const bool settled = due > kSettled;
+        if (settled && step.skipped) ++outcome.skips;
+        if (settled && step.action == PlayoutCursor::Action::Underrun) ++outcome.dry;
+        if (step.action != PlayoutCursor::Action::Wait) {
+            matcher.observe(step.waiting);
+            if (settled) {
+                outcome.fewest = std::min(outcome.fewest, step.waiting);
+                outcome.most = std::max(outcome.most, step.waiting);
+            }
+        }
+        const size_t length = static_cast<size_t>(frames);
+        if (step.action == PlayoutCursor::Action::Play && !guarded) {
+            ring = std::min(ring + length, kRing);
+        } else if (step.action == PlayoutCursor::Action::Play) {
+            const RingGuard::Step write = guard.next(ring, length);
+            ring += write.silence + (write.drop ? 0 : length);
+            REQUIRE(ring <= kRing);
+            if (settled && (write.underrun || write.overrun)) outcome.recoveries.push_back(due);
+        }
+        due += packetTime * (1.0 + sign * matcher.adjustment());
+    }
+    return outcome;
+}
+
+} // namespace
+
+// ============================================================================
+// RateMatcher
+// ============================================================================
+
+TEST_CASE("More waiting than the cushion shortens the interval, fewer lengthens it") {
+    CHECK(adjustmentFor(6, 6) == doctest::Approx(0.0));
+    CHECK(adjustmentFor(6, 8) == doctest::Approx(-0.002));
+    CHECK(adjustmentFor(6, 3) == doctest::Approx(0.003));
+}
+
+TEST_CASE("The rate never goes further than its limit") {
+    CHECK(adjustmentFor(6, 200) == doctest::Approx(-0.005));
+    CHECK(adjustmentFor(100, 0) == doctest::Approx(0.005));
+}
+
+TEST_CASE("The rate follows an average, and forgets it") {
+    RateMatcher matcher(6);
+    for (uint32_t i = 0; i + 1 < RateMatcher::kWindowPackets; ++i) matcher.observe(8);
+    CHECK(matcher.adjustment() == doctest::Approx(0.0));
+    matcher.observe(8);
+    CHECK(matcher.adjustment() == doctest::Approx(-0.002));
+
+    // One early and one late, over and over, are no reason to change.
+    for (uint32_t i = 0; i < RateMatcher::kWindowPackets; ++i) matcher.observe(i % 2 ? 5 : 7);
+    CHECK(matcher.adjustment() == doctest::Approx(0.0));
+}
+
+// ============================================================================
+// RingGuard
+// ============================================================================
+
+TEST_CASE("A ring that a device has emptied is filled to the middle, once") {
+    RingGuard guard(2048);
+    // Reads of 512 that leave something, twice, and then one that does not.
+    CHECK(guard.next(560, 48).silence == 0);
+    CHECK(guard.next(96, 48).silence == 0);
+    CHECK(guard.next(592, 48).silence == 0);
+    CHECK(guard.next(128, 48).silence == 0);
+    CHECK(guard.next(464, 48).silence == 0);
+
+    const RingGuard::Step step = guard.next(0, 48);
+    CHECK(step.underrun);
+    CHECK_FALSE(step.drop);
+    // 768 below what a read leaves, 512 read, 768 above what it finds.
+    CHECK(step.silence == 768);
+
+    CHECK_FALSE(guard.next(816, 48).underrun);
+}
+
+TEST_CASE("A reader that takes whatever there is gets nothing put in front") {
+    RingGuard guard(2048);
+    for (int i = 0; i < 100; ++i) {
+        const RingGuard::Step step = guard.next(0, 48);
+        CHECK(step.silence == 0);
+        CHECK_FALSE(step.underrun);
+        CHECK_FALSE(step.drop);
+    }
+    // Nor when it is caught once between two of its reads.
+    CHECK(guard.next(20, 48).silence == 0);
+    CHECK(guard.next(0, 48).silence == 0);
+    CHECK(guard.next(0, 48).silence == 0);
+}
+
+TEST_CASE("A full ring gives up whole packets until it is back in the middle") {
+    RingGuard guard(2048);
+    CHECK_FALSE(guard.next(0, 1024).drop);
+    CHECK_FALSE(guard.next(512, 1488).drop);    // read 512, and 2000 now
+    REQUIRE(guard.next(2000, 48).drop == false);
+
+    RingGuard::Step step = guard.next(2048, 48);
+    CHECK(step.drop);
+    CHECK(step.overrun);
+
+    // 768 frames, which is sixteen packets, and one overrun for all of them.
+    int dropped = 1;
+    size_t level = 2048;
+    while ((step = guard.next(level, 48)).drop) {
+        CHECK_FALSE(step.overrun);
+        ++dropped;
+        if (dropped == 8) level -= 512;
+    }
+    CHECK(dropped == 16);
+}
+
+TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
+    RingGuard guard(2048);
+    size_t level = 0;
+    int overruns = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const RingGuard::Step step = guard.next(level, 48);
+        overruns += step.overrun;
+        if (!step.drop) level += 48;
+    }
+    CHECK(level == 2016);
+    CHECK(overruns == 1);
+}
+
+// ============================================================================
+// All of it together
+// ============================================================================
+
+TEST_CASE("With one clock there is not a fault in ten minutes") {
+    for (const int frames : {6, 48, 192}) {     // 125 us, 1 ms and 4 ms
+        CAPTURE(frames);
+        const Outcome outcome = play(frames, 0.0, 600.0);
+        CHECK(outcome.shortReads == 0);
+        CHECK(outcome.skips == 0);
+        CHECK(outcome.dry == 0);
+        CHECK(outcome.recoveries.empty());
+        CHECK(outcome.fewest >= kCushion - 2);
+        CHECK(outcome.most <= kCushion + 2);
+    }
+}
+
+TEST_CASE("Turned round, the regulation runs away") {
+    for (const int frames : {6, 48, 192}) {
+        CAPTURE(frames);
+        const Outcome outcome = play(frames, 0.0, 600.0, /*sign=*/-1.0);
+        CHECK(outcome.dry + outcome.skips > 100);
+    }
+}
+
+TEST_CASE("Nobody looking after the ring, a slow sender costs a gap every few seconds") {
+    for (const int frames : {6, 48, 192}) {
+        CAPTURE(frames);
+        CHECK(play(frames, -100.0, 600.0, 1.0, /*guarded=*/false).shortReads > 12);
+    }
+}
+
+TEST_CASE("Two clocks cost one recovery each time the drift crosses the ring") {
+    // 100 ppm at 48 kHz is 4.8 samples a second, and nothing resamples. The
+    // recovery puts (2048 - 512) / 2 frames on either side, less a packet for
+    // when the ring is looked at and one for how the packets fall in a read.
+    for (const double ppm : {-100.0, 100.0}) {
+        for (const int frames : {6, 48, 192}) {
+            CAPTURE(ppm);
+            CAPTURE(frames);
+            constexpr double kSeconds = 600.0;
+            constexpr double kDrift = kRate * 100.0 * 1e-6;
+            constexpr double kMargin = (kRing - kBlock) / 2.0;
+            const double least = (kMargin - 2.0 * frames) / kDrift;
+
+            const Outcome outcome = play(frames, ppm, kSeconds);
+            CHECK(outcome.skips == 0);
+            CHECK(outcome.dry == 0);
+            CHECK(outcome.fewest >= kCushion - 2);
+            CHECK(outcome.most <= kCushion + 2);
+
+            // It does come, and nothing goes wrong but that.
+            REQUIRE_FALSE(outcome.recoveries.empty());
+            CHECK(outcome.shortReads <= static_cast<int>(outcome.recoveries.size()));
+            double last = 0.0;
+            for (const double when : outcome.recoveries) {
+                CHECK(when - last >= least);
+                last = when;
+            }
+        }
+    }
+}

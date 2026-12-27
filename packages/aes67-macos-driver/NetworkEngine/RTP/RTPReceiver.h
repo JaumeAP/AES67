@@ -11,6 +11,8 @@
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
 #include "NetworkEngine/RTP/PlayoutCursor.h"
+#include "NetworkEngine/RTP/RateMatcher.h"
+#include "NetworkEngine/RTP/RingGuard.h"
 #include "NetworkEngine/RTP/SequenceTracker.h"
 #include "NetworkEngine/RTP/SourceFilterSet.h"
 #include "Driver/AudioThreadPriority.h"
@@ -27,7 +29,10 @@ namespace AES67 {
 ///
 /// Uses two threads: receiveLoop() for network I/O into a jitter buffer,
 /// and consumeLoop() for paced readout into per-channel ring buffers.
-/// Includes adaptive rate matching (P-controller) to compensate for clock drift.
+/// The readout holds the jitter buffer's cushion (RateMatcher); what the
+/// sender's clock and the device's differ by ends up in the ring buffers,
+/// which RingGuard puts back in the middle when it reaches an end. Nothing
+/// here resamples.
 class RTPReceiver {
 public:
     using DeviceChannelBuffers = std::array<SPSCRingBuffer<float>, 128>;
@@ -110,11 +115,12 @@ private:
     void decodeL24(const uint8_t* payload, size_t payloadSize);
 
     // Channel mapping: stream audio → device channels
-    /// The first device channel this stream writes to: the block start when
-    /// it takes a block, and the lowest channel it routes to when it does not.
-    /// The rate matcher watches one ring buffer, and watching a channel this
-    /// stream never writes would read a fill level that never moves.
-    size_t firstDeviceChannel() const;
+    /// Works out which rings this stream writes to. Before the threads start.
+    void prepareRings();
+
+    /// Looks after the rings before a packet goes into them. False when the
+    /// packet has to be left out; see RingGuard.
+    bool makeRoom(size_t frameCount);
 
     void mapChannelsToDevice(const float* interleavedAudio, size_t frameCount);
 
@@ -143,12 +149,6 @@ private:
     /// receiver resynchronises. See SequenceTracker.
     size_t prefillPacketCount_{kPrefillPacketCount};
 
-    // Adaptive rate matching: lightweight P-controller to compensate for
-    // clock drift between network sender and local Core Audio clock.
-    // Adjusts consume interval based on ring buffer fill level.
-    static constexpr size_t kRateCheckIntervalPackets = 48;   // check every ~48ms
-    static constexpr double kMaxRateAdjustment = 0.005;       // +/- 0.5%
-
     /// Frames one packet may carry, and the one bound every buffer here is
     /// sized from. 512 frames is 10.6 ms at 48 kHz, an order of magnitude
     /// above the 1 ms AES67 asks for, so a packet above it is malformed
@@ -157,8 +157,6 @@ private:
     /// left the de-interleave buffer eight times the size anything could
     /// reach and the two free to drift apart (2026-09-04 audit).
     static constexpr size_t kMaxFramesPerPacket = 512;
-    static constexpr double kTargetFillRatio = 0.5;           // 50% ring buffer fill
-    static constexpr double kRateAdjustmentGain = 0.0001;     // very gentle P-controller
 
     // Configuration
     SDPSession sdp_;
@@ -201,6 +199,12 @@ private:
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;
+
+    // The rings this stream writes to and what keeps them off their ends. The
+    // consume thread's alone while it runs.
+    std::vector<size_t> writtenChannels_;
+    RTP::RingGuard ringGuard_;
+    std::vector<float> silence_;
 
     // Receive buffer for network packets (max MTU 1500 bytes)
     // Zeroed: every read of these is bounded by the byte count recvfrom()
