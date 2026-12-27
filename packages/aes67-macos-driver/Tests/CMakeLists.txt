@@ -826,6 +826,22 @@ target_compile_features(TestIntegrationAudioPath PRIVATE cxx_std_17)
 
 target_link_libraries(TestIntegrationAudioPath PRIVATE "-framework Accelerate")
 
+# Integration Test: sender restarts, second senders, source filters, losses,
+# packet times and the media clock, over loopback sockets.
+add_executable(TestStreamConformance
+    TestStreamConformance.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/PCMCodec.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+)
+target_include_directories(TestStreamConformance PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestStreamConformance PRIVATE aes67_net doctest_headers
+    "-framework Accelerate")
+target_compile_features(TestStreamConformance PRIVATE cxx_std_17)
+
 # Test: PCM Codec (float<->L16/L24, interleave) — pins the DSP behaviour
 add_executable(TestPCMCodec
     TestPCMCodec.cpp
@@ -884,6 +900,7 @@ add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
+add_test(NAME StreamConformance COMMAND TestStreamConformance)
 add_test(NAME DeviceActivation COMMAND TestDeviceActivation)
 if(TARGET TestDeviceActivationPlugIn)
     add_test(NAME DeviceActivationPlugIn COMMAND TestDeviceActivationPlugIn)
@@ -937,6 +954,7 @@ set_tests_properties(ResourceCleanup PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
+set_tests_properties(StreamConformance PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
 # Wall-clock waits (staleness has to actually elapse), no network.
 set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
