@@ -57,6 +57,7 @@ find_package(Threads REQUIRED)
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.
 add_library(aes67_linux_audio STATIC
+    src/BlockResampler.cpp
     src/CaptureStream.cpp
     src/CardRunner.cpp
     src/DescriptionSource.cpp

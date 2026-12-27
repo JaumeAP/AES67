@@ -47,7 +47,7 @@ private:
     std::optional<std::string> whyNot(const SDPSession& session) const;
 
     ReceiverSettings settings_;
-    CardFormat card_;
+    CardFormat asked_;  ///< of the card, for as long as it has never been open
     PlaybackEngine& engine_;
     Rings& rings_;
     std::string interfaceIP_;

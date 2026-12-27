@@ -321,6 +321,22 @@ TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the
     CHECK(reason->find("1024") != std::string::npos);
 }
 
+TEST_CASE("On a card that turned out not to go with the packets a stream is silent") {
+    // 192 kHz in packets of 1 ms goes with a period of 128, and not with the
+    // 256 a card may make of it: those are 1024 of the stream's frames.
+    REQUIRE_FALSE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 128)));
+    REQUIRE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 256)));
+    auto rings = makeRings();
+    PlaybackStream stream(*rings, {0}, 192000, 192);
+    stream.prepare(cardOf(48000, 1, 256));
+    (*rings)[0].write(std::vector<float>(8000, 0.5F).data(), 8000);
+    std::vector<float> out(256);
+    for (int period = 0; period < 20; ++period) {
+        stream.render(out.data(), 512);
+        REQUIRE(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
+    }
+}
+
 TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
     for (const double ppm : {100.0, -100.0}) {
         auto rings = makeRings();

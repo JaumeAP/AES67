@@ -26,7 +26,7 @@ ReceiverStream::ReceiverStream(ReceiverSettings settings, const CardSettings& ca
                                PlaybackEngine& engine, Rings& rings, std::string interfaceIP,
                                DescriptionSource::Announced announced)
     : settings_(std::move(settings)),
-      card_{card.rate, card.channels, SampleFormat::S32, card.period, 3UL * card.period},
+      asked_{card.rate, card.channels, SampleFormat::S32, card.period, 3UL * card.period},
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),
@@ -60,7 +60,8 @@ std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) con
                    std::to_string(route.streamChannel + 1);
         }
     }
-    return PlaybackStream::whyNot(session.sampleRate, frames, card_);
+    const CardFormat real = engine_.status().format;
+    return PlaybackStream::whyNot(session.sampleRate, frames, real.period != 0 ? real : asked_);
 }
 
 void ReceiverStream::start(Clock::time_point now) {
@@ -100,12 +101,20 @@ void ReceiverStream::tick(Clock::time_point now) {
     if (auto session = source_.poll(session_, heard, now)) {
         stop();
         session_ = std::move(session);
-        error_ = whyNot(*session_).value_or("");
-        // Kept although it is refused: it is what a later announcement is
-        // compared with, so the same one is not taken for a new one.
-        nextStart_ = error_.empty() ? now : Clock::time_point::max();
+        nextStart_ = now;
     }
-    if (session_ && !receiver_ && now >= nextStart_) start(now);
+    if (!session_) return;
+    // Asked every time, because a card may turn out to be another than the one
+    // that was asked for, and then only once it is open. The session is kept
+    // although it is refused: it is what a later announcement is compared
+    // with, so the same one is not taken for a new one.
+    if (auto reason = whyNot(*session_)) {
+        stop();
+        error_ = std::move(*reason);
+        nextStart_ = now;
+        return;
+    }
+    if (!receiver_ && now >= nextStart_) start(now);
 }
 
 StreamStatus ReceiverStream::status() const {
