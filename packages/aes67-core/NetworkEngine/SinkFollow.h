@@ -31,18 +31,23 @@ inline const std::string& nameOfSender(const SDPSession& stored) {
     return stored.senderName ? *stored.senderName : stored.sessionName;
 }
 
+/// Whether the o= lines of two descriptions are of one session: its user name,
+/// session id and address identify it, and its version does not (RFC 4566 sec
+/// 5.2). An id of 0 is what a sender that never chose one writes, and
+/// identifies nothing: it has to be told apart by something else.
+inline bool sameOrigin(const SDPSession& a, const SDPSession& b) {
+    return a.sessionID == b.sessionID &&
+           a.originUsername == b.originUsername &&
+           a.originAddress == b.originAddress;
+}
+
 /// Whether a session announced without a name is the one a stream is taken
 /// from. The stream goes by a name of its own or a made-up one, which nobody
-/// announces, so what tells is the o= line: its user name, session id and
-/// address are what identifies a session (RFC 4566 sec 5.2). An id of 0 is what
-/// a sender that never chose one writes, and identifies nothing.
+/// announces, so what tells is the o= line.
 inline bool isSameNamelessSession(const SDPSession& stored, const SDPSession& announced) {
     const std::string& name = nameOfSender(stored);
     return (stored.senderName ? !SDPFields::isMeaningfulSessionName(name) : isMadeUpName(name)) &&
-           announced.sessionID != 0 &&
-           stored.sessionID == announced.sessionID &&
-           stored.originUsername == announced.originUsername &&
-           stored.originAddress == announced.originAddress;
+           announced.sessionID != 0 && sameOrigin(stored, announced);
 }
 
 /// Whether a receiver of one description takes the other's packets as they

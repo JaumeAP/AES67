@@ -39,7 +39,13 @@ std::vector<SAPAnnouncement> heard(const std::vector<SDPSession>& sessions) {
     std::vector<SAPAnnouncement> made;
     for (const SDPSession& session : sessions) {
         SAPAnnouncement one;
-        one.sessionDescription = SDPParser::generate(session);
+        std::string& text = one.sessionDescription;
+        text = SDPParser::generate(session);
+        if (session.sessionID == 0) {
+            // The writer chooses an id for a session that has none.
+            const size_t at = text.find(' ', text.find("o=")) + 1;
+            text.replace(at, text.find(' ', at) - at, "0");
+        }
         one.sourceAddress = session.originAddress;
         made.push_back(std::move(one));
     }
@@ -88,16 +94,34 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     CHECK(again->connectionAddress == "239.1.1.4");
 }
 
-TEST_CASE("The version of one session says nothing about another one") {
-    std::vector<SDPSession> announced{announcedAs("Studio A", "239.1.1.2"),
-                                      announcedAs("Studio B", "239.1.1.3", "192.0.2.2")};
-    announced[1].sessionVersion = 900;
+TEST_CASE("Of one session the newest version is listed, and all of two") {
+    SDPSession first = announcedAs("Studio A", "239.1.1.2");
+    SDPSession second = announcedAs("Studio A", "239.1.1.3");
+    second.sessionVersion = 900;
+    size_t listed = 2;
+    SUBCASE("one session") { listed = 1; }
+    SUBCASE("one session, with another name now") {
+        second.sessionName = "Studio B";
+        listed = 1;
+    }
+    SUBCASE("two of one host, told apart by their ids") { second.sessionID = 78; }
+    SUBCASE("two of one host, told apart by their users") { second.originUsername = "other"; }
+    SUBCASE("two hosts") { second.originAddress = "192.0.2.2"; }
+    SUBCASE("two whose sender chose no id") {
+        first.sessionID = second.sessionID = 0;
+        second.sessionName = "Studio B";
+    }
+    SUBCASE("one whose sender chose no id") {
+        first.sessionID = second.sessionID = 0;
+        listed = 1;
+    }
+    SUBCASE("two descriptions of one version") { second.sessionVersion = first.sessionVersion; }
     SessionBook book("127.0.0.1");
-    book.read(heard(announced));
-    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
-    const auto found = source.poll(std::nullopt, false, kNow);
-    REQUIRE(found);
-    CHECK(found->connectionAddress == "239.1.1.2");
+    for (const auto& order : {std::vector<SDPSession>{first, second}, {second, first}}) {
+        book.read(heard(order));
+        REQUIRE(book.sessions().size() == listed);
+        if (listed == 1) CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
+    }
 }
 
 TEST_CASE("A stranger with the same name is not followed, and is told of") {

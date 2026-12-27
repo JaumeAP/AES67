@@ -37,7 +37,8 @@ public:
     void tick(Clock::time_point now);
 
     /// Takes these for all there is. An announcement counts only when it came
-    /// from the host it names as its origin.
+    /// from the host it names as its origin, and of one session's only that with
+    /// the highest version.
     void read(const std::vector<SAPAnnouncement>& heard);
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }

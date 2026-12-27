@@ -2,7 +2,28 @@
 
 #include "NetworkEngine/SinkFollow.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace AES67::LinuxAudio {
+namespace {
+
+// Whether the same session is listed with a higher version: a changed
+// description is announced under another hash (RFC 2974 sec 6), so the listener
+// keeps the old one beside it until its time is over. The version tells which
+// of a session's descriptions is the newest (RFC 4566 sec 5.2). An id of 0 is
+// one the sender never chose, so there the name has to agree too.
+//
+// Only what is announced is compared, never what is in use: a device that begins
+// its versions again after a restart is followed once its old entry is gone.
+bool isOutdated(const SDPSession& session, const std::vector<SDPSession>& all) {
+    return std::any_of(all.begin(), all.end(), [&](const SDPSession& other) {
+        return other.sessionVersion > session.sessionVersion && sameOrigin(other, session) &&
+               (session.sessionID != 0 || other.sessionName == session.sessionName);
+    });
+}
+
+}  // namespace
 
 void SessionBook::tick(Clock::time_point now) {
     if (!listener_ && now >= nextTry_) {
@@ -21,7 +42,7 @@ void SessionBook::tick(Clock::time_point now) {
 
 void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     std::map<std::string, std::optional<SDPSession>> now;
-    sessions_.clear();
+    std::vector<SDPSession> all;
     for (const SAPAnnouncement& one : heard) {
         // The same text may come from two hosts, and only one is its origin.
         const std::string& text = one.sessionDescription;
@@ -33,9 +54,12 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
                         .first;
         }
         const std::optional<SDPSession>& session = known->second;
-        if (session && isFromItsOrigin(*session, one.sourceAddress)) sessions_.push_back(*session);
+        if (session && isFromItsOrigin(*session, one.sourceAddress)) all.push_back(*session);
     }
     read_ = std::move(now);
+    sessions_.clear();
+    std::copy_if(all.begin(), all.end(), std::back_inserter(sessions_),
+                 [&](const SDPSession& session) { return !isOutdated(session, all); });
 }
 
 std::string SessionBook::whyMissing(const std::string& name) const {
