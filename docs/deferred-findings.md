@@ -217,7 +217,7 @@ from the master in that role. Call `clearLock` wherever the state starts anew.
 ### The master hears messages that the slave refuses
 
 **Where:** `PTPMaster::receiveThread`, against the majorSdoId check of
-`PTPSlave::receive`; and `PTPPeerObserver::deliverMessage`.
+`PTPSlave::dispatchMessage`; and `PTPPeerObserver::deliverMessage`.
 
 **What happens:** the master does not read the top half of octet 0, so better
 Announces of another profile in the same domain, over UDP, make it passive while
