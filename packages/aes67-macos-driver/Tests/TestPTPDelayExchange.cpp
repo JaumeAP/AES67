@@ -27,6 +27,8 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -367,6 +369,36 @@ TEST_CASE("The master returns the request's correctionField") {
     CHECK(response[51] == kStranger[7]);
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
+    master.stop();
+}
+
+TEST_CASE("A master whose wait fails for a while hears again afterwards") {
+    // Sending is another thread's, so one that stopped listening would hold
+    // the segment against a better clock for good.
+    const uint16_t port = 10477;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
+
+    // poll() refuses more descriptors than the process may open. The ones
+    // already open go on working.
+    struct rlimit limit {};
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+    struct rlimit one = limit;
+    one.rlim_cur = 1;
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &one) == 0);
+    struct pollfd two[] = {{-1, POLLIN, 0}, {-1, POLLIN, 0}};
+    const int refused = ::poll(two, 2, 0);
+    // Longer than one wait, so that the next one is refused.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
+    REQUIRE(refused == -1);
+
+    station.send(announce(kParent, 6, 10), false);
+    station.send(announce(kParent, 6, 10), false);
+    CHECK(waitFor([&] { return !master.isActive(); }, 2000));
     master.stop();
 }
 

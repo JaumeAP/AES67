@@ -12,6 +12,7 @@
 #include "NetworkEngine/PTP/PTPIntervals.h"
 #include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/SelectWait.h"
 
 #include <algorithm>
 #include "Driver/AudioThreadPriority.h"
@@ -348,6 +349,7 @@ void PTPMaster::receiveThread() {
     AudioThreadPriority::configureForRealTime(PeriodMs(announcePeriod_));
 
     uint8_t buf[kMaxPTPMessageSize];
+    bool waitFailed = false;  // said once, not four times a second
     while (running_.load(std::memory_order_acquire)) {
         // Both sockets, one thread: general carries foreign Announce (BMCA
         // input), event carries inbound Delay_Req. Only the one with something
@@ -356,16 +358,21 @@ void PTPMaster::receiveThread() {
         // another master sends 8 Sync against 8 Follow_Up and an Announce, so
         // the general queue grew by a message a second and an Announce came
         // out of it, minutes later, as one just heard.
-        //
-        // poll() and not select(): the descriptors belong to whatever process
-        // hosts this, and select() cannot hold one above FD_SETSIZE.
         struct pollfd sockets[] = {{generalSocket_, POLLIN, 0}, {eventSocket_, POLLIN, 0}};
-        const int ready = poll(sockets, 2, kReceiveWaitMs);
-        if (ready < 0 && errno != EINTR) {
-            std::cerr << "[PTPMaster] Stopped listening: " << strerror(errno) << '\n';
-            break;
+        const SelectOutcome outcome = waitReadable(sockets, 2, kReceiveWaitMs);
+        if (outcome == SelectOutcome::Failed) {
+            // Not the end of this thread: the other one goes on sending, and a
+            // master that does not listen never gives way to a better clock.
+            if (!waitFailed) {
+                std::cerr << "[PTPMaster] Cannot wait for messages, trying again: "
+                          << strerror(errno) << '\n';
+            }
+            waitFailed = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(kReceiveWaitMs));
+            continue;
         }
-        if (ready <= 0) continue; // timeout or signal: the loop re-checks running_
+        waitFailed = false;
+        if (outcome != SelectOutcome::Ready) continue; // the loop re-checks running_
 
         for (const struct pollfd& socket : sockets) {
             if (socket.revents == 0) continue;
