@@ -54,7 +54,6 @@ void CaptureStream::restart() {
 void CaptureStream::stop() {
     running_ = false;
     timesLevel_ = 0;
-    meter_.running.store(false, std::memory_order_relaxed);
     meter_.restarts.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -97,7 +96,6 @@ void CaptureStream::take(const float* interleaved, size_t waiting) {
         resampler_->reset();
         loop_->restart();
         running_ = true;
-        meter_.running.store(true, std::memory_order_relaxed);
         level = leastWaiting(rings_, ringNumbers_);
         total = static_cast<double>(level) + static_cast<double>(waiting) * outPerIn_;
         // Nothing can be taken out of the rings here, but the first samples

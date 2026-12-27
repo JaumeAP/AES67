@@ -40,11 +40,6 @@ public:
     /// Forgets the signal, as if silence had gone before.
     void reset();
 
-    /// How long the filter holds a sample back, in input frames.
-    double delay() const { return static_cast<double>(table_->taps()) / 2.0; }
-
-    size_t channels() const { return history_.size(); }
-
 private:
     double positionOf(size_t outFrame) const {
         return position_ + static_cast<double>(outFrame) * step_;

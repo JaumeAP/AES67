@@ -23,7 +23,7 @@ using Rings = std::array<SPSCRingBuffer<float>, 128>;
 /// for the streams PlaybackStream takes is never more than this.
 inline constexpr size_t kRingFrames = 16384;
 
-std::unique_ptr<Rings> makeRings(size_t frames = kRingFrames);
+std::unique_ptr<Rings> makeRings();
 
 /// Empties these rings, which outlive the streams that use them: what the last
 /// one left behind would keep the channels of the next apart. While nobody

@@ -68,7 +68,6 @@ void PlaybackStream::restart() {
 
 void PlaybackStream::stop() {
     running_ = false;
-    meter_.running.store(false, std::memory_order_relaxed);
     meter_.restarts.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -123,7 +122,6 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
         resampler_->reset();
         loop_->restart();
         running_ = true;
-        meter_.running.store(true, std::memory_order_relaxed);
     }
 
     resampler_->setCorrection(

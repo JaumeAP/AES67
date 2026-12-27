@@ -100,6 +100,10 @@ std::vector<float> lastSecond(const std::vector<float>& signal, size_t frames = 
     return {signal.end() - static_cast<std::ptrdiff_t>(frames), signal.end()};
 }
 
+bool sounds(const std::vector<float>& signal) {
+    return std::any_of(signal.begin(), signal.end(), [](float sample) { return sample != 0.0F; });
+}
+
 }  // namespace
 
 TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrupts it") {
@@ -128,7 +132,6 @@ TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrup
         }
         CHECK(sender.interruptions == 0);
         CHECK(stream.meter().restarts.load() == 0);
-        CHECK(stream.meter().running.load());
         CHECK(std::abs(stream.meter().driftPpm.load() - ppm) < 2.0);
         const SineFit fit = worstTenth(lastSecond(left), 1000.0 * (1.0 + ppm * 1e-6), kRate);
         MESSAGE(ppm << " ppm: THD+N " << fit.residual << " dB with the loop at work");
@@ -174,15 +177,14 @@ TEST_CASE("A sender that stops is silence, and comes back at the level it had") 
         }
     };
     run(2000, true);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(out));
     run(100, false);
-    CHECK_FALSE(stream.meter().running.load());
+    CHECK_FALSE(sounds(out));
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
 
     sender.next = period * 256 / kRate;
     run(2000, true);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().restarts.load() == 1);
     // One packet and 4 ms left after a read, a period before it.
     CHECK(std::abs(static_cast<int>(stream.meter().fill.load()) - (48 + 192 + 256)) <= 48);
@@ -202,10 +204,11 @@ TEST_CASE("A card that stood still does not leave its delay behind") {
     now += 0.030;  // 1440 frames
     for (int i = 0; i < 40; ++i, now += 256 / kRate) {
         sender.until(now);
+        std::fill(out.begin(), out.end(), 0.0F);
         stream.render(out.data(), 512);
     }
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
 }
 
@@ -219,17 +222,18 @@ TEST_CASE("A sender that was held up and catches up costs the gap and no delay")
     const auto run = [&](int periods, double behind) {
         for (int i = 0; i < periods; ++i, now += 256 / kRate) {
             sender.until(now - behind);
+            std::fill(out.begin(), out.end(), 0.0F);
             stream.render(out.data(), 512);
         }
     };
     run(1000, 0.0);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(out));
     // 25 ms behind, and then what was missing in two halves.
     run(3, 0.025);
     run(1, 0.012);
     run(200, 0.0);
     CHECK(stream.meter().restarts.load() == 1);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(out));
     CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
 }
 
@@ -259,12 +263,14 @@ public:
         step();
         return static_cast<size_t>(std::max(0.0, queued()));
     }
-    bool write(const float*) override {
+    bool write(const float* samples) override {
         written_ += 256.0;
+        last.assign(samples, samples + 256);
         return true;
     }
 
     std::atomic<bool> finished{false};
+    std::vector<float> last;  ///< what was written last
     double least{1024.0};
 
 private:
@@ -298,7 +304,7 @@ int interruptedBy(double late) {
     while (!card.finished.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     engine.stop();
     CHECK(card.least > 0.0);
-    CHECK(stream.meter().running.load());
+    CHECK(sounds(card.last));
     return static_cast<int>(stream.meter().restarts.load()) + sender.interruptions;
 }
 
@@ -402,7 +408,7 @@ TEST_CASE("Channels that a dry ring left a packet apart are together again befor
         }
     };
     run(400);
-    REQUIRE(stream.meter().running.load());
+    REQUIRE(sounds(lastSecond(transmitter.heard[0], 256)));
 
     // The card is late by 50 ms, and what goes in next falls between the
     // transmitter's reads of the first ring and of the second.
@@ -415,7 +421,6 @@ TEST_CASE("Channels that a dry ring left a packet apart are together again befor
     REQUIRE((*rings)[0].available() != (*rings)[1].available());
 
     run(400);
-    CHECK(stream.meter().running.load());
     CHECK(stream.meter().restarts.load() == 1);
     CHECK((*rings)[0].available() == (*rings)[1].available());
     const auto left = lastSecond(transmitter.heard[0]);
