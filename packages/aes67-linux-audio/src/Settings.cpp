@@ -157,6 +157,15 @@ uint32_t packetTimeOf(JsonKeys& keys) {
     throw SettingsFault(keys.pathOf("ptime_ms"), "has to be 0.125, 0.25, 0.333, 1 or 4");
 }
 
+/// How long the packets of these times really last. At 44.1 kHz they have as
+/// many frames as at 48 (AES67-2018 sec 7.2), 48 for 1 ms, and that takes a
+/// little longer, 1.088 ms, which is what the description says.
+uint32_t realPacketTime(uint32_t ptimeUs, uint32_t rate) {
+    if (rate != 44100) return ptimeUs;
+    const uint32_t frames = PacketBudget::framesPerPacket(48000, ptimeUs, 0);
+    return (frames * 1'000'000 + rate / 2) / rate;
+}
+
 SenderSettings senderFrom(const JsonValue& json, const std::string& path,
                           const CardSettings& card) {
     JsonKeys keys(json, path);
@@ -172,7 +181,7 @@ SenderSettings senderFrom(const JsonValue& json, const std::string& path,
         throw SettingsFault(keys.pathOf("encoding"), "has to be L24 or L16");
     }
     sender.rate = rateOf(keys);
-    sender.ptimeUs = packetTimeOf(keys);
+    sender.ptimeUs = realPacketTime(packetTimeOf(keys), sender.rate);
 
     const JsonValue& channels = keys.value("channels");
     if (!channels.isArray() || channels.asArray().empty()) {

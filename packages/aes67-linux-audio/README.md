@@ -88,7 +88,7 @@ A sender is announced over SAP (RFC 2974) under its name:
 | `address`, `port` | where to; 5004 |
 | `encoding` | `L24` or `L16` (RFC 3190, RFC 3551); L24 |
 | `rate` | 44100, 48000 or 96000, whatever the card runs at; 48000 |
-| `ptime_ms` | 0.125, 0.25, 0.333, 1 or 4, the packet times of AES67-2018 section 7.2; 1 |
+| `ptime_ms` | 0.125, 0.25, 0.333, 1 or 4, the packet times of AES67-2018 section 7.2; 1. At 44100 a packet has as many frames as at 48000 and lasts that much longer, 1.088 ms for 1, as the SDP then says |
 | `channels` | the card's channels in the stream's order, `[1, 2]` |
 
 The stream's rate and the card's need not be the same: the resampler is there
