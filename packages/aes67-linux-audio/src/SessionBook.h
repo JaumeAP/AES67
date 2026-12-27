@@ -36,6 +36,13 @@ public:
     /// Listens, if it does not yet, and reads what is new since the last time.
     void tick(Clock::time_point now);
 
+    /// Listens on a new socket from the next tick() on, and keeps what was
+    /// heard until its time is over. A socket belongs to the interface it
+    /// joined its groups on: on each new one with the same address it would
+    /// join them once more, and Linux allows a socket twenty memberships
+    /// (net.ipv4.igmp_max_memberships).
+    void reopen();
+
     /// Takes these for all there is. An announcement counts only when it came
     /// from the host it names as its origin, and of one session's only that with
     /// the highest version.
@@ -51,6 +58,7 @@ private:
     std::string error_;  ///< why nothing is heard, empty while it listens
     std::unique_ptr<SAPListener> listener_;  ///< null while it cannot listen
     Clock::time_point nextTry_{};
+    std::vector<SAPAnnouncement> heard_;  ///< the last list of the listener's
 
     /// What the parser made of a description.
     struct Reading {

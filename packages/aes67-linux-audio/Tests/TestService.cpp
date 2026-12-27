@@ -117,14 +117,49 @@ std::string stateOf(const std::vector<StreamStatus>& streams, const std::string&
     return "not there";
 }
 
+/// Sends this over the loopback to a group, once.
+void sendToGroup(uint32_t address, uint16_t port, const std::string& packet) {
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    REQUIRE(fd >= 0);
+    in_addr loopback{};
+    loopback.s_addr = htonl(INADDR_LOOPBACK);
+    ::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback));
+    sockaddr_in group{};
+    group.sin_family = AF_INET;
+    group.sin_port = htons(port);
+    group.sin_addr.s_addr = htonl(address);
+    (void)::sendto(fd, packet.data(), packet.size(), 0,
+                   reinterpret_cast<const sockaddr*>(&group), sizeof(group));
+    ::close(fd);
+}
+
 /// Not every machine carries multicast on its loopback; one that does not has
-/// nothing to say here.
-bool noMulticast(const Service& service) {
-    for (const auto& stream : service.status().receivers) {
-        if (stream.packets > 0) return false;
-    }
-    MESSAGE("no multicast over the loopback on this host; nothing was checked");
-    return true;
+/// nothing to say here. Asked of plain sockets, so that a service which hears
+/// nothing is not taken for such a machine.
+bool noMulticast() {
+    static const bool none = [] {
+        constexpr uint32_t kGroup = 0xEFFF50FA;  // 239.255.80.250
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in here{};
+        here.sin_family = AF_INET;
+        here.sin_addr.s_addr = htonl(INADDR_ANY);
+        socklen_t size = sizeof(here);
+        ip_mreq membership{};
+        membership.imr_multiaddr.s_addr = htonl(kGroup);
+        membership.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+        const timeval patience{1, 0};
+        REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&here), sizeof(here)) == 0);
+        REQUIRE(::getsockname(fd, reinterpret_cast<sockaddr*>(&here), &size) == 0);
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+        ::setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
+        sendToGroup(kGroup, ntohs(here.sin_port), "x");
+        char byte = 0;
+        const bool heard = ::recv(fd, &byte, 1, 0) == 1;
+        ::close(fd);
+        return !heard;
+    }();
+    if (none) MESSAGE("no multicast over the loopback on this host; nothing was checked");
+    return none;
 }
 
 }  // namespace
@@ -141,7 +176,7 @@ TEST_CASE("What is captured is sent, received and played, each channel where it 
     const bool whole = within(15.0, tick, [&] {
         return bench.plays(2, 1) && bench.plays(0, 0) && bench.plays(3, 0);
     });
-    if (noMulticast(service)) return;
+    if (noMulticast()) return;
     CHECK(whole);
     const ServiceStatus status = service.status();
     CHECK(stateOf(status.senders, "Stereo") == "sending");
@@ -312,7 +347,7 @@ TEST_CASE("A stream that cannot be played leaves the others alone") {
     CHECK(status.receivers[0].error.find("2 channels") != std::string::npos);
     CHECK(stateOf(status.receivers, "Has no file") == "waiting");
     CHECK_FALSE(status.receivers[1].error.empty());
-    if (noMulticast(service)) return;
+    if (noMulticast()) return;
     CHECK(plays);
 }
 
@@ -398,7 +433,7 @@ TEST_CASE("After a change of channels the two of a stream are still together") {
     Service service(bench.settings, bench.parts());
     const auto tick = [&] { service.tick(Service::Clock::now()); };
     const bool plays = within(15.0, tick, [&] { return bench.plays(0, 0) && bench.plays(1, 0); });
-    if (noMulticast(service)) return;
+    if (noMulticast()) return;
     REQUIRE(plays);
 
     Settings next = bench.settings;
@@ -439,7 +474,7 @@ TEST_CASE("A card that is not there is waited for, and one that goes is opened a
     bench.speakers->present.store(true);
     CHECK(within(10.0, tick, [&] { return service.status().playback->running; }));
     CHECK(bench.speakers->opened.load() == 2);
-    if (noMulticast(service)) return;
+    if (noMulticast()) return;
     CHECK(plays);
     bench.speakers->playedSamples.store(0);
     CHECK(within(15.0, tick, [&] { return bench.plays(0, 0); }));
@@ -524,7 +559,7 @@ TEST_CASE("What is sent from rings that are apart arrives on the right channels"
     next.receivers = {receiver("Back", file.path, {{0, 0}, {1, 1}})};
     service.apply(next);
     const bool plays = within(15.0, tick, [&] { return bench.plays(0, 3) && bench.plays(1, 1); });
-    if (noMulticast(service)) return;
+    if (noMulticast()) return;
     CHECK(plays);
 }
 
@@ -553,6 +588,7 @@ TEST_CASE("An interface without an address is waited for") {
 
 TEST_CASE("What was heard over SAP is kept when an adapter is put back with its address") {
     // It is announced once, as if the next time were minutes away.
+    if (noMulticast()) return;
     Bench bench;
     ReceiverSettings back = receiver("Back", "Kept", {{0, 0}});
     back.describedBy = DescribedBy::Session;
@@ -561,33 +597,34 @@ TEST_CASE("What was heard over SAP is kept when an adapter is put back with its 
     const auto tick = [&] { service.tick(Service::Clock::now()); };
     tick();
 
-    std::string packet{"\x20\x00\x12\x34\x7F\x00\x00\x01", 8};  // RFC 2974 sec 3
-    packet += SDPParser::generate(
-        describeSender(sender("Kept", "239.255.80.22", {0}), "127.0.0.1", 0, kGrandmaster, 1));
-    const int announcer = ::socket(AF_INET, SOCK_DGRAM, 0);
-    REQUIRE(announcer >= 0);
-    in_addr loopback{};
-    loopback.s_addr = htonl(INADDR_LOOPBACK);
-    ::setsockopt(announcer, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback));
-    sockaddr_in group{};
-    group.sin_family = AF_INET;
-    group.sin_port = htons(9875);
-    group.sin_addr.s_addr = htonl(0xEFFFFFFF);
-    (void)::sendto(announcer, packet.data(), packet.size(), 0,
-                   reinterpret_cast<const sockaddr*>(&group), sizeof(group));
-    ::close(announcer);
-    if (!within(3.0, tick, [&] {
-            return stateOf(service.status().receivers, "Back") == "silent";
-        })) {
-        MESSAGE("no multicast over the loopback on this host; nothing was checked");
-        return;
-    }
+    const auto announce = [](const std::string& group, uint32_t version) {
+        const std::string header{"\x20\x00\x12\x34\x7F\x00\x00\x01", 8};  // RFC 2974 sec 3
+        sendToGroup(0xEFFFFFFF, 9875,
+                    header + SDPParser::generate(describeSender(sender("Kept", group, {0}),
+                                                                "127.0.0.1", 0, kGrandmaster,
+                                                                version)));
+    };
+    const auto receivesFrom = [&](const std::string& group) {
+        const StreamStatus back = service.status().receivers[0];
+        return back.state == "silent" && back.address.find(group) != std::string::npos;
+    };
+    announce("239.255.80.22", 1);
+    REQUIRE(within(3.0, tick, [&] { return receivesFrom("239.255.80.22"); }));
 
     bench.index = 8;
     tick();
-    CHECK_FALSE(within(1.0, tick, [&] {
-        return stateOf(service.status().receivers, "Back") != "silent";
-    }));
+    CHECK_FALSE(within(1.0, tick, [&] { return !receivesFrom("239.255.80.22"); }));
+    // Nor has a receiver that is new to wait for the next announcement.
+    ReceiverSettings another = back;
+    another.name = "Another";
+    another.routes = {{0, 1}};
+    bench.settings.receivers.push_back(another);
+    CHECK_FALSE(service.apply(bench.settings));
+    tick();
+    CHECK(stateOf(service.status().receivers, "Another") == "silent");
+    // And what is announced afterwards is heard.
+    announce("239.255.80.23", 2);
+    CHECK(within(3.0, tick, [&] { return receivesFrom("239.255.80.23"); }));
     // Another address is another network, whose sessions are not known yet.
     bench.address = "192.0.2.77";
     tick();
@@ -596,12 +633,22 @@ TEST_CASE("What was heard over SAP is kept when an adapter is put back with its 
 
 TEST_CASE("An adapter that is put back is another interface, whatever its address") {
     Bench bench;
-    bench.settings.senders = {sender("One", "239.255.80.19", {0})};
+    const auto one = sender("One", "239.255.80.19", {0});
+    const DescriptionFile file(one);
+    bench.settings.senders = {one};
+    bench.settings.receivers = {receiver("Back", file.path, {{0, 0}})};
     Service service(bench.settings, bench.parts());
     const auto tick = [&] { service.tick(Service::Clock::now()); };
-    REQUIRE(within(5.0, tick, [&] { return service.status().senders[0].packets > 1000; }));
+    const auto sent = [&] { return service.status().senders[0].packets; };
+    const auto received = [&] { return service.status().receivers[0].packets; };
+    REQUIRE(within(5.0, tick, [&] { return sent() > 1000; }));
+    if (!noMulticast()) REQUIRE(within(5.0, tick, [&] { return received() > 1000; }));
+
+    // Every socket is a new one, so both count from the start again.
     bench.index = 8;
     tick();
-    CHECK(service.status().senders[0].packets < 1000);
-    CHECK(within(5.0, tick, [&] { return service.status().senders[0].packets > 100; }));
+    CHECK(sent() < 1000);
+    CHECK(received() < 1000);
+    CHECK(within(5.0, tick, [&] { return sent() > 100; }));
+    if (!noMulticast()) CHECK(within(5.0, tick, [&] { return received() > 100; }));
 }

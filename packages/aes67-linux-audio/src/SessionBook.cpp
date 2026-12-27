@@ -30,6 +30,8 @@ void SessionBook::tick(Clock::time_point now) {
         nextTry_ = now + kRetryEvery;
         // A new one each time: one that failed is of no more use.
         auto listener = std::make_unique<SAPListener>();
+        listener->remember(heard_);
+        heard_ = listener->getDiscoveredStreams();  // less what has expired
         if (listener->initialize(interfaceIP_) && listener->start()) {
             listener_ = std::move(listener);
             error_.clear();
@@ -37,7 +39,14 @@ void SessionBook::tick(Clock::time_point now) {
             error_ = "cannot listen for announcements (SAP) on " + interfaceIP_;
         }
     }
-    if (listener_) read(listener_->getDiscoveredStreams());
+    if (listener_) heard_ = listener_->getDiscoveredStreams();
+    read(heard_);
+}
+
+void SessionBook::reopen() {
+    if (listener_) heard_ = listener_->getDiscoveredStreams();
+    listener_.reset();
+    nextTry_ = {};
 }
 
 void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {

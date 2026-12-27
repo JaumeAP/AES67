@@ -176,6 +176,11 @@ public:
         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
         return discoveredStreams_.current(std::chrono::steady_clock::now());
     }
+
+    void remember(const std::vector<SAPAnnouncement>& heard) {
+        std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
+        for (const SAPAnnouncement& one : heard) discoveredStreams_.take(one);
+    }
     
 private:
     void listenLoop() {
@@ -451,6 +456,10 @@ void SAPListener::registerAnnouncementCallback(const SAPAnnouncementCallback& ca
 
 std::vector<SAPAnnouncement> SAPListener::getDiscoveredStreams() const {
     return pimpl_->getDiscoveredStreams();
+}
+
+void SAPListener::remember(const std::vector<SAPAnnouncement>& heard) {
+    pimpl_->remember(heard);
 }
 
 } // namespace AES67

@@ -102,6 +102,10 @@ public:
     // Get the list of recently discovered streams
     std::vector<SAPAnnouncement> getDiscoveredStreams() const;
 
+    /// Lists what another listener heard, until its time is over or a deletion
+    /// comes, for one that takes over from it. No callback is called.
+    void remember(const std::vector<SAPAnnouncement>& heard);
+
     /// Parse one SAP datagram (RFC 2974) into an announcement.
     ///
     /// Static and public so that the parsing can be exercised without a

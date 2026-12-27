@@ -106,10 +106,10 @@ void Service::tick(Clock::time_point now) {
         if (place.address == place_.address) {
             // The same adapter, put back: every socket has to be opened again.
             // What was heard over SAP still holds, and may not be repeated for
-            // minutes, so the book stays (its listener joins its groups again
-            // by itself) and each receiver keeps its session.
+            // minutes, so the book keeps it and each receiver its session.
             senders_.clear();
             clock_.reset();
+            if (book_) book_->reopen();
             for (const auto& receiver : receivers_) receiver->restart();
         } else {
             stopNetwork();

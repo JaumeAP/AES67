@@ -36,7 +36,10 @@ public:
 
     void tick(Clock::time_point now);
 
-    /// The next tick() receives the same session on a new socket.
+    /// The next tick() receives the same session on a new socket. For an
+    /// interface that was put back: the old socket would join its group there
+    /// by itself within five seconds, but each time with one more of the
+    /// memberships that a socket may have (see SessionBook::reopen).
     void restart();
 
     const ReceiverSettings& settings() const { return settings_; }
