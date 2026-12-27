@@ -87,7 +87,7 @@ public:
 
             // The P bit (RFC 3550 §6.4.1): the packet ends in padding, whose
             // last octet counts it, itself included. The length field covers
-            // it, so without this it was read as if it were content.
+            // it too, so it has to come off before the content is read.
             size_t contentBytes = pktBytes;
             if ((b0 & 0x20) != 0) {
                 const size_t padding = data[off + pktBytes - 1];
