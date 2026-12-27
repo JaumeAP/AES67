@@ -89,9 +89,6 @@ request. The RTSP client escapes its path; this one does not.
 - `SDPWriter.cpp` writes `a=source-filter: incl IN IP4` for an IPv6 session too.
 - The linear-time case of `TestSDPStandards.cpp` measures wall-clock time in a
   suite labelled `unit` only; it belongs in one labelled `timing`.
-- `SAPListener.h` says that a hash of 0 falls back to name and address. For a
-  session with no name it falls back to the `o=` line.
-- An import case in `TestStreamManager.cpp` does not switch auto-save off.
 - `SAPListener` reads `s=`, `c=` and `m=` itself, through two functions
   `SDPParser` exposes only for that. One function that returns what could be
   read of a refused description would do.

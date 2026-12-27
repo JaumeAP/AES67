@@ -44,7 +44,8 @@ struct SDPSession {
     std::string connectionAddress;   // Usually multicast IP
     std::string connectionType{"IN"};
     std::string connectionNetwork{"IP4"};
-    uint8_t ttl{32};                // TTL for multicast
+    static constexpr uint8_t kDefaultTtl{32};
+    uint8_t ttl{kDefaultTtl};       // TTL for multicast
 
     // Timing (t=)
     uint64_t timeStart{0};          // Usually 0 (permanent session)
