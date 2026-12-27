@@ -36,10 +36,7 @@ RTPReceiver::RTPReceiver(
     // Samples per packet, derived the SAME way RTPTransmitter does — this
     // must match, or the receiver consumes at a different cadence than the
     // sender produces and starves or overruns. Explicit a=framecount wins
-    // when present; otherwise derive from ptimeUs (a bare sub-millisecond
-    // a=ptime with no framecount — ST 2110-30 Level B's 125 us — landed on
-    // the wrong value while framecount defaulted to 48 and was treated as
-    // "present"). Never zero.
+    // when present; otherwise derive from ptimeUs. Never zero.
     const uint32_t rate = std::max<uint32_t>(sdp_.sampleRate, 1);
     const uint32_t samplesPerPacket = std::max<uint32_t>(
         PacketBudget::framesPerPacket(rate, sdp_.ptimeUs, sdp_.framecount), 1);
@@ -89,7 +86,14 @@ RTPReceiver::RTPReceiver(
     packetInterval_ = std::chrono::nanoseconds(std::max<uint64_t>(
         PacketBudget::packetInterval(samplesPerPacket, rate).wholeNs, 1));
 
-    readSourceFilters();
+    sourceFilters_ = RTP::SourceFilterSet(sdp_.sourceFilters, sdp_.connectionAddress);
+    for (const std::string& source : sourceFilters_.unreadable()) {
+        AES67_LOGF("RTPReceiver: a source filter names '%s', which is not an IPv4 address; %s "
+                   "(stream=%s)", source.c_str(),
+                   sourceFilters_.includeReadable() ? "that entry is ignored"
+                                                    : "no incl list is held to",
+                   sdp_.sessionName.c_str());
+    }
 
     // Resolve network interface name to IP address
     if (!networkInterface_.empty()) {
@@ -157,7 +161,7 @@ bool RTPReceiver::start() {
     // Reset the jitter buffer and the time line. Neither thread runs yet, and
     // starting them publishes all of this to both.
     jitterBuffer_.reset();
-    sequence_ = RTP::SequenceTracker(static_cast<uint32_t>(prefillPacketCount_));
+    sequence_ = RTP::SequenceTracker(static_cast<uint32_t>(prefillPacketCount_), samplesPerPacket_);
     runStart_.store(0, std::memory_order_relaxed);
     newestPosition_.store(0, std::memory_order_relaxed);
     playingPosition_.store(1, std::memory_order_relaxed);
@@ -222,8 +226,7 @@ void RTPReceiver::resetStatistics() {
     lastPacketTimeNs_.store(0, std::memory_order_release);
 
     // The jitter buffer and the two threads' positions in it are not
-    // statistics. Zeroing them here, under a receiver that was running, left
-    // the consumer asking for packets the sender was long past.
+    // statistics: they belong to those threads while the receiver runs.
 }
 
 bool RTPReceiver::isConnected() const {
@@ -324,8 +327,15 @@ void RTPReceiver::receiveLoop() {
             struct in_addr source{};
             ssize_t bytesReceived = rtpSocket_.receive(packet, receiveBuffer_,
                                                        sizeof(receiveBuffer_), &source);
-            if (bytesReceived > 0 && takesSource(source.s_addr)) {
+            if (bytesReceived <= 0) continue;
+            if (sourceFilters_.takes(source.s_addr)) {
                 processPacket(packet);
+            } else if (sourceFilters_.refused() % kRefusedPacketsPerLog == 1) {
+                char address[INET_ADDRSTRLEN] = {};
+                inet_ntop(AF_INET, &source, address, sizeof(address));
+                AES67_LOGF("RTPReceiver: packet #%llu refused by the source filter, from %s (stream=%s)",
+                           (unsigned long long)sourceFilters_.refused(), address,
+                           sdp_.sessionName.c_str());
             }
         }
     }
@@ -337,8 +347,8 @@ void RTPReceiver::consumeLoop() {
     // using sleep_until (mirrors RTPTransmitter::transmitLoop pattern).
     //
     // It walks the positions SequenceTracker hands out, which are contiguous
-    // whatever the sender does. Three words pass between the two threads, and
-    // each has one writer:
+    // whatever the sender does, and PlayoutCursor says what to do at each one.
+    // Three words pass between the two threads, and each has one writer:
     //
     //   runStart_         receive thread: where the latest run of packets
     //                     begins -- the first packet, a restarted sender, or
@@ -359,16 +369,10 @@ void RTPReceiver::consumeLoop() {
     size_t outputLength = 0;
     uint64_t presentationTime = 0;
 
-    uint64_t next = playingPosition_.load(std::memory_order_relaxed);
-    uint64_t runSeen = 0;
-    const uint64_t cushion = prefillPacketCount_;
-    const uint64_t capacity = jitterBuffer_.getMaxBufferSize();
-
-    // Pre-fill: wait for enough packets to have a cushion against network
-    // jitter, at the start and at every new run. During this time Core Audio
+    // While the cushion fills, at the start and at every new run, Core Audio
     // reads empty ring buffers and fills silence (existing AES67IOHandler
     // behavior).
-    bool prefilling = true;
+    RTP::PlayoutCursor cursor(prefillPacketCount_, jitterBuffer_.getMaxBufferSize());
 
     // Target absolute wall-clock times so we don't accumulate drift from
     // variable decode/write latency. This is the same pattern used by
@@ -389,48 +393,28 @@ void RTPReceiver::consumeLoop() {
         nextConsumeTime += adjustedInterval;
 
         const uint64_t newest = newestPosition_.load(std::memory_order_acquire);
-        uint64_t waiting = newest >= next ? newest - next + 1 : 0;
+        const RTP::PlayoutCursor::Step step =
+            cursor.next(newest, runStart_.load(std::memory_order_relaxed));
+        if (step.skipped) stats_.overruns.fetch_add(1, std::memory_order_relaxed);
 
-        // More behind than the buffer has slots: the newest packets are being
-        // turned away for want of one, and playing on would only bring this
-        // thread to the holes they left. Step up to the usual cushion.
-        if (waiting > capacity) {
-            next = newest - cushion + 1;
-            waiting = cushion;
-            playingPosition_.store(next, std::memory_order_release);
-            stats_.overruns.fetch_add(1, std::memory_order_relaxed);
-        }
+        const bool plays = step.action == RTP::PlayoutCursor::Action::Play;
+        const bool gotPacket = plays && jitterBuffer_.getNextPacket(
+            jitterReadBuffer_,
+            sizeof(jitterReadBuffer_),
+            outputLength,
+            presentationTime,
+            step.position
+        );
 
-        const uint64_t runStart = runStart_.load(std::memory_order_relaxed);
-        if (runStart != runSeen && next >= runStart) {
-            runSeen = runStart;
-            prefilling = true;
-        }
-        if (prefilling) {
-            if (waiting < cushion) continue;
-            prefilling = false;
-        }
+        // Every position before this one is settled now, one way or the
+        // other: a packet for one that is still on its way is too late.
+        playingPosition_.store(cursor.playing(), std::memory_order_release);
 
-        if (waiting == 0) {
-            // Buffer completely empty — underrun. Write nothing and stay
-            // where we are: the packet may still arrive, and then it is
-            // played. If it turns out to be lost, the packet after it says so
-            // and its place is filled below, once.
+        if (step.action == RTP::PlayoutCursor::Action::Wait) continue;
+
+        if (step.action == RTP::PlayoutCursor::Action::Underrun) {
             stats_.underruns.fetch_add(1, std::memory_order_relaxed);
         } else {
-            const bool gotPacket = jitterBuffer_.getNextPacket(
-                jitterReadBuffer_,
-                sizeof(jitterReadBuffer_),
-                outputLength,
-                presentationTime,
-                next
-            );
-
-            // This position is settled now, one way or the other: a packet
-            // for it that is still on its way is too late.
-            ++next;
-            playingPosition_.store(next, std::memory_order_release);
-
             if (!gotPacket) {
                 // A later packet is here and this one is not: it was lost
                 // (counted where the gap was seen, in updateStats). Silence
@@ -511,12 +495,12 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
     const uint64_t playing = playingPosition_.load(std::memory_order_acquire);
     const uint32_t ssrc = packet.header.ssrc;
     const RTP::SequenceTracker::Result place =
-        sequence_.track(ssrc, sequenceNumber, nowNs, playing);
+        sequence_.track(ssrc, sequenceNumber, timestamp, nowNs, playing);
 
     if (place.verdict == RTP::SequenceTracker::Verdict::OtherSource) {
         // Two senders on one group and port (RFC 3550 sec 8.2). Interleaving
         // them is noise, so the one already playing is kept.
-        if (otherSourcePackets_++ % 10000 == 0) {
+        if (++otherSourcePackets_ % kRefusedPacketsPerLog == 1) {
             AES67_LOGF("RTPReceiver: ignoring a second sender, SSRC %08x (stream=%s)",
                        ssrc, sdp_.sessionName.c_str());
         }
@@ -540,17 +524,16 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
     // multiplying by 1e9, and to correctly handle 32-bit wraparound.
     uint64_t presentationTime = 0;
     if (sdp_.sampleRate > 0) {
-        uint32_t firstTs = firstTimestamp_.load(std::memory_order_relaxed);
-        if (!newRun && firstTimestampSet_.load(std::memory_order_relaxed)) {
+        // The first packet ever is a new run too, so the baseline is always set
+        if (!newRun) {
             // Wraparound-safe delta: unsigned subtraction handles 32-bit wrap
-            uint32_t delta = timestamp - firstTs;
+            uint32_t delta = timestamp - firstTimestamp_.load(std::memory_order_relaxed);
             // delta is at most 2^32-1 (~4.29e9). At 384kHz that's ~11184s.
             // 4.29e9 * 1e9 = 4.29e18 < UINT64_MAX (1.84e19), so no overflow.
             presentationTime = (static_cast<uint64_t>(delta) * 1000000000ULL) / sdp_.sampleRate;
         } else {
             // First packet of a run — record baseline timestamp
             firstTimestamp_.store(timestamp, std::memory_order_relaxed);
-            firstTimestampSet_.store(true, std::memory_order_relaxed);
             presentationTime = 0;
         }
     }
@@ -584,43 +567,6 @@ bool RTPReceiver::validatePacket(const RTP::RTPPacket& packet) {
     }
 
     return true;
-}
-
-void RTPReceiver::readSourceFilters() {
-    for (const SDPSourceFilter& filter : sdp_.sourceFilters) {
-        if (!filter.appliesTo(sdp_.connectionAddress)) continue;
-
-        std::vector<in_addr_t> addresses;
-        bool allReadable = true;
-        for (const std::string& source : filter.sources) {
-            struct in_addr address{};
-            if (inet_pton(AF_INET, source.c_str(), &address) == 1) {
-                addresses.push_back(address.s_addr);
-            } else {
-                allReadable = false;
-            }
-        }
-
-        if (filter.exclude) {
-            excludedSources_.insert(excludedSources_.end(), addresses.begin(), addresses.end());
-        } else if (allReadable) {
-            includedSources_.insert(includedSources_.end(), addresses.begin(), addresses.end());
-        } else {
-            // RFC 4570 also allows host names, which nothing here looks up.
-            // Holding to a list that can only be read in part would silence a
-            // sender the description does name.
-            AES67_LOGF("RTPReceiver: source filter '%s' names a source that is not an IPv4 "
-                       "address; not filtering by it (stream=%s)",
-                       filter.toString().c_str(), sdp_.sessionName.c_str());
-        }
-    }
-}
-
-bool RTPReceiver::takesSource(in_addr_t source) const {
-    const auto lists = [source](const std::vector<in_addr_t>& addresses) {
-        return std::find(addresses.begin(), addresses.end(), source) != addresses.end();
-    };
-    return !lists(excludedSources_) && (includedSources_.empty() || lists(includedSources_));
 }
 
 void RTPReceiver::writeSilence() {

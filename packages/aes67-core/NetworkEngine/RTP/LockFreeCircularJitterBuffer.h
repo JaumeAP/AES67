@@ -59,20 +59,16 @@ public:
     ///
     /// `playing` is the position the audio thread asks for next. A packet
     /// before it can never be asked for again -- it came just too late -- and
-    /// the slot it holds is given to the new one. Left there, it cost the
-    /// packet one whole buffer later.
+    /// the slot it holds is given to the new one.
     bool addPacket(const uint8_t* packetData, size_t packetLength,
                    uint64_t position, uint64_t presentationTime,
-                   uint64_t playing = 0);
+                   uint64_t playing);
 
     /// Takes the packet at this position, if the slot it indexes holds that
     /// packet and it fits. Called from the audio thread.
     ///
     /// The caller says which packet it wants; this buffer keeps no idea of
-    /// where the stream is up to. It used to: there was a second reader,
-    /// getPacketBySequence, identical but for a line that advanced a member
-    /// nothing ever read -- RTPReceiver has always tracked the expected
-    /// position itself and passed it in.
+    /// where the stream is up to.
     ///
     /// An older packet found in the slot is discarded. A newer one is left
     /// alone: the network thread is a buffer ahead, and that packet is still

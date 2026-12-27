@@ -18,15 +18,16 @@ namespace {
 constexpr int64_t kMs = 1'000'000;
 
 /// A tracker with a cushion of six, a player that keeps up to six packets
-/// behind, and a millisecond between packets.
+/// behind, and a millisecond of 48 samples between packets.
 struct Stream {
-    SequenceTracker tracker{6};
+    SequenceTracker tracker{6, 48};
     int64_t now{5'000'000'000};
     uint64_t playing{1};
+    uint32_t epoch{0};      ///< what the sender's timestamps start from
 
     SequenceTracker::Result receive(uint16_t sequence, uint32_t ssrc = 7) {
         now += kMs;
-        const auto result = tracker.track(ssrc, sequence, now, playing);
+        const auto result = tracker.track(ssrc, sequence, epoch + sequence * 48u, now, playing);
         if (tracker.newest() > 6) playing = tracker.newest() - 5;
         return result;
     }
@@ -103,8 +104,29 @@ TEST_CASE("A step back restarts on the second packet, far or near") {
     // duplicates and the run goes on.
     SUBCASE("inside it, but later than the cushion") { back = 5059 - 8; }
 
+    stream.epoch = 1'000'000;                       // it starts over: a new time
     CHECK(stream.receive(back).verdict == Verdict::Suspect);
     CHECK(stream.receive(static_cast<uint16_t>(back + 1)).verdict == Verdict::Restart);
+}
+
+TEST_CASE("Late packets in a row, as old as their timestamps say, restart nothing") {
+    Stream stream;
+    stream.receiveRun(50, 51);                      // newest 100 at 51
+
+    uint16_t first = 0;
+    SUBCASE("just past the cushion") { first = 100 - 8; }
+    SUBCASE("at the last step back that can be late") { first = 100 - 99; }
+
+    for (uint16_t late = first; late < first + 2; ++late) {
+        const auto result = stream.receive(late);
+        CHECK(result.verdict == Verdict::Late);
+        CHECK(result.outOfOrder);
+        CHECK(result.lost == 0);
+    }
+    const auto next = stream.receive(101);
+    CHECK(next.verdict == Verdict::Play);
+    CHECK(next.position == 52);
+    CHECK(next.lost == 0);
 }
 
 TEST_CASE("Late packets go to their place while it is still open") {

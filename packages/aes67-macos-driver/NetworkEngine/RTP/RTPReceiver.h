@@ -10,7 +10,9 @@
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
+#include "NetworkEngine/RTP/PlayoutCursor.h"
 #include "NetworkEngine/RTP/SequenceTracker.h"
+#include "NetworkEngine/RTP/SourceFilterSet.h"
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
 #include <atomic>
@@ -120,12 +122,6 @@ private:
     /// the place of a packet that was lost.
     void writeSilence();
 
-    /// Turns the session's a=source-filter lines (RFC 4570) into the two lists
-    /// below. They are all it reads: sdp_.sourceAddress is set in other ways
-    /// too, and never makes this receiver drop a packet.
-    void readSourceFilters();
-    bool takesSource(in_addr_t source) const;
-
     // Statistics tracking
     void updateStats(const RTP::SequenceTracker::Result& place, size_t payloadSize);
 
@@ -184,10 +180,12 @@ private:
     RTP::SequenceTracker sequence_;
     uint64_t otherSourcePackets_{0};
 
-    // Senders to take and to refuse, network byte order. Set in the
-    // constructor and only read afterwards. No included sources means any.
-    std::vector<in_addr_t> includedSources_;
-    std::vector<in_addr_t> excludedSources_;
+    // Which senders to take (a=source-filter), the receive thread's alone too
+    RTP::SourceFilterSet sourceFilters_;
+
+    /// Of the packets refused for whom they came from, the first is logged and
+    /// then one in this many.
+    static constexpr uint64_t kRefusedPacketsPerLog = 10000;
 
     // What the two threads tell each other. Described in consumeLoop().
     std::atomic<uint64_t> runStart_{0};
@@ -203,7 +201,6 @@ private:
 
     // RTP timestamp wraparound tracking
     std::atomic<uint32_t> firstTimestamp_{0};
-    std::atomic<bool> firstTimestampSet_{false};
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;

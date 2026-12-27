@@ -15,7 +15,18 @@
 // count that only goes up, never wraps in practice, and is contiguous across a
 // restart. The playing thread asks for one position after the next and needs
 // to know nothing about sequence numbers, sources or restarts. The rules are
-// RFC 3550's, appendix A.1 for the sequence and sec 8.2 for the source.
+// RFC 3550's, appendix A.1 for the sequence and sec 8.2 for the source, with
+// two departures from A.1, which counts packets and does not play them:
+//
+//   - A.1 takes any step forward under MAX_DROPOUT as loss. Here one longer
+//     than the player's cushion restarts the run at once, because filling it
+//     would be silence on top of the silence already heard.
+//   - A.1 ignores any step back of up to MAX_MISORDER. Here one that is
+//     further back than the cushion, too late to play, restarts the run at the
+//     second packet in a row, because a sender that went back a little would
+//     otherwise not be heard until it had caught up. Packets whose RTP
+//     timestamp is as old as their sequence number are left out of this: they
+//     are late, however many come together.
 //
 // Freestanding: no clock of its own (the caller passes the time), no
 // allocation, no lock. One thread, the one that receives, calls it.
@@ -31,12 +42,13 @@ namespace RTP {
 
 class SequenceTracker {
 public:
-    /// RFC 3550 A.1: a step forward shorter than this is the same run of
-    /// packets with some missing; a longer one is a restart if the next packet
-    /// confirms it.
+    /// RFC 3550 A.1's MAX_DROPOUT: a step forward shorter than this needs no
+    /// confirmation. It is loss up to the cushion and a restart past it. A
+    /// longer one is a restart if the next packet confirms it.
     static constexpr uint16_t kMaxDropout = 3000;
 
-    /// RFC 3550 A.1: a packet no further back than this is a late one.
+    /// RFC 3550 A.1's MAX_MISORDER: a packet less far back than this may be a
+    /// late one. Further back it can only be a restart.
     static constexpr uint16_t kMaxMisorder = 100;
 
     /// How long the source being played has to have said nothing before
@@ -67,16 +79,20 @@ public:
     /// delay. A longer one has already run the player dry, and filling it as
     /// well would add the same silence a second time and keep it as latency
     /// for good; the run restarts at once instead.
-    explicit SequenceTracker(uint32_t bridgeable = 0) : bridgeable_(bridgeable) {}
+    ///
+    /// `samplesPerPacket` is what the RTP timestamp goes up by.
+    explicit SequenceTracker(uint32_t bridgeable = 0, uint32_t samplesPerPacket = 0)
+        : bridgeable_(bridgeable), samplesPerPacket_(samplesPerPacket) {}
 
     /// `playing` is the position the player asks for next.
-    Result track(uint32_t ssrc, uint16_t sequence, int64_t nowNs, uint64_t playing) {
-        if (!started_) return restart(ssrc, sequence, nowNs, 0);
+    Result track(uint32_t ssrc, uint16_t sequence, uint32_t timestamp, int64_t nowNs,
+                 uint64_t playing) {
+        if (!started_) return restart(ssrc, sequence, timestamp, nowNs, 0);
 
         const bool silent = nowNs - lastHeardNs_ >= kSourceTimeoutNs;
         if (ssrc != ssrc_) {
             if (!silent) return {Verdict::OtherSource, 0, 0, false};
-            return restart(ssrc, sequence, nowNs, 0);
+            return restart(ssrc, sequence, timestamp, nowNs, 0);
         }
         lastHeardNs_ = nowNs;
 
@@ -90,11 +106,12 @@ public:
             // again, as the first packet did.
             const bool ranDry = silent && playing > newest_;
             if (gap.lost > bridgeable_ || ranDry) {
-                return restart(ssrc, sequence, nowNs, gap.lost);
+                return restart(ssrc, sequence, timestamp, nowNs, gap.lost);
             }
 
             suspecting_ = false;
             newestSequence_ = sequence;
+            newestTimestamp_ = timestamp;
             newest_ += gap.lost + 1u;
             return {Verdict::Play, newest_, gap.lost, false};
         }
@@ -105,12 +122,15 @@ public:
                 suspecting_ = false;
                 return {Verdict::Play, newest_ - behind, 0, true};
             }
-            if (behind <= bridgeable_) return {Verdict::Late, 0, 0, true};
-            // Further back than the cushion, so of no use as a late packet;
-            // two of them in a row are a sender that went back a little.
+            // As old by its timestamp as by its number: sent back then.
+            const bool sentLongAgo =
+                newestTimestamp_ - timestamp == behind * samplesPerPacket_;
+            if (behind <= bridgeable_ || sentLongAgo) return {Verdict::Late, 0, 0, true};
         }
 
-        if (suspecting_ && sequence == suspectedNext_) return restart(ssrc, sequence, nowNs, 0);
+        if (suspecting_ && sequence == suspectedNext_) {
+            return restart(ssrc, sequence, timestamp, nowNs, 0);
+        }
         suspecting_ = true;
         suspectedNext_ = static_cast<uint16_t>(sequence + 1);
         return {Verdict::Suspect, 0, 0, behind < kMaxMisorder};
@@ -123,21 +143,25 @@ private:
     /// The new run begins right after the old one, so what is still buffered
     /// of the old one is played out and the new one follows it with nothing
     /// to skip.
-    Result restart(uint32_t ssrc, uint16_t sequence, int64_t nowNs, uint16_t lost) {
+    Result restart(uint32_t ssrc, uint16_t sequence, uint32_t timestamp, int64_t nowNs,
+                   uint16_t lost) {
         started_ = true;
         suspecting_ = false;
         ssrc_ = ssrc;
         lastHeardNs_ = nowNs;
         newestSequence_ = sequence;
+        newestTimestamp_ = timestamp;
         runStart_ = ++newest_;
         return {Verdict::Restart, newest_, lost, false};
     }
 
     uint32_t bridgeable_;
+    uint32_t samplesPerPacket_;
     bool started_{false};
     bool suspecting_{false};
     uint16_t suspectedNext_{0};
     uint16_t newestSequence_{0};
+    uint32_t newestTimestamp_{0};
     uint32_t ssrc_{0};
     int64_t lastHeardNs_{0};
     uint64_t newest_{0};

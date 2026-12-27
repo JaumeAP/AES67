@@ -51,7 +51,7 @@ TEST_CASE("A packet put in comes back out once") {
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> sent = payload(240, 7);
 
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 42, 1'000'000));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 42, 1'000'000, /*playing=*/42));
     CHECK(buffer.getBufferedPacketCount() == 1);
 
     uint8_t out[1500] = {};
@@ -86,7 +86,7 @@ TEST_CASE("A slot holding a different packet is released and counted down") {
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> sent = payload(100);
 
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 5, 0));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 5, 0, /*playing=*/5));
     CHECK(buffer.getBufferedPacketCount() == 1);
 
     uint8_t out[1500] = {};
@@ -101,7 +101,7 @@ TEST_CASE("A slot holding a packet whose turn is still to come is left alone") {
     // older packet asked for is the one that never came.
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> sent = payload(100);
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 5 + 64, 0));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 5 + 64, 0, /*playing=*/5));
 
     uint8_t out[1500] = {};
     size_t length = 0;
@@ -115,7 +115,7 @@ TEST_CASE("A packet whose turn has passed gives up its slot, and no other does")
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> old = payload(100, 1);
     const std::vector<uint8_t> fresh = payload(120, 9);
-    REQUIRE(buffer.addPacket(old.data(), old.size(), 5, 0));
+    REQUIRE(buffer.addPacket(old.data(), old.size(), 5, 0, /*playing=*/5));
 
     // Still to be played: position 5 is what the reader wants next.
     CHECK_FALSE(buffer.addPacket(fresh.data(), fresh.size(), 5 + 64, 0, /*playing=*/5));
@@ -137,7 +137,7 @@ TEST_CASE("A packet that does not fit the caller's buffer is released too") {
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> sent = payload(300);
 
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 9, 0));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 9, 0, /*playing=*/9));
 
     uint8_t small[64] = {};
     size_t length = 0;
@@ -154,8 +154,8 @@ TEST_CASE("The buffer keeps no idea of where the stream is up to") {
     LockFreeCircularJitterBuffer buffer(64);
     const std::vector<uint8_t> sent = payload(80);
 
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 11, 0));
-    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 13, 0));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 11, 0, /*playing=*/11));
+    REQUIRE(buffer.addPacket(sent.data(), sent.size(), 13, 0, /*playing=*/11));
 
     uint8_t out[1500] = {};
     size_t length = 0;
@@ -175,7 +175,7 @@ TEST_CASE("Reset empties every slot and the counts with them") {
     const std::vector<uint8_t> sent = payload(50);
 
     for (uint32_t sequence = 0; sequence < 10; ++sequence) {
-        REQUIRE(buffer.addPacket(sent.data(), sent.size(), sequence, sequence));
+        REQUIRE(buffer.addPacket(sent.data(), sent.size(), sequence, sequence, /*playing=*/0));
     }
     CHECK(buffer.getBufferedPacketCount() == 10);
 
