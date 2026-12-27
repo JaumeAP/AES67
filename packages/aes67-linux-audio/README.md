@@ -73,7 +73,7 @@ where its channels go:
 
 | Key | |
 |-----|---|
-| `session` | a session name to wait for in the SAP announcements |
+| `session` | a session name to wait for in the SAP announcements, of which only those count that come from the host they name as their origin |
 | `sdp` | an SDP file |
 | `url` | an `http://` or `rtsp://` address that gives the SDP |
 | `name` | for the log and the status |

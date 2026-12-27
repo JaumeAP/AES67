@@ -8,6 +8,7 @@
 #include "doctest.h"
 
 #include "DescriptionSource.h"
+#include "SessionBook.h"
 #include "support/FakeParts.h"
 
 #include <unistd.h>
@@ -95,6 +96,31 @@ TEST_CASE("A stranger with the same name is not followed, and is told of") {
     // An announcement that is over leaves what is received as it is.
     announced.clear();
     CHECK_FALSE(source.poll(inUse, true, kNow));
+}
+
+TEST_CASE("An announcement counts only from the host it names as its origin") {
+    SAPAnnouncement real;
+    real.sessionDescription = SDPParser::generate(announcedAs("Studio A", "239.1.1.2"));
+    real.sourceAddress = "192.0.2.1";
+    SessionBook book("127.0.0.1");
+    book.read({real});
+    REQUIRE(book.sessions().size() == 1);
+    CHECK(book.sessions()[0].sessionName == "Studio A");
+
+    // Somebody else, with the name and the origin of the real one and a higher
+    // version, and with the very same text.
+    SDPSession borrowed = announcedAs("Studio A", "239.6.6.6");
+    borrowed.sessionVersion = 9;
+    SAPAnnouncement forged;
+    forged.sessionDescription = SDPParser::generate(borrowed);
+    forged.sourceAddress = "198.51.100.9";
+    SAPAnnouncement repeated = real;
+    repeated.sourceAddress = "198.51.100.9";
+    book.read({repeated, forged, real});
+    REQUIRE(book.sessions().size() == 1);
+    CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
+    book.read({repeated, forged});
+    CHECK(book.sessions().empty());
 }
 
 TEST_CASE("A file is read, read again while nothing arrives, and refused with the reason") {

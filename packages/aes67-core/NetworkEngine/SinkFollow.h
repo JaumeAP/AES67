@@ -58,6 +58,16 @@ inline bool sameTransport(const SDPSession& a, const SDPSession& b) {
            a.sourceFilters == b.sourceFilters;
 }
 
+/// Whether an announcement came from the host it claims to describe: `sender`
+/// is the address its packet came from. Without this, any machine on the
+/// network can re-point a live receiver at its own multicast group by
+/// announcing a session that borrows the name and origin of a real one
+/// (2026-09-04 audit). It does not survive a spoofed source IP, but it removes
+/// the case that needs nothing but a socket.
+inline bool isFromItsOrigin(const SDPSession& announced, const std::string& sender) {
+    return !announced.originAddress.empty() && announced.originAddress == sender;
+}
+
 /// What `announced` is for a sink that has `stored`. The source a controller
 /// chose is not the sender's to change: the filter goes along to where the
 /// sender is now, and stays what it was.

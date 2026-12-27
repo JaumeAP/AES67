@@ -28,7 +28,7 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
                         .first;
         }
         const std::optional<SDPSession>& session = known->second;
-        if (session) sessions_.push_back(*session);
+        if (session && isFromItsOrigin(*session, one.sourceAddress)) sessions_.push_back(*session);
     }
     read_ = std::move(now);
 }
