@@ -14,6 +14,7 @@
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
 #include "NetworkEngine/SinkFollow.h"
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Ravenna/NetworkInterfaces.h"
@@ -287,28 +288,11 @@ void AES67Device::Initialize() {
             [this](const SAPAnnouncement& a) {
                 // Every announcement reaches the one directory, whether or
                 // not there is a receive stream to re-point: that list is
-                // what the Manager app offers to subscribe to, and a
-                // deletion is the announcer saying the session is finished.
-                if (a.isDeletion) {
-                    sessionDirectory_.forget(SessionDirectory::identityOf(
-                        a.sessionDescription, a.multicastAddress, a.port));
-                    return;
-                }
-                if (a.sessionDescription.empty()) return;
-
-                DiscoveredSessionEntry entry;
-                entry.sessionName = a.sessionName;
-                entry.sourceAddress = a.sourceAddress;
-                entry.multicastAddress = a.multicastAddress;
-                entry.port = a.port;
-                entry.ptpDomain = a.ptpDomain;
-                entry.sessionDescription = a.sessionDescription;
-                entry.sources = {DiscoverySource::SAP};
-                entry.isRepeat = a.isRepeat;
-                sessionDirectory_.offer(entry);
+                // what the Manager app offers to subscribe to.
+                offerAnnouncement(sessionDirectory_, a);
 
                 // A repeat keeps the entry and says nothing new to a stream.
-                if (a.isRepeat || !streamManager_) return;
+                if (a.isDeletion || a.isRepeat || !streamManager_) return;
                 auto parsed = SDPParser::parseString(a.sessionDescription);
                 if (!parsed) return;
                 if (!isFromItsOrigin(*parsed, a.sourceAddress)) {

@@ -7,6 +7,7 @@
 
 #include "NetworkEngine/Discovery/RTSPSessionDiscovery.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/Discovery/MDNSBrowser.h"
 #include "NetworkEngine/PTP/PTPPeerObserver.h"
@@ -99,24 +100,7 @@ AES67DiscoveryHandle* aes67_discovery_start(const char* interface_ip,
         handle->sap = std::make_unique<AES67::SAPListener>();
         handle->sap->registerAnnouncementCallback(
             [raw = handle.get()](const AES67::SAPAnnouncement& announcement) {
-                if (announcement.isDeletion) {
-                    raw->directory.forget(AES67::SessionDirectory::identityOf(
-                        announcement.sessionDescription, announcement.multicastAddress,
-                        announcement.port));
-                    return;
-                }
-                if (announcement.sessionDescription.empty()) return;
-
-                AES67::DiscoveredSessionEntry entry;
-                entry.sessionName = announcement.sessionName;
-                entry.sourceAddress = announcement.sourceAddress;
-                entry.multicastAddress = announcement.multicastAddress;
-                entry.port = announcement.port;
-                entry.ptpDomain = announcement.ptpDomain;
-                entry.sessionDescription = announcement.sessionDescription;
-                entry.sources = {AES67::DiscoverySource::SAP};
-                entry.isRepeat = announcement.isRepeat;
-                raw->directory.offer(entry);
+                AES67::offerAnnouncement(raw->directory, announcement);
             });
         if (handle->sap->initialize(interfaceIP) && handle->sap->start()) {
             ++started;
