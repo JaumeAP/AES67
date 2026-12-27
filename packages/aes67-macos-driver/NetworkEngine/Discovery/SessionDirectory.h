@@ -57,6 +57,10 @@ struct DiscoveredSessionEntry {
 
     std::chrono::steady_clock::time_point lastSeen{};
 
+    /// Offered: this route said the same last time (SAPAnnouncement::isRepeat).
+    /// Listed: heard more than once.
+    bool isRepeat{false};
+
     bool heardBy(DiscoverySource source) const;
 };
 
@@ -96,8 +100,10 @@ public:
     ///
     /// A refresh keeps the identity and adds the source if it is new, takes
     /// the newer description (an announcer that changes its SDP is the case
-    /// a=framecount arrived by), and moves lastSeen forward. `now` is a
-    /// parameter so the ageing can be tested without waiting five minutes.
+    /// a=framecount arrived by), and moves lastSeen forward. One that is a
+    /// repeat changes no description: another route may have said something
+    /// newer since, and the two would take turns. `now` is a parameter so the
+    /// ageing can be tested without waiting five minutes.
     void offer(const DiscoveredSessionEntry& entry,
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 

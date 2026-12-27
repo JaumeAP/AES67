@@ -189,6 +189,40 @@ TEST_CASE("The newer description replaces the older one") {
     CHECK(session.sessionDescription.find("a=framecount:48") != std::string::npos);
 }
 
+TEST_CASE("A repeat keeps a session and does not take its description back") {
+    const auto start = std::chrono::steady_clock::now();
+    DiscoveredSessionEntry repeat = entry(kSdp, DiscoverySource::SAP);
+    repeat.isRepeat = true;
+    DiscoveredSessionEntry described = entry(kSdpUpdated, DiscoverySource::RTSP);
+    described.multicastAddress = "239.69.0.2";
+
+    SessionDirectory directory;
+    directory.offer(described, start);
+    directory.offer(repeat, start + std::chrono::seconds(200));
+    const auto listed = directory.sessions(start + std::chrono::seconds(450));
+    REQUIRE(listed.size() == 1);
+    CHECK(listed.front().sessionDescription == kSdpUpdated);
+    CHECK(listed.front().multicastAddress == "239.69.0.2");
+    CHECK(listed.front().heardBy(DiscoverySource::SAP));
+
+    // Of a session that is not listed any more, or never was, it is all there
+    // is to go by.
+    directory.offer(repeat, start + std::chrono::seconds(501));
+    CHECK(directory.sessions(start + std::chrono::seconds(501)).front().sessionDescription == kSdp);
+}
+
+TEST_CASE("What has expired does not refuse who is heard now") {
+    const auto start = std::chrono::steady_clock::now();
+    DiscoveredSessionEntry elsewhere = entry(kSdpUpdated, DiscoverySource::SAP);
+    elsewhere.sourceAddress = "192.168.1.51";
+    SessionDirectory directory;
+    directory.offer(entry(kSdp, DiscoverySource::SAP), start);
+    directory.offer(elsewhere, start + std::chrono::seconds(301));
+    const auto listed = directory.sessions(start + std::chrono::seconds(301));
+    REQUIRE(listed.size() == 1);
+    CHECK(listed.front().sourceAddress == "192.168.1.51");
+}
+
 TEST_CASE("A session that stops being refreshed is swept") {
     SessionDirectory directory;
     const auto start = std::chrono::steady_clock::now();

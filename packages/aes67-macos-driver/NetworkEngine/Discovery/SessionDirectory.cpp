@@ -70,6 +70,9 @@ std::string SessionDirectory::identityOf(const std::string& sdp,
 void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
                              std::chrono::steady_clock::time_point now) {
     std::lock_guard<std::mutex> lock(mutex_);
+    // Here too and not only on reading: nobody may ever read, and what is over
+    // has no say in what is heard now.
+    dropExpired(now);
 
     const std::string identity = entry.identity.empty()
         ? identityOf(entry.sessionDescription, entry.multicastAddress, entry.port)
@@ -83,6 +86,7 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         for (DiscoverySource source : entry.sources) {
             if (!existing.heardBy(source)) existing.sources.push_back(source);
         }
+        if (entry.isRepeat) return;
         // The newer description wins: a session that changes what it says --
         // a rate, a channel count, an added a=framecount -- is the same
         // session saying something new, and the stale copy is the one that
@@ -105,8 +109,6 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
     fresh.lastSeen = now;
     entries_.push_back(std::move(fresh));
 
-    // Here too and not only on reading: nobody may ever read.
-    dropExpired(now);
     if (entries_.size() > kMost) {
         entries_.erase(std::min_element(
             entries_.begin(), entries_.end(),

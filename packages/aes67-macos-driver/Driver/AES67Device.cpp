@@ -304,6 +304,7 @@ void AES67Device::Initialize() {
                 entry.ptpDomain = a.ptpDomain;
                 entry.sessionDescription = a.sessionDescription;
                 entry.sources = {DiscoverySource::SAP};
+                entry.isRepeat = a.isRepeat;
                 sessionDirectory_.offer(entry);
 
                 // A repeat keeps the entry and says nothing new to a stream.

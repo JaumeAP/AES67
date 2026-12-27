@@ -115,6 +115,7 @@ AES67DiscoveryHandle* aes67_discovery_start(const char* interface_ip,
                 entry.ptpDomain = announcement.ptpDomain;
                 entry.sessionDescription = announcement.sessionDescription;
                 entry.sources = {AES67::DiscoverySource::SAP};
+                entry.isRepeat = announcement.isRepeat;
                 raw->directory.offer(entry);
             });
         if (handle->sap->initialize(interfaceIP) && handle->sap->start()) {
