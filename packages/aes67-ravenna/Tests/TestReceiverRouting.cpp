@@ -175,3 +175,14 @@ TEST_CASE("The callback is the same behaviour, shaped for the API") {
     REQUIRE(mapping.has_value());
     CHECK(mapping->deviceChannelCount == 4);
 }
+
+TEST_CASE("A transport file that cannot be read is refused by its line") {
+    StreamChannelMapper mapper;
+    ReceiverRouting routing(mapper);
+    RoutingOutcome outcome;
+    std::string why;
+    CHECK_FALSE(routing.apply("receiver-1", "v=0\r\ns=A\r\nc=IN IP4 239.1.1\r\n", true, outcome,
+                              why));
+    CHECK(why.find("not an SDP this device can read: line \"c=IN IP4 239.1.1\"") !=
+          std::string::npos);
+}

@@ -270,9 +270,12 @@ StreamID StreamManager::importSDPURL(const std::string& url, std::string* errorO
         return StreamID::null();
     }
 
-    auto sdpSession = SDPParser::parseString(fetched.text);
+    std::string refusal;
+    auto sdpSession = SDPParser::parseString(fetched.text, &refusal);
     if (!sdpSession) {
-        if (errorOut) *errorOut = "what " + url + " returned is not a session description";
+        if (errorOut) {
+            *errorOut = "what " + url + " returned is not a session description: " + refusal;
+        }
         return StreamID::null();
     }
 

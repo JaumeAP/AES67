@@ -14,6 +14,7 @@
 #include "support/SdpFixture.h"
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <iostream>
 #include <cassert>
@@ -742,6 +743,17 @@ TEST_CASE("An Explicit Framecount Is What The Budget Measures") {
     std::string error;
     CHECK(fixture.manager.canAddStream(sdp, /*isTransmit=*/false, &error));
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("An Import That Is No Description Says Which Line Was Not") {
+    const std::string path = "/tmp/aes67-streammanager-import.sdp";
+    std::ofstream(path) << "v=0\r\ns=Studio A\r\nc=IN IP4 239.1.1\r\n";
+    ManagerFixture fixture;
+    std::string error;
+    CHECK(fixture.manager.importSDPURL(path, &error).isNull());
+    CHECK(error.find("is not a session description: line \"c=IN IP4 239.1.1\"") !=
+          std::string::npos);
+    std::filesystem::remove(path);
 }
 
 //

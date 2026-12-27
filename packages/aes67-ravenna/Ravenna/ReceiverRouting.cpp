@@ -35,9 +35,10 @@ bool ReceiverRouting::apply(const std::string& receiverId, const std::string& sd
         session.numChannels = 2;
         session.ptimeUs = 1000;
     } else {
-        const auto parsed = SDPParser::parseString(sdp);
+        std::string refusal;
+        const auto parsed = SDPParser::parseString(sdp, &refusal);
         if (!parsed) {
-            why = "the transport file is not an SDP this device can read";
+            why = "the transport file is not an SDP this device can read: " + refusal;
             return false;
         }
         session = *parsed;
