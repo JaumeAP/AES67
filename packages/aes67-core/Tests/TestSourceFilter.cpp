@@ -95,6 +95,40 @@ TEST_CASE("The source is named by a filter about this stream's address") {
     CHECK(early->sourceAddress == "10.0.0.1");
 }
 
+TEST_CASE("The media's source filters stand instead of the session's") {
+    // RFC 4570 sec 3.1: a source-filter at the media level overrides any at
+    // the session level. Two of the media's own hold together.
+    const auto parse = [](const std::string& media) {
+        return SDPParser::parseString(
+            "v=0\r\no=- 1 1 IN IP4 192.168.1.100\r\ns=Studio A\r\nt=0 0\r\n"
+            "a=source-filter: incl IN IP4 * 10.0.0.1\r\n"
+            "a=source-filter: excl IN IP4 * 10.0.0.2\r\n"
+            "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.83.171/32\r\n"
+            "a=rtpmap:97 L24/48000/2\r\n" + media);
+    };
+    const auto inherited = parse("");
+    REQUIRE(inherited);
+    CHECK(inherited->sourceFilters.size() == 2);
+    CHECK(inherited->sourceAddress == "10.0.0.1");
+
+    const auto overridden = parse("a=source-filter: excl IN IP4 * 10.0.0.3\r\n"
+                                  "a=source-filter: excl IN IP4 * 10.0.0.4\r\n");
+    REQUIRE(overridden);
+    REQUIRE(overridden->sourceFilters.size() == 2);
+    CHECK(overridden->sourceFilters[0].sources.front() == "10.0.0.3");
+    CHECK(overridden->sourceFilters[1].sources.front() == "10.0.0.4");
+    CHECK(overridden->sourceAddress.empty());
+}
+
+TEST_CASE("0.0.0.0 in an incl filter is not the source") {
+    // Written by a sender that did not know its own address.
+    CHECK(parseWithFilters("a=source-filter: incl IN IP4 * 0.0.0.0\r\n")->sourceAddress.empty());
+    CHECK(parseWithFilters("a=source-filter: incl IN IP4 * 0.0.0.0 10.0.0.1\r\n")->sourceAddress ==
+          "10.0.0.1");
+    CHECK(parseWithFilters("a=source-filter: incl IN IP4 * 0.0.0.0\r\n"
+                           "a=source-filter: incl IN IP4 * 10.0.0.2\r\n")->sourceAddress == "10.0.0.2");
+}
+
 TEST_CASE("Moving a stream takes its filters along, whole") {
     auto session = parseWithFilters("a=source-filter: incl IN IP4 239.69.83.171 10.0.0.1 10.0.0.2\r\n"
                                     "a=source-filter: excl IN IP4 239.69.83.171 10.0.0.66\r\n"

@@ -42,6 +42,13 @@ struct SDPSourceFilter {
     bool operator==(const SDPSourceFilter&) const = default;
 };
 
+/// Whether an address says who sends. 0.0.0.0 stands for an interface nobody
+/// could name: no packet comes from it, so a filter for it would refuse the
+/// stream it describes.
+inline bool namesASource(const std::string& address) {
+    return !address.empty() && address != "0.0.0.0";
+}
+
 //
 // SDP Session
 //
@@ -110,9 +117,10 @@ struct SDPSession {
     // sourceAddress names a source, and is filled from more than a filter: a
     // session this host originates, a stream description, a saved file. A
     // receiver must not drop packets on its account, so what it filters by is
-    // the list below, which only an a=source-filter line ever fills.
-    std::string sourceAddress;      // Unicast source IP, the first of an incl list
-    std::vector<SDPSourceFilter> sourceFilters;  // The filters, as received
+    // the list below. That is filled by a=source-filter lines, by a saved file
+    // that kept them, and by hearOnly(), for a source a controller chose.
+    std::string sourceAddress;      // Unicast source IP, the first an incl list names
+    std::vector<SDPSourceFilter> sourceFilters;
 
     // PTP timing (a=ts-refclk, a=mediaclk)
     int ptpDomain{0};               // -1 = no PTP

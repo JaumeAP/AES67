@@ -38,6 +38,15 @@ void replaceSessionClock(const std::string& attribute, bool& mediaNamedClock,
     mediaNamedClock = true;
 }
 
+/// The same for the source filters: any at the media level overrides those of
+/// the session (RFC 4570 sec 3.1). The media's own add up.
+void replaceSessionFilters(const std::string& attribute, bool& mediaFiltered,
+                           SDPSession& session) {
+    if (mediaFiltered || attribute.rfind("source-filter:", 0) != 0) return;
+    session.sourceFilters.clear();
+    mediaFiltered = true;
+}
+
 /// The encodings a stream here can have, in the spelling everything compares.
 bool isCarriedEncoding(const std::string& encoding) {
     return encoding == "L16" || encoding == "L24" || encoding == "AM824";
@@ -211,11 +220,13 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
     if (!malformed.empty()) return refuse(malformed);
 
     // Only incl names a source; excl lists who is not to be heard. Asked here,
-    // because a filter can come before the address it has to be about. The last
-    // one counts: the media's stand after the session's, and over them.
+    // because a filter can come before the address it has to be about.
     for (const SDPSourceFilter& filter : session.sourceFilters) {
         if (filter.exclude || !filter.appliesTo(session.connectionAddress)) continue;
-        session.sourceAddress = filter.sources.front();
+        const auto named = std::find_if(filter.sources.begin(), filter.sources.end(), namesASource);
+        if (named == filter.sources.end()) continue;
+        session.sourceAddress = *named;
+        break;
     }
 
     const auto errors = session.getValidationErrors();
@@ -228,6 +239,7 @@ std::string SDPParser::readLines(const std::vector<std::string>& lines, SDPSessi
     std::string malformed;
     bool inMedia = false;
     bool mediaNamedClock = false;
+    bool mediaFiltered = false;
 
     for (const auto& line : lines) {
         if (line.empty() || line[0] == '#') {
@@ -291,7 +303,10 @@ std::string SDPParser::readLines(const std::vector<std::string>& lines, SDPSessi
                 break;
 
             case 'a':  // Attribute
-                if (inMedia) replaceSessionClock(value, mediaNamedClock, session);
+                if (inMedia) {
+                    replaceSessionClock(value, mediaNamedClock, session);
+                    replaceSessionFilters(value, mediaFiltered, session);
+                }
                 if (!parseAttributeLine(value, session)) {
                     expected = "a value this attribute can have";
                 }

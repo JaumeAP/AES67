@@ -43,12 +43,6 @@ std::string formatPTimeMs(uint32_t ptimeUs) {
 /// transport file, to readers nobody here wrote.
 constexpr const char* kCRLF = "\r\n";
 
-/// 0.0.0.0 stands for an interface nobody could name. No packet comes from it,
-/// so a filter for it would refuse the stream it describes.
-bool namesASource(const std::string& address) {
-    return !address.empty() && address != "0.0.0.0";
-}
-
 } // namespace
 
 void SDPParser::nameOwnSource(SDPSession& session) {
