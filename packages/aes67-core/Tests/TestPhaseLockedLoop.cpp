@@ -5,7 +5,7 @@
 // It is in AES67_CORE_SOURCES -- a consumer off macOS gets it as part of the
 // deal -- and the coverage run put it at 0% of lines. This suite covers what
 // the class promises rather than how it computes it: that a steady offset
-// converges, that the correction stays inside the stated +/-1000 ppm, that lock
+// of any size converges, that the correction stays inside the stated +/-1000 ppm, that lock
 // is reached and lost on the documented thresholds, and that the guards against
 // nonsense timestamps actually guard.
 //
@@ -59,23 +59,46 @@ TEST_CASE("The first update is a reference, not a measurement") {
     CHECK(pll.getFrequencyCorrection() == doctest::Approx(0.0));
 }
 
-TEST_CASE("An offset inside the convergence threshold locks the PLL") {
+TEST_CASE("A steady offset locks the PLL, whatever its size") {
     // CONVERGENCE_THRESHOLD is 1 ms; isLocked() wants more than 10 good
     // samples, and lock quality is a percentage of MAX_LOCK_COUNT (100). The
     // first update only sets the reference, hence 12 updates for 11 counts.
+    int64_t offset = 100000;
+    SUBCASE("100 us") {}
+    SUBCASE("a master on TAI") { offset = 37 * static_cast<int64_t>(kSecond); }
+    SUBCASE("one that counts from zero") { offset = -1780000000 * static_cast<int64_t>(kSecond); }
     PhaseLockedLoop pll;
-    feedSteadyOffset(pll, 12, 100000);  // 100 us, well inside 1 ms
+    for (int i = 1; i <= 12; ++i) {
+        const uint64_t local = (1790000000ULL + static_cast<uint64_t>(i)) * kSecond;
+        pll.update(local, local + static_cast<uint64_t>(offset), static_cast<uint64_t>(i) * kRate,
+                   kRate);
+    }
 
     CHECK(pll.isLocked());
     CHECK(pll.getLockQuality() == 11);
+    CHECK(pll.getFrequencyCorrection() == doctest::Approx(0.0));
 }
 
-TEST_CASE("An offset beyond the threshold never locks") {
+TEST_CASE("An offset that moves beyond the threshold never locks") {
     PhaseLockedLoop pll;
-    feedSteadyOffset(pll, 50, 5000000);  // 5 ms, five times the threshold
+    for (uint64_t i = 1; i <= 50; ++i) {
+        // 5 ms further every second, five times the threshold.
+        pll.update(i * kSecond, i * kSecond + i * 5000000, i * kRate, kRate);
+    }
 
     CHECK(pll.isLocked() == false);
     CHECK(pll.getLockQuality() == 0);
+}
+
+TEST_CASE("A clock that was set is locked to again") {
+    PhaseLockedLoop pll;
+    feedSteadyOffset(pll, 31, 100000);
+    REQUIRE(pll.isLocked());
+    for (uint64_t i = 32; i <= 80; ++i) {
+        pll.update(i * kSecond, i * kSecond + 37 * kSecond, i * kRate, kRate);
+    }
+    CHECK(pll.isLocked());
+    CHECK(pll.getPhaseError() == doctest::Approx(0.0));
 }
 
 TEST_CASE("Lock decays faster than it builds") {
@@ -97,11 +120,15 @@ TEST_CASE("Lock decays faster than it builds") {
 }
 
 TEST_CASE("Frequency correction stays inside the stated limits") {
-    // A degenerate one-second offset drives the loop filter as hard as it goes;
+    // A master 0.9 s further away every second drives the loop filter as hard as
+    // it goes;
     // the clamp is what keeps a broken master from dragging the sample rate
     // somewhere absurd.
     PhaseLockedLoop pll;
-    feedSteadyOffset(pll, 200, 900000000);  // 0.9 s ahead, every second
+    for (uint64_t i = 1; i <= 200; ++i) {
+        pll.update(i * kSecond, i * kSecond + i * 900000000, i * kRate, kRate);
+        CHECK(pll.getFrequencyCorrection() <= 0.001);
+    }
 
     CHECK(pll.getFrequencyCorrection() <= 0.001);
     CHECK(pll.getFrequencyCorrection() >= -0.001);

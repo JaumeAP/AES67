@@ -34,8 +34,11 @@ PhaseLockedLoop::PhaseLockedLoop(double bandwidth, double damping)
 void PhaseLockedLoop::update(uint64_t localTime, uint64_t remoteTime, uint64_t sampleCount, uint32_t sampleRate) {
     std::lock_guard<std::mutex> lock(pllMutex_);
 
+    const auto phase = static_cast<int64_t>(remoteTime - localTime);
+
     // Skip if this is the first update (no previous reference)
     if (lastLocalTime_ == 0) {
+        phaseOrigin_ = phase;
         lastLocalTime_ = localTime;
         lastRemoteTime_ = remoteTime;
         lastSampleCount_ = sampleCount;
@@ -43,9 +46,13 @@ void PhaseLockedLoop::update(uint64_t localTime, uint64_t remoteTime, uint64_t s
         return;
     }
 
-    // Calculate phase error (difference between remote PTP time and local time)
-    // Positive error means remote clock is ahead of local clock
-    double phaseError = static_cast<double>(static_cast<int64_t>(remoteTime) - static_cast<int64_t>(localTime));
+    // Phase error: how far the remote clock has moved from where it was,
+    // against the local one, when this loop took its reference. Where that was
+    // is no error: with a grandmaster on TAI it is 37 s, and with one that
+    // counts from zero it is decades. Positive means the remote clock is ahead.
+    // As integers first: the times themselves are past what a double holds.
+    double phaseError = static_cast<double>(static_cast<int64_t>(
+        static_cast<uint64_t>(phase) - static_cast<uint64_t>(phaseOrigin_)));
 
     // Calculate time elapsed since last update (in seconds)
     double deltaTime = static_cast<double>(localTime - lastLocalTime_) * 1e-9;
@@ -104,6 +111,12 @@ void PhaseLockedLoop::update(uint64_t localTime, uint64_t remoteTime, uint64_t s
         if (lockCount_ > 0) {
             lockCount_ = std::max(0, lockCount_ - 2);
         }
+        // Nothing left of the lock and the phase is still elsewhere: one of
+        // the clocks was set. The reference is where it is now.
+        if (lockCount_ == 0) {
+            phaseOrigin_ = phase;
+            phaseErrorAccumulator_ = 0.0;
+        }
     }
 
     lastPhaseError_ = phaseError;
@@ -150,6 +163,7 @@ void PhaseLockedLoop::reset() {
     phaseErrorAccumulator_ = 0.0;
     frequencyCorrection_ = 0.0;
     lastPhaseError_ = 0.0;
+    phaseOrigin_ = 0;
     lastLocalTime_ = 0;
     lastRemoteTime_ = 0;
     lastSampleCount_ = 0;
