@@ -162,7 +162,7 @@ if(BUILD_TESTS)
             AES67_EXAMPLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/examples/aes67-audiod.json")
         # Real sockets, over the loopback. On Linux it carries multicast after
         # `ip link set lo multicast on`.
-        foreach(suite Clocks Service)
+        foreach(suite Clocks SessionBook Service)
             add_audiod_test(${suite} network aes67_linux_audio)
         endforeach()
         # The loopback sound card, snd-aloop. Nine minutes long, less with

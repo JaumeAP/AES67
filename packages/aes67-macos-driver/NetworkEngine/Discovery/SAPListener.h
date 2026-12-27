@@ -93,7 +93,8 @@ public:
     // Start listening for SAP announcements
     bool start();
     
-    // Stop listening
+    // Stop listening. What was heard stays listed for its time, and initialize()
+    // and start() listen again, on a new socket.
     void stop();
     
     // Register a callback to receive SAP announcements, repeats included. It
@@ -102,10 +103,6 @@ public:
     
     // Get the list of recently discovered streams
     std::vector<SAPAnnouncement> getDiscoveredStreams() const;
-
-    /// Lists what another listener heard, until its time is over or a deletion
-    /// comes, for one that takes over from it. No callback is called.
-    void remember(const std::vector<SAPAnnouncement>& heard);
 
     /// Parse one SAP datagram (RFC 2974) into an announcement.
     ///

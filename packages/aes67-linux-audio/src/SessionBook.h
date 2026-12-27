@@ -14,7 +14,6 @@
 
 #include <chrono>
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,10 +36,8 @@ public:
     void tick(Clock::time_point now);
 
     /// Listens on a new socket from the next tick() on, and keeps what was
-    /// heard until its time is over. A socket belongs to the interface it
-    /// joined its groups on: on each new one with the same address it would
-    /// join them once more, and Linux allows a socket twenty memberships
-    /// (net.ipv4.igmp_max_memberships).
+    /// heard until its time is over. For an interface that was put back: see
+    /// MulticastRejoiner.h for why the old socket does not do.
     void reopen();
 
     /// Takes these for all there is. An announcement counts only when it came
@@ -56,9 +53,9 @@ public:
 private:
     std::string interfaceIP_;
     std::string error_;  ///< why nothing is heard, empty while it listens
-    std::unique_ptr<SAPListener> listener_;  ///< null while it cannot listen
+    SAPListener listener_;
+    bool listening_{false};
     Clock::time_point nextTry_{};
-    std::vector<SAPAnnouncement> heard_;  ///< the last list of the listener's
 
     /// What the parser made of a description.
     struct Reading {

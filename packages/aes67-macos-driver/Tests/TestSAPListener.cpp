@@ -507,19 +507,6 @@ TEST_CASE("Callbacks hear of a repeat, and that it is one") {
     CHECK(repeats == std::vector<bool>{false, true, false});
 }
 
-TEST_CASE("A listener that takes over lists what the last one heard, for its time") {
-    SAPAnnouncement fresh = parse(buildSAP(kSDP), "192.168.1.50");
-    fresh.lastSeen -= SAPListener::kSessionTimeout - std::chrono::seconds(60);
-    SAPAnnouncement old = parse(buildSAP(kSDP), "192.168.1.51");
-    old.lastSeen -= SAPListener::kSessionTimeout + std::chrono::seconds(1);
-    SAPListener listener;
-    listener.remember({fresh, old});
-    const auto listed = listener.getDiscoveredStreams();
-    REQUIRE(listed.size() == 1);
-    CHECK(listed[0].sourceAddress == "192.168.1.50");
-    CHECK(listed[0].lastSeen == fresh.lastSeen);
-}
-
 TEST_CASE("Without a hash, having no name is not a name in common") {
     SAPAnnouncement a;
     a.sourceAddress = "192.168.1.50";

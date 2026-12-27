@@ -26,26 +26,17 @@ bool isOutdated(const SDPSession& session, const std::vector<SDPSession>& all) {
 }  // namespace
 
 void SessionBook::tick(Clock::time_point now) {
-    if (!listener_ && now >= nextTry_) {
+    if (!listening_ && now >= nextTry_) {
         nextTry_ = now + kRetryEvery;
-        // A new one each time: one that failed is of no more use.
-        auto listener = std::make_unique<SAPListener>();
-        listener->remember(heard_);
-        heard_ = listener->getDiscoveredStreams();  // less what has expired
-        if (listener->initialize(interfaceIP_) && listener->start()) {
-            listener_ = std::move(listener);
-            error_.clear();
-        } else {
-            error_ = "cannot listen for announcements (SAP) on " + interfaceIP_;
-        }
+        listening_ = listener_.initialize(interfaceIP_) && listener_.start();
+        error_ = listening_ ? "" : "cannot listen for announcements (SAP) on " + interfaceIP_;
     }
-    if (listener_) heard_ = listener_->getDiscoveredStreams();
-    read(heard_);
+    read(listener_.getDiscoveredStreams());
 }
 
 void SessionBook::reopen() {
-    if (listener_) heard_ = listener_->getDiscoveredStreams();
-    listener_.reset();
+    listener_.stop();
+    listening_ = false;
     nextTry_ = {};
 }
 
