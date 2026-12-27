@@ -430,13 +430,7 @@ StreamID StreamManager::createTxStream(
 
     // Build stream info
     managed.info.id = id;
-    managed.info.name = name;
-    managed.info.multicast.ip = multicastIP;
-    managed.info.multicast.port = port;
-    managed.info.encoding = AudioEncoding::L24;
-    managed.info.sampleRate = sdp.sampleRate;
-    managed.info.numChannels = numChannels;
-    managed.info.payloadType = sdp.payloadType;
+    describe(managed.info, sdp);
     managed.info.isActive = true;
     managed.info.startTime = std::chrono::steady_clock::now();
 
