@@ -48,7 +48,7 @@ public:
         int opt = 1;
         if (setsockopt(sockFd_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
             std::cerr << "Failed to set socket options" << '\n';
-            close(sockFd_);
+            closeSocket();
             return false;
         }
         if (setsockopt(sockFd_, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt)) < 0) {
@@ -75,7 +75,7 @@ public:
 
         if (bind(sockFd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
             std::cerr << "Failed to bind SAP socket" << '\n';
-            close(sockFd_);
+            closeSocket();
             return false;
         }
 
@@ -118,7 +118,7 @@ public:
         }
         if (joined == 0) {
             std::cerr << "Failed to join any SAP multicast group" << '\n';
-            close(sockFd_);
+            closeSocket();
             return false;
         }
 
@@ -131,7 +131,7 @@ public:
     }
     
     bool start() {
-        if (running_) {
+        if (running_ || sockFd_ < 0) {
             return false;
         }
         
@@ -161,11 +161,7 @@ public:
             listenThread_.join();
         }
 
-        if (sockFd_ >= 0) {
-            close(sockFd_);
-            sockFd_ = -1;
-        }
-        rejoiner_.clear();  // its memberships were that socket's
+        closeSocket();
     }
     
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback) {
@@ -179,6 +175,13 @@ public:
     }
 
 private:
+    /// With no thread on it. The object can be initialized again afterwards.
+    void closeSocket() {
+        if (sockFd_ >= 0) close(sockFd_);
+        sockFd_ = -1;
+        rejoiner_.clear();  // its memberships were that socket's
+    }
+
     void listenLoop() {
         char buffer[2048];
         
