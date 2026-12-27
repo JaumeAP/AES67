@@ -60,12 +60,18 @@ constexpr size_t bytesPerSample(std::string_view encoding) {
 }
 
 /// Samples per channel in one packet. An explicit framecount (a RAVENNA
-/// extension) wins; otherwise the packet time at the sample rate, truncated
-/// the same way RTPTransmitter and RTPReceiver truncate it, so the three
-/// never disagree about what a packet holds.
+/// extension) wins; otherwise the packet time at the sample rate, to the
+/// nearest sample. RTPTransmitter, RTPReceiver and stream validation all ask
+/// here, so they never disagree about what a packet holds.
+///
+/// Nearest and not down, because a=ptime is itself a rounded number. AES67's
+/// 16 samples at 48 kHz last a third of a millisecond and are written 0.333 or
+/// 0.33, which truncate to 15; 48 samples at 44.1 kHz are written 1.09 or
+/// 1.088, and the second truncates to 47.
 constexpr uint32_t framesPerPacket(uint32_t sampleRate, uint32_t ptimeUs, uint32_t framecount) {
     if (framecount > 0) return framecount;
-    return static_cast<uint32_t>((static_cast<uint64_t>(sampleRate) * ptimeUs) / 1000000ULL);
+    return static_cast<uint32_t>(
+        (static_cast<uint64_t>(sampleRate) * ptimeUs + 500000ULL) / 1000000ULL);
 }
 
 /// How long the frames in one packet last, as a fraction that divides

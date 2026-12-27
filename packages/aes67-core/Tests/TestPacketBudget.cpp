@@ -33,9 +33,37 @@ TEST_CASE("Frames per packet follow framecount first, then ptime") {
     CHECK(framesPerPacket(48000, 1000, 0) == 48);
     CHECK(framesPerPacket(96000, 1000, 0) == 96);
     CHECK(framesPerPacket(48000, 125, 0) == 6);
-    CHECK(framesPerPacket(44100, 1000, 0) == 44);   // truncated, as the RTP paths do
+    CHECK(framesPerPacket(44100, 1000, 0) == 44);
     CHECK(framesPerPacket(48000, 1000, 64) == 64);  // an explicit framecount wins
     CHECK(framesPerPacket(0, 1000, 0) == 0);
+}
+
+TEST_CASE("Every packet time AES67 lists gives the samples it stands for") {
+    // The table is 6, 12, 16, 48 and 192 samples at 48 kHz and twice that at
+    // 96 kHz. The third is a third of a millisecond, which no decimal is.
+    CHECK(framesPerPacket(48000, 125, 0) == 6);
+    CHECK(framesPerPacket(48000, 250, 0) == 12);
+    CHECK(framesPerPacket(48000, 333, 0) == 16);
+    CHECK(framesPerPacket(48000, 330, 0) == 16);
+    CHECK(framesPerPacket(48000, 4000, 0) == 192);
+    CHECK(framesPerPacket(96000, 125, 0) == 12);
+    CHECK(framesPerPacket(96000, 250, 0) == 24);
+    CHECK(framesPerPacket(96000, 333, 0) == 32);
+    CHECK(framesPerPacket(96000, 330, 0) == 32);
+    CHECK(framesPerPacket(96000, 1000, 0) == 96);
+
+    // The same sample counts at 44.1 kHz last 0.136, 0.272, 0.363, 1.088 and
+    // 4.354 ms, and have to come back out of two or three decimals.
+    CHECK(framesPerPacket(44100, 136, 0) == 6);
+    CHECK(framesPerPacket(44100, 140, 0) == 6);
+    CHECK(framesPerPacket(44100, 270, 0) == 12);
+    CHECK(framesPerPacket(44100, 272, 0) == 12);
+    CHECK(framesPerPacket(44100, 360, 0) == 16);
+    CHECK(framesPerPacket(44100, 363, 0) == 16);
+    CHECK(framesPerPacket(44100, 1088, 0) == 48);
+    CHECK(framesPerPacket(44100, 1090, 0) == 48);
+    CHECK(framesPerPacket(44100, 4350, 0) == 192);
+    CHECK(framesPerPacket(44100, 4354, 0) == 192);
 }
 
 TEST_CASE("AES67's eight channels at a millisecond fit, and ten is the ceiling") {
