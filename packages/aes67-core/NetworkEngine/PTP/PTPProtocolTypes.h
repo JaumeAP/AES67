@@ -295,9 +295,6 @@ struct PTPSlaveConfig {
     // that link delay into the same offset arithmetic.
     DelayMechanism delayMechanism = DelayMechanism::EndToEnd;
 
-    // logMinPdelayReqInterval advertised in our Pdelay_Req, log2 seconds.
-    int8_t logMinPdelayReqInterval = 0;
-
     // Answer a neighbour's Pdelay_Req. A peer-to-peer port that stays silent
     // leaves its neighbour unable to measure the link, so this is on; it only
     // has an effect in peer-to-peer mode.

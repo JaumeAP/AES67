@@ -414,6 +414,50 @@ TEST_CASE("Only the parent's Delay_Resp is an answer") {
     CHECK(slave.getMeanPathDelayNs() == 1000);
 }
 
+TEST_CASE("A Pdelay_Req is whole before it leaves, and each answer has its own t1") {
+    PTPSlaveConfig config = slaveConfig();
+    config.delayMechanism = DelayMechanism::PeerToPeer;
+    PTPSlave slave(config);
+
+    // The neighbour's one-step answer: its turnaround is in the correction.
+    const auto answerTo = [&](const PTPSlave::PdelayReqMessage& request) {
+        const auto sequence = static_cast<uint16_t>((request[30] << 8) | request[31]);
+        Message answer = commonHeader(3, 54, 5, sequence, kOtherClockId);
+        writeTimestamp(answer, 1000000000ULL);
+        const PTPPortIdentity self = slave.getPortIdentity();
+        for (size_t i = 0; i < 8; ++i) answer[44 + i] = self.clockIdentity.id[i];
+        answer[53] = static_cast<uint8_t>(self.portNumber);
+        return answer;
+    };
+
+    int timesRead = 0;
+    uint64_t t1 = 5000000000ULL;
+    const auto now = [&]() -> uint64_t {
+        ++timesRead;
+        return t1;
+    };
+    const auto first = slave.beginPdelayReq(now);
+    CHECK(timesRead == 1);
+    CHECK((first[0] & 0x0F) == 2);
+    CHECK(first[3] == 54);
+    CHECK(first[33] == 0x7F);  // logMessageInterval, Table 24
+
+    // The answer is there at once. A link of 700 ns.
+    deliverEvent(slave, answerTo(first), t1 + 1400);
+    CHECK(slave.getMeanPathDelayNs() == 700);
+
+    // The second is asked a second later, and is 300: with the first one's t1
+    // it would be half a second. The first one's answer is nobody's by now.
+    t1 += 1000000000ULL;
+    const auto second = slave.beginPdelayReq(now);
+    CHECK(second[31] == first[31] + 1);
+    deliverEvent(slave, answerTo(first), t1 + 200);
+    CHECK(slave.getMeanPathDelayNs() == 700);
+    deliverEvent(slave, answerTo(second), t1 + 600);
+    CHECK(slave.getMeanPathDelayNs() == 300);
+    CHECK(slave.getPdelayRespCount() == 2);
+}
+
 TEST_CASE("A message that is wrong about its length or its time is dropped") {
     const Message goodAnnounce = announce(kMasterClockId, kClockClassLocked);
     const Message goodSync = sync(kMasterClockId, 7);

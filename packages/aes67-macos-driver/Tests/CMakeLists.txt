@@ -441,6 +441,18 @@ target_link_libraries(TestPTPMasterBoxInterop PRIVATE aes67_net)
 target_link_libraries(TestPTPMasterBoxInterop PRIVATE doctest_headers)
 target_compile_features(TestPTPMasterBoxInterop PRIVATE cxx_std_17)
 
+# Test: what a receive loop is told when it waits on its sockets.
+add_executable(TestSelectWait
+    TestSelectWait.cpp
+)
+
+target_include_directories(TestSelectWait PRIVATE
+    ${PROJECT_SOURCE_DIR}
+)
+
+target_link_libraries(TestSelectWait PRIVATE doctest_headers)
+target_compile_features(TestSelectWait PRIVATE cxx_std_17)
+
 # Test: what a slave computes from any master's messages, handed to it the
 # same way.
 add_executable(TestPTPSlave
@@ -887,6 +899,7 @@ add_test(NAME DaemonSAPInterop COMMAND TestDaemonSAPInterop)
 add_test(NAME DaemonRTSPInterop COMMAND TestDaemonRTSPInterop)
 add_test(NAME PTPMasterBoxInterop COMMAND TestPTPMasterBoxInterop)
 add_test(NAME PTPSlave COMMAND TestPTPSlave)
+add_test(NAME SelectWait COMMAND TestSelectWait)
 add_test(NAME PTPT41Interop COMMAND TestPTPT41Interop)
 add_test(NAME SessionDirectory COMMAND TestSessionDirectory)
 add_test(NAME RTSPSessionDiscovery COMMAND TestRTSPSessionDiscovery)
@@ -953,6 +966,7 @@ set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AudioThreadPriority PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPMasterBoxInterop PROPERTIES LABELS "unit;interop" TIMEOUT 60)
 set_tests_properties(PTPSlave PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SelectWait PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NMOSRegistration PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NMOSHeartbeat PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 set_tests_properties(ConnectionAPI PROPERTIES LABELS "unit;network" TIMEOUT 60)

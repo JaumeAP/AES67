@@ -298,7 +298,9 @@ the line in a local stream and write it in one go.
 2. A Mac that becomes grandmaster shows clock class 255 and accuracy 0xFE, what
    the slave left when it stopped, while its Announce says 248.
 3. The constructor, the struct and `PTPClock` start from class 248 and
-   `clearLock` writes 255. `isConnected` stays true with no master to name.
+   `clearLock` writes 255. On the path of the privileged daemon, and only
+   there, `isConnected` stays true with no master to name: it says that the
+   daemon answers.
 
 **Suggested fix:** export the count, and fill it, the class and the accuracy
 from the master in that role. Call `clearLock` wherever the state starts anew.
@@ -317,8 +319,64 @@ not check the version, so a version 1 station is listed as a master in domain 95
 domain as a parameter, which answers `NotOurs` for another domain, profile or
 version and for less than a whole header.
 
+### What the slave knows of its parent is 18 loose members
+
+**Where:** `PTPSlave::forgetParent` and `PTPSlave::resetPathDelay`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
+
+**What happens:** the parent, the exchanges in flight, the advertised intervals,
+both filters, the drift and the lock are separate members, and forgetting the
+parent means clearing each by hand. One added later and not cleared there carries
+over from a master to the next, which is a fault this class has had.
+
+**Suggested fix:** hold them as values that are replaced whole, in a class of
+`aes67-core` with no sockets or threads. The slave keeps the sockets, and the
+arithmetic is tested without one.
+
+### The slave accepts an Announce of its own port
+
+**Where:** `PTPSlave::handleAnnounce`, against `PTPMaster::handleForeignAnnounce`,
+which drops its own.
+
+**What happens:** the driver's master and its slave build their identity from the
+same interface. When the host hands the segment over from one to the other, an
+Announce the master sent just before is still to be read, and the slave takes it
+for a foreign master's.
+
+**To decide first:** `aes67ptpd` and the driver's master have the same identity
+when they run on one Mac. A slave that refuses its own identity would then refuse
+the daemon, so they need different port numbers, or another way to be told apart.
+
+**Suggested fix:** once that is settled, drop an Announce whose source port is
+this one.
+
+### Any jump of the offset counts as a drift
+
+**Where:** the drift estimate in `PTPSlave::calculateOffset`.
+
+**What happens:** the change of the filtered offset over at least half a second is
+taken for a drift, whatever its size. Only one that does not fit in 64 bits is
+left out. A master that steps its clock by a second is reported as a drift of up
+to 1e8 ppb, which then fades over many Syncs, while no crystal is off by more than
+a few hundred thousand ppb.
+
+**Suggested fix:** a bound on what a drift can plausibly be. A change above it is
+a step: leave the drift as it was and measure from the new offset on, as is done
+now when the subtraction overflows.
+
 ### Smaller ones in PTP
 
+- `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
+  that fails, with the slave running and deaf. The `poll()` form of
+  `waitReadable` in `SelectWait.h`, as `PTPMaster::receiveThread` uses it, has
+  room for any descriptor, and the loop can try again.
+- An Announce is parsed in `PTPSlave::handleAnnounce` and in
+  `PTPMaster::handleForeignAnnounce`, with the offsets written in both files.
+- The interval the parent announces is kept twice, in the record of the foreign
+  master table and in `advertisedAnnounceIntervalMs_`, and bounded by two
+  functions, `announceIntervalOf` and `PTPSlave::logIntervalToMs`.
+- The driver's `Tests/CMakeLists.txt` declares every target by hand, in about a
+  thousand lines. A function, as `Tests/portable/CMakeLists.txt` has, would do.
 - `PTPMaster::evaluateBMCA` asks for the competitor and for a better one still to
   qualify under two locks and with two times. An Announce between them can make
   the port master for one tick of 200 ms. One lock and one time are enough.
@@ -327,6 +385,7 @@ version and for less than a whole header.
   `qualified && isLive(now)` is written four times.
 - `TestPTPT41Interop.cpp` and `TestPTPDelayExchange.cpp` keep copies of helpers
   that are in `Tests/support/PtpMessages.h`, whose header says that every builder
-  is compared with the library's output; `delayResp` and `version1Sync` are not.
+  is compared with the library's output; `delayReq`, `delayResp` and
+  `version1Sync` are not.
 - Half of `TestPTPDelayExchange.cpp` is about whom the master defers to and wants
   a suite of its own.

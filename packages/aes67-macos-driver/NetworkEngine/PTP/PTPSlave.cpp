@@ -50,7 +50,6 @@ namespace {
     // Peer delay uses its own group: 224.0.0.107, link-local by design so a
     // Pdelay exchange never crosses a bridge (IEEE 1588-2008 Annex D.3).
     constexpr const char* kPTPPeerDelayMulticast = "224.0.0.107";
-    constexpr size_t kMinPdelayReqSize = 54;
     constexpr size_t kMinPdelayRespSize = 54;
     constexpr size_t kRequestingPortOffset = 44;
 
@@ -64,9 +63,9 @@ namespace {
     constexpr size_t kTimestampOffset = 34;  // Origin/receive timestamp starts at byte 34
 
     // Announce message offsets (after header)
-    // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are parsed
-    // by position but not stored separately — their values are implicit in the
-    // grandmaster clock quality fields that follow.
+    // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are not
+    // read. Without the second, a grandmaster that sends TAI is 37 s away from
+    // this machine's clock: docs/deferred-findings.md, section PTP.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -608,11 +607,10 @@ void PTPSlave::storeFilteredPathDelay(int64_t delayNs) {
 namespace {
 
 // The header every peer-delay message shares. `length` is the message length
-// the type carries; `logInterval` is 0x7F for the ones the standard says
-// carry no rate.
+// the type carries.
 void BuildPeerHeader(uint8_t* msg, PTPMessageType type, size_t length,
                      uint8_t domain, const PTPPortIdentity& source,
-                     uint16_t sequenceId, int8_t logInterval, bool twoStep) {
+                     uint16_t sequenceId, bool twoStep) {
     std::memset(msg, 0, length);
     msg[0] = static_cast<uint8_t>(type);
     msg[1] = kPTPVersion;
@@ -626,7 +624,7 @@ void BuildPeerHeader(uint8_t* msg, PTPMessageType type, size_t length,
     msg[30] = static_cast<uint8_t>((sequenceId >> 8) & 0xFF);
     msg[31] = static_cast<uint8_t>(sequenceId & 0xFF);
     msg[32] = 5;                     // controlField: "all others", Table 23
-    msg[33] = static_cast<uint8_t>(logInterval);
+    msg[33] = 0x7F;                  // logMessageInterval: none of them carries one, Table 24
 }
 
 void WriteTimestamp(uint8_t* msg, size_t offset, uint64_t nanoseconds) {
@@ -651,21 +649,31 @@ void WritePortIdentity(uint8_t* msg, size_t offset, const PTPPortIdentity& id) {
 
 }  // namespace
 
-bool PTPSlave::sendPdelayReq() {
-    if (eventSocket_ < 0) return false;
+PTPSlave::PdelayReqMessage PTPSlave::beginPdelayReq(const std::function<uint64_t()>& now) {
+    PdelayReqMessage msg{};
 
-    uint16_t seqId;
-    {
-        std::lock_guard<std::mutex> lock(pdelayMutex_);
-        seqId = ++pdelayReqSequenceId_;
-    }
-
-    uint8_t msg[kMinPdelayReqSize];
-    BuildPeerHeader(msg, PTPMessageType::Pdelay_Req, sizeof(msg),
-                    static_cast<uint8_t>(config_.domain), selfPortId_, seqId,
-                    config_.logMinPdelayReqInterval, false);
+    // The whole exchange in one step and before the request is on the wire.
+    // The neighbour may answer before the send returns, and with only the
+    // sequence recorded by then its answer was dropped, or measured with the
+    // t1 of the request before.
+    std::lock_guard<std::mutex> lock(pdelayMutex_);
+    BuildPeerHeader(msg.data(), PTPMessageType::Pdelay_Req, msg.size(),
+                    static_cast<uint8_t>(config_.domain), selfPortId_,
+                    ++pdelayReqSequenceId_, false);
     // originTimestamp is left zero: t1 is our own send time, taken below, and
     // the responder never reads the field (sec 11.4.2).
+
+    t4_pdelayRespReceiveTimeNs_ = 0;
+    t2_pdelayRequestReceipt_ = PTPTimestamp();
+    pdelayRespCorrectionField_ = 0;
+    waitingForPdelayResp_ = true;
+    waitingForPdelayFollowUp_ = false;
+    t1_pdelayReqSendTimeNs_ = now();
+    return msg;
+}
+
+bool PTPSlave::sendPdelayReq() {
+    if (eventSocket_ < 0) return false;
 
     struct sockaddr_in dest;
     std::memset(&dest, 0, sizeof(dest));
@@ -673,25 +681,19 @@ bool PTPSlave::sendPdelayReq() {
     dest.sin_addr.s_addr = inet_addr(kPTPPeerDelayMulticast);
     dest.sin_port = htons(config_.eventPort);
 
-    const uint64_t t1 = getSystemTimeNs();
-    const ssize_t sent = sendto(eventSocket_, msg, sizeof(msg), 0,
+    // t1 is read in there, right before sending.
+    const PdelayReqMessage msg = beginPdelayReq(&PTPSlave::getSystemTimeNs);
+    const ssize_t sent = sendto(eventSocket_, msg.data(), msg.size(), 0,
                                 reinterpret_cast<struct sockaddr*>(&dest),
                                 sizeof(dest));
     if (sent < 0) {
         std::cerr << "[PTPSlave] Failed to send Pdelay_Req: " << strerror(errno)
                   << '\n';
+        std::lock_guard<std::mutex> lock(pdelayMutex_);
+        waitingForPdelayResp_ = false;
         return false;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(pdelayMutex_);
-        t1_pdelayReqSendTimeNs_ = t1;
-        t4_pdelayRespReceiveTimeNs_ = 0;
-        t2_pdelayRequestReceipt_ = PTPTimestamp();
-        pdelayRespCorrectionField_ = 0;
-        waitingForPdelayResp_ = true;
-        waitingForPdelayFollowUp_ = false;
-    }
     pdelayReqSentCount_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -704,7 +706,7 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     uint8_t resp[kMinPdelayRespSize];
     BuildPeerHeader(resp, PTPMessageType::Pdelay_Resp, sizeof(resp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
-                    request.sequenceId, 0x7F, true);
+                    request.sequenceId, true);
     WriteTimestamp(resp, kTimestampOffset, receiptTimeNs);   // t2
     WritePortIdentity(resp, kRequestingPortOffset, request.sourcePortIdentity);
 
@@ -726,7 +728,7 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     uint8_t followUp[kMinPdelayRespSize];
     BuildPeerHeader(followUp, PTPMessageType::Pdelay_Resp_FU, sizeof(followUp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
-                    request.sequenceId, 0x7F, false);
+                    request.sequenceId, false);
     WriteTimestamp(followUp, kTimestampOffset, t3);
     WritePortIdentity(followUp, kRequestingPortOffset,
                       request.sourcePortIdentity);
@@ -1000,7 +1002,8 @@ void PTPSlave::followBestMaster(std::chrono::steady_clock::time_point now) {
         lastOneGone = currentMaster_.has_value() && !sameOne;
 
         if (lastOneGone && !best) {
-            std::cerr << "[PTPSlave] Announce timeout — master lost after "
+            // Silent, or announcing itself 255 steps away.
+            std::cerr << "[PTPSlave] Master lost: no usable Announce for "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(
                              now - currentMaster_->lastReceived).count()
                       << "ms" << '\n';
@@ -1028,8 +1031,8 @@ void PTPSlave::followBestMaster(std::chrono::steady_clock::time_point now) {
 // one's, or finishing its half-done exchange with the next one's answer,
 // gives a number that belongs to neither.
 //
-// Under masterMutex_ from the decision to the last of it, so that the request
-// thread never sees a parent together with a Sync from before it.
+// The request thread never looks at the parent, only at lastSync_: with that
+// one gone, it asks nothing until the next parent has sent a whole Sync.
 void PTPSlave::forgetParent() {
     currentMaster_.reset();
     {
@@ -1167,7 +1170,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
 
         // Verify the requesting port identity matches ours (bytes 44-53)
         PTPPortIdentity requestingPort;
-        parsePortIdentity(data, 44, requestingPort);
+        parsePortIdentity(data, kRequestingPortOffset, requestingPort);
         if (!(requestingPort == selfPortId_)) return;
 
         // Parse t4 (master's receive timestamp of our Delay_Req)
@@ -1366,14 +1369,20 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     if (lastDriftCalcTimeNs_ != 0) {
         uint64_t dtNs = nowNs - lastDriftCalcTimeNs_;
         if (dtNs > 500000000ULL) { // Update drift every 500ms minimum
-            int64_t dOffset = filteredOffset - lastDriftCalcOffsetNs_;
-            // drift in ppb = (dOffset_ns / dt_ns) * 1e9
-            double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
+            // The check guards the subtraction and nothing else: a master that
+            // jumps by centuries moves the offset further than 64 bits hold.
+            // The drift is then left as it was, and measured from the new
+            // offset on. Any smaller jump still counts as one.
+            int64_t dOffset = 0;
+            if (!__builtin_sub_overflow(filteredOffset, lastDriftCalcOffsetNs_, &dOffset)) {
+                // drift in ppb = (dOffset_ns / dt_ns) * 1e9
+                double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
 
-            // Smooth drift
-            double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
-            double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
-            frequencyDriftPpb_.store(smoothed, std::memory_order_release);
+                // Smooth drift
+                double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
+                double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
+                frequencyDriftPpb_.store(smoothed, std::memory_order_release);
+            }
 
             lastDriftCalcTimeNs_ = nowNs;
             lastDriftCalcOffsetNs_ = filteredOffset;

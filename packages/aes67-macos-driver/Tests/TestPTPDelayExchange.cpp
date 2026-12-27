@@ -27,6 +27,8 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -120,7 +122,7 @@ public:
         struct timeval wait {0, 100000};
         ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 
-        // Bound to the general port: a Delay_Resp is what it listens for.
+        // Bound to the general port: what it listens for is there.
         struct sockaddr_in local {};
         local.sin_family = AF_INET;
         local.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -148,14 +150,17 @@ public:
                 static_cast<ssize_t>(m.size()));
     }
 
-    /// The next Delay_Resp on the segment, or nothing within the time given.
-    Message nextDelayResp(int milliseconds) {
+    /// The next general message of that type on the segment, or nothing within
+    /// the time given.
+    Message next(PTPMessageType type, int milliseconds) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         uint8_t buffer[1500];
         while (std::chrono::steady_clock::now() < deadline) {
             const ssize_t n = ::recv(socket_, buffer, sizeof(buffer), 0);
-            if (n >= 54 && (buffer[0] & 0x0F) == 0x09) return Message(buffer, buffer + n);
+            if (n >= 34 && (buffer[0] & 0x0F) == static_cast<uint8_t>(type)) {
+                return Message(buffer, buffer + n);
+            }
         }
         return {};
     }
@@ -337,6 +342,30 @@ TEST_CASE("A new parent does not wait out the last one's Delay_Req interval") {
     slave.stop();
 }
 
+TEST_CASE("A jump of the offset too long for 64 bits is left out of the drift") {
+    // From 8.5e18 ns ahead to 8.5e18 behind, near the latest time a message
+    // may carry. Nine Syncs: the average takes eight to forget the first, and
+    // drift is only looked at after half a second of this machine's clock,
+    // which is why the case is here. The slave is not started.
+    constexpr uint64_t kFar = 8500000000000000000ULL;
+    PTPSlave slave(slaveOn(10479));
+    deliverMaster(slave, announce(kParent, 6));
+    deliverSyncPair(slave, kParent, 1, 1000000000ULL, kFar);
+    REQUIRE(slave.getOffsetNs() > 0);
+    for (uint16_t i = 2; i <= 8; ++i) {
+        deliverSyncPair(slave, kParent, i, kFar, 1000000000ULL);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    deliverSyncPair(slave, kParent, 9, kFar, 1000000000ULL);
+    REQUIRE(slave.getOffsetNs() < -8000000000000000000LL);
+    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
+
+    // Measured from the new place on: standing still there is no drift.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    deliverSyncPair(slave, kParent, 10, kFar, 1000000000ULL);
+    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
+}
+
 TEST_CASE("The master returns the request's correctionField") {
     const uint16_t port = 10447;
     InternalClockSource clock;
@@ -358,12 +387,57 @@ TEST_CASE("The master returns the request's correctionField") {
     request[14] = 0x80;
     station.send(padded(request), true);
 
-    const Message response = station.nextDelayResp(5000);
+    const Message response = station.next(PTPMessageType::Delay_Resp, 5000);
     REQUIRE(response.size() == 54);
     CHECK(response[31] == 41);
     CHECK(response[51] == kStranger[7]);
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
+    master.stop();
+}
+
+TEST_CASE("A master whose wait fails for a while hears again afterwards") {
+    // Sending is another thread's, so one that stopped listening would hold
+    // the segment against a better clock for good.
+    const uint16_t port = 10477;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
+
+    // poll() refuses more descriptors than the process may open. The ones
+    // already open go on working.
+    struct rlimit limit {};
+    REQUIRE(::getrlimit(RLIMIT_NOFILE, &limit) == 0);
+    struct rlimit one = limit;
+    one.rlim_cur = 1;
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &one) == 0);
+    struct pollfd two[] = {{-1, POLLIN, 0}, {-1, POLLIN, 0}};
+    const int refused = ::poll(two, 2, 0);
+    // Longer than one wait, so that the next one is refused.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    REQUIRE(::setrlimit(RLIMIT_NOFILE, &limit) == 0);
+    REQUIRE(refused == -1);
+
+    station.send(announce(kParent, 6, 10), false);
+    station.send(announce(kParent, 6, 10), false);
+    CHECK(waitFor([&] { return !master.isActive(); }, 2000));
+    master.stop();
+}
+
+TEST_CASE("The master's Follow_Up carries the Sync interval") {
+    // IEEE 1588-2008 Table 24.
+    const uint16_t port = 10475;
+    PTPMasterConfig config = masterOn(port);
+    config.logSyncInterval = -4;
+    InternalClockSource clock;
+    PTPMaster master(config, clock);
+    Station station(port);
+    REQUIRE(master.start());
+    const Message followUp = station.next(PTPMessageType::Follow_Up, 5000);
+    REQUIRE(followUp.size() == 44);
+    CHECK(static_cast<int8_t>(followUp[33]) == -4);
     master.stop();
 }
 
@@ -514,6 +588,46 @@ TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     // The other one was better than us all along, so the segment was never
     // ours to take: not one Announce of this port went out.
     CHECK(master.announceSentCount() == 0);
+    master.stop();
+}
+
+TEST_CASE("What the master hears of another one is not late, however long it has listened") {
+    // A master's own traffic: 8 Sync against 8 Follow_Up and an Announce, so
+    // the general port carries nine messages for every eight of the event one.
+    // Two seconds of it here are as many as four minutes at the usual rate.
+    const uint16_t port = 10473;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+
+    const Message competitor = announce(kParent, 6, 10);
+    uint16_t sequence = 0;
+    waitFor(
+        [&] {
+            ++sequence;
+            station.send(sync(kParent, sequence), true);
+            station.send(followUp(kParent, sequence, 1000000000ULL), false);
+            if (sequence % 8 == 0) station.send(competitor, false);
+            return false;
+        },
+        2000);
+    REQUIRE(sequence > 500);
+    REQUIRE(master.currentCompetitor().has_value());
+
+    // A better one arrives: known at its second Announce.
+    station.send(announce(kStranger, 6, 5), false);
+    station.send(announce(kStranger, 6, 5), false);
+    CHECK(waitFor(
+        [&] {
+            const auto best = master.currentCompetitor();
+            return best.has_value() && best->dataset.priority1 == 5;
+        },
+        300));
+
+    // And both go silent: three of their intervals of a second, and one look
+    // at the segment every 200 ms.
+    CHECK(waitFor([&] { return master.isActive(); }, 4500));
     master.stop();
 }
 

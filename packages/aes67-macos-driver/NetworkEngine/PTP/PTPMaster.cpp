@@ -12,6 +12,7 @@
 #include "NetworkEngine/PTP/PTPIntervals.h"
 #include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/SelectWait.h"
 
 #include <algorithm>
 #include "Driver/AudioThreadPriority.h"
@@ -21,7 +22,9 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <ifaddrs.h>
+#include <poll.h>
 #include <unistd.h>
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 
@@ -35,11 +38,11 @@ namespace {
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
     constexpr size_t   kHeaderSize = 34;
+    constexpr int      kReceiveWaitMs = 250;  // how often running_ is looked at
 
-    // Same offsets as PTPSlave.cpp's Announce parser — kept in sync
-    // deliberately, not shared, because a mismatch here would be caught
-    // immediately by TestPTPMaster's round-trip test against PTPSlave's own
-    // parser, which is exactly the point of that test.
+    // Same offsets as PTPSlave.cpp's Announce parser, kept in sync by hand.
+    // TestPTPLoopback has our slave follow the Announce built here, which
+    // shows a gross mismatch only: no test compares the fields one by one.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -168,8 +171,6 @@ bool PTPMaster::createSockets() {
         int reuse = 1;
         setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
         setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
-        struct timeval tv{0, 250000}; // 250ms — periodic check of running_
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         // The queue this master's Sync and Announce travel in. Unmarked
         // unless the configuration says otherwise.
         if (config_.dscp >= 0) {
@@ -344,15 +345,35 @@ void PTPMaster::receiveThread() {
     AudioThreadPriority::configureForRealTime(PeriodMs(announcePeriod_));
 
     uint8_t buf[kMaxPTPMessageSize];
+    bool waitFailed = false;  // said once, not four times a second
     while (running_.load(std::memory_order_acquire)) {
         // Both sockets, one thread: general carries foreign Announce (BMCA
-        // input), event carries inbound Delay_Req. The 250 ms SO_RCVTIMEO
-        // set in createSockets() keeps each read from blocking past the
-        // running_ check; reading them alternately is enough at PTP rates
-        // (a handful of messages per second per socket).
-        for (int sock : {generalSocket_, eventSocket_}) {
-            ssize_t received = recv(sock, buf, sizeof(buf), 0);
-            if (received <= 0) continue; // timeout or error — loop re-checks running_
+        // input), event carries inbound Delay_Req. Only the one with something
+        // to read is read, and as long as it has more the wait is no wait.
+        // Taking them in turn, with a read that blocks, ties the two together:
+        // another master sends 8 Sync against 8 Follow_Up and an Announce, so
+        // the general queue grew by a message a second and an Announce came
+        // out of it, minutes later, as one just heard.
+        struct pollfd sockets[] = {{generalSocket_, POLLIN, 0}, {eventSocket_, POLLIN, 0}};
+        const SelectOutcome outcome = waitReadable(sockets, 2, kReceiveWaitMs);
+        if (outcome == SelectOutcome::Failed) {
+            // Not the end of this thread: the other one goes on sending, and a
+            // master that does not listen never gives way to a better clock.
+            if (!waitFailed) {
+                std::cerr << "[PTPMaster] Cannot wait for messages, trying again: "
+                          << strerror(errno) << '\n';
+            }
+            waitFailed = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(kReceiveWaitMs));
+            continue;
+        }
+        waitFailed = false;
+        if (outcome != SelectOutcome::Ready) continue; // the loop re-checks running_
+
+        for (const struct pollfd& socket : sockets) {
+            if (socket.revents == 0) continue;
+            ssize_t received = recv(socket.fd, buf, sizeof(buf), MSG_DONTWAIT);
+            if (received <= 0) continue;
 
             // Another domain's messages are not ours to judge, and with no
             // whole header there is no domain to go by.
@@ -481,9 +502,9 @@ bool PTPMaster::sendAnnounce() {
     msg[32] = 5; // controlField: Announce, IEEE 1588-2008 Table 23
     msg[33] = static_cast<uint8_t>(logAnnounceInterval_);
 
-    // originTimestamp (34-43) and currentUtcOffset (44-45) left zero —
-    // AES67 doesn't use them; every AES67 clock already treats PTP time as
-    // TAI-equivalent per the Media Profile.
+    // originTimestamp (34-43) and currentUtcOffset (44-45) left zero, and so
+    // are the flags ptpTimescale and currentUtcOffsetValid: the time sent here
+    // is this machine's, which is UTC and not TAI, and no offset is claimed.
     msg[46] = 0; // reserved
 
     msg[kAnnounceGMPriority1Offset] = data.dataset.priority1;
@@ -563,7 +584,7 @@ bool PTPMaster::sendSyncAndFollowUp() {
     followUp[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF); // same sequenceId as the Sync it follows
     followUp[31] = static_cast<uint8_t>(seqId & 0xFF);
     followUp[32] = 2; // controlField: Follow_Up
-    followUp[33] = 0;
+    followUp[33] = static_cast<uint8_t>(logSyncInterval_); // the Sync's, sec 13.3.2.11 Table 24
 
     const PTPTimestamp t1ts(t1);
     followUp[34] = static_cast<uint8_t>((t1ts.secondsHi >> 8) & 0xFF);
