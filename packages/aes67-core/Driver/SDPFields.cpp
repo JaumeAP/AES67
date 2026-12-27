@@ -53,6 +53,8 @@ bool isIPv4Literal(const std::string& text) {
     });
 }
 
+namespace {
+
 bool isIPv6Literal(const std::string& text) {
     // Sixteen-bit groups on one side of a "::", or -1 for what is not groups.
     const auto countGroups = [](const std::string& side, bool last) {
@@ -99,12 +101,23 @@ bool isHostName(const std::string& text) {
     });
 }
 
+} // namespace
+
 bool isInternetAddress(const std::string& netType, const std::string& addrType,
                        const std::string& address) {
     if (netType != "IN") return false;
     if (addrType == "IP4") return isIPv4Literal(address) || isHostName(address);
     if (addrType == "IP6") return isIPv6Literal(address) || isHostName(address);
     return false;
+}
+
+std::optional<uint16_t> mediaPort(const std::string& field) {
+    const auto parts = splitOn(field, '/');
+    const auto port = parseDecimal(parts[0], 65535);
+    if (!port || parts.size() > 2 || (parts.size() == 2 && !parseDecimal(parts[1], 65535))) {
+        return std::nullopt;
+    }
+    return static_cast<uint16_t>(*port);
 }
 
 bool isMeaningfulSessionName(const std::string& name) {

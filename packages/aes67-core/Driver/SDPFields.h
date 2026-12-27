@@ -33,13 +33,15 @@ bool allDigits(const std::string& text);
 std::optional<uint64_t> parseDecimal(const std::string& text, uint64_t max);
 
 bool isIPv4Literal(const std::string& text);
-bool isIPv6Literal(const std::string& text);
-bool isHostName(const std::string& text);
 
 /// Whether <nettype> <addrtype> <address>, as c= and o= both write them, name
 /// an address. "IN" with IP4 or IP6 is all RFC 4566 defines.
 bool isInternetAddress(const std::string& netType, const std::string& addrType,
                        const std::string& address);
+
+/// The first port of the second field of an m= line, <port>[/<number of ports>]
+/// (RFC 4566 sec 5.14), or nothing when that is not what `field` holds.
+std::optional<uint16_t> mediaPort(const std::string& field);
 
 /// Whether a session name says which session it is. RFC 4566 sec 5.3 writes
 /// "s= " for a session with no meaningful name, and two sessions that both

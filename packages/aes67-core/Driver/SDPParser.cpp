@@ -110,20 +110,14 @@ std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
     enum class Section { Session, Audio, Other };
     Section section = Section::Session;
     bool haveAudio = false;
-    bool haveVersion = false;
-    bool haveOrigin = false;
 
     std::vector<std::string> kept;
     for (std::string& line : splitLines(sdp)) {
         const char type = line.size() >= 2 && line[1] == '=' ? line[0] : '\0';
 
-        // v= and o= belong before any media, so one of them again after a
+        // v= and o= belong before any media (RFC 4566 sec 5), so one after a
         // media opens another description. It is not this one's to read.
-        if (type == 'v' || type == 'o') {
-            bool& have = type == 'v' ? haveVersion : haveOrigin;
-            if (have && section != Section::Session) break;
-            have = true;
-        }
+        if ((type == 'v' || type == 'o') && section != Section::Session) break;
 
         if (type == 'm') {
             const auto fields = fieldsOf(line.substr(2));
@@ -227,23 +221,6 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp) {
     return session;
 }
 
-namespace {
-
-/// Parses a PTP domain number, returning `fallback` when the text is not one.
-///
-/// Exists so the two call sites below do not each need a try/catch whose
-/// handler is empty -- an empty catch reads as "we did not think about it",
-/// and here the intent is specific: keep the default and carry on parsing.
-int parseDomainOr(const std::string& text, int fallback) {
-    try {
-        return std::stoi(text);
-    } catch (const std::exception&) {
-        return fallback;
-    }
-}
-
-}  // namespace
-
 bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
     // Format: o=<username> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
     const auto parts = fieldsOf(line);
@@ -336,13 +313,9 @@ bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     //
     // The port may be <port>/<number of ports> (RFC 4566 sec 5.14): several
     // streams on consecutive ports, of which this takes the first.
-    const auto portParts = splitOn(parts[1], '/');
-    const auto port = parseDecimal(portParts[0], 65535);
-    if (!port || portParts.size() > 2 ||
-        (portParts.size() == 2 && !parseDecimal(portParts[1], 65535))) {
-        return false;
-    }
-    session.port = static_cast<uint16_t>(*port);
+    const auto port = mediaPort(parts[1]);
+    if (!port) return false;
+    session.port = *port;
 
     session.transport = parts[2];
 
@@ -409,8 +382,10 @@ bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& sessi
         return false;
     }
 
-    auto formatParts = splitString(parts[1], '/');
-    if (formatParts.size() < 2) {
+    const auto formatParts = splitOn(parts[1], '/');
+    if (formatParts.size() < 2 || formatParts.size() > 3 ||
+        std::any_of(formatParts.begin(), formatParts.end(),
+                    [](const std::string& part) { return part.empty(); })) {
         return false;
     }
 
@@ -423,7 +398,7 @@ bool SDPParser::parseRTPMapAttribute(const std::string& value, SDPSession& sessi
 
     // RFC 4566 sec 6: the channel count may be omitted when it is one.
     uint16_t numChannels = 1;
-    if (formatParts.size() >= 3) {
+    if (formatParts.size() == 3) {
         // Narrows into uint16_t, and a channel count of 0 or one that does
         // not fit is not a stream anything here can carry.
         const auto channels = parseDecimal(formatParts[2], 65535);
@@ -541,11 +516,13 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
         const size_t nmbr = rest.find(":domain-nmbr=");
         if (nmbr != std::string::npos) {
             session.ptpMasterMAC = rest.substr(0, nmbr);
-            // A malformed domain number leaves the field at its default rather
-            // than failing the whole description: a receiver can still open the
-            // stream, it just does not know which PTP domain to expect. Stated
-            // rather than swallowed, which is what an empty catch does.
-            session.ptpDomain = parseDomainOr(rest.substr(nmbr + 13), session.ptpDomain);
+            // A malformed domain number leaves the field as it was rather than
+            // failing the whole description: a receiver can still open the
+            // stream, it just does not know which PTP domain to expect.
+            // IEEE 1588 gives the domain one octet.
+            if (const auto domain = parseDecimal(rest.substr(nmbr + 13), 255)) {
+                session.ptpDomain = static_cast<int>(*domain);
+            }
             return true;
         }
         // Otherwise a trailing ":<digits>" is the bare domain number.
@@ -554,7 +531,9 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
             const std::string tail = rest.substr(lastColon + 1);
             if (allDigits(tail)) {
                 session.ptpMasterMAC = rest.substr(0, lastColon);
-                session.ptpDomain = parseDomainOr(tail, session.ptpDomain);
+                if (const auto domain = parseDecimal(tail, 255)) {
+                    session.ptpDomain = static_cast<int>(*domain);
+                }
                 return true;
             }
         }
