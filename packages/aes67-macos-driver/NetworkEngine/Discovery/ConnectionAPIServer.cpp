@@ -593,7 +593,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
         std::ostringstream shape;
         shape << receiver.label << '\x1f' << receiver.multicastAddress << '\x1f' << receiver.port
               << '\x1f' << receiver.senderId << '\x1f' << receiver.enabled << '\x1f'
-              << receiver.sdp;
+              << receiver.sdp << '\x1f' << receiver.sourceChosen;
         present[receiver.id] = shape.str();
         const auto known = seeded_.find(receiver.id);
         if (known != seeded_.end() && known->second == shape.str()) continue;
@@ -608,6 +608,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
         fresh.active.masterEnable = receiver.enabled;
         fresh.active.senderId = receiver.senderId;
         fresh.active.transportFile = receiver.sdp;
+        fresh.sourceChosen = receiver.sourceChosen;
         if (!receiver.multicastAddress.empty()) {
             fresh.active.transportParams["multicast_ip"] =
                 Ravenna::JsonValue(receiver.multicastAddress);

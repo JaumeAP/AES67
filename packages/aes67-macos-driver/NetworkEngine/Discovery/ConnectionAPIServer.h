@@ -70,6 +70,8 @@ struct ConnectionReceiver {
     /// merely where it is: a receiver that answers with an address and no
     /// file is one a controller cannot copy onto another device.
     std::string sdp;
+    /// Whether the source that file names was a controller's choice.
+    bool sourceChosen{false};
     bool enabled{true};
 };
 

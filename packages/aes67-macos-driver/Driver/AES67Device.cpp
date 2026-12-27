@@ -960,11 +960,9 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     // Subscribing needs the description: transport parameters alone would
     // move an address this receiver does not have.
     if (!patch.transportFile.has_value()) return false;
-    const auto parsed = SDPParser::parseString(*patch.transportFile);
-    if (!parsed) return false;
-
-    SDPSession wanted = *parsed;
-    patchAddresses(wanted, patch);
+    const auto described = patchedReceiver(SDPSession{}, patch);
+    if (!described) return false;
+    SDPSession wanted = *described;
 
     // Channels assigned automatically: the controller says which stream, the
     // device says where it lands, and StreamManager persists both -- so the
@@ -1008,6 +1006,7 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
         SDPSession sent = sdp;
         sent.sessionName = nameOfSender(sdp);
         receiver.sdp = SDPParser::generateReceived(sent);
+        receiver.sourceChosen = sdp.sourceChosen;
         {
             // Whose stream this is: kept from the patch that pointed the
             // receiver here, because the stream itself carries an address

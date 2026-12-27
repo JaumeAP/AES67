@@ -484,10 +484,15 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
 bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionState state,
                                      std::string& error) {
     JsonObject leg = legOf(state, /*forSender=*/false);
-    resolveAutoLeg(leg, /*forSender=*/false, state.transportFile, interfaceAddress_);
     const auto said = state.transportParams.find("source_ip");
-    const bool sourceSaid = said != state.transportParams.end() &&
-                            !(said->second.isString() && said->second.asString() == "auto");
+    const bool sourceAuto = said != state.transportParams.end() && said->second.isString() &&
+                            said->second.asString() == "auto";
+    const bool sourceSaid = said != state.transportParams.end() && !sourceAuto;
+    if (sourceAuto && receiver.sourceChosen &&
+        state.transportFile == receiver.active.transportFile) {
+        leg["source_ip"] = JsonValue();
+    }
+    resolveAutoLeg(leg, /*forSender=*/false, state.transportFile, interfaceAddress_);
     state.transportParams = leg;
 
     // The host is told which stream to take by being handed the file, so an

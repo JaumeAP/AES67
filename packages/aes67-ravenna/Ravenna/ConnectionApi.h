@@ -105,6 +105,10 @@ struct ConnectionReceiver {
     ConnectionState staged;
     ConnectionState active;
     PendingActivation pending;
+    /// Whether the source in the active transport file is one a controller
+    /// chose, for a host that lists its receivers with the choice in the file.
+    /// "auto" then lets go of it instead of taking it for the sender's.
+    bool sourceChosen = false;
 };
 
 /// One answer: a status, a content type and a body. Nothing here knows about
