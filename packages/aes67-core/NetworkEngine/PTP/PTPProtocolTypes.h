@@ -158,16 +158,12 @@ struct PTPHeader {
 // What every receiver has to check, and the correctionField
 // ============================================================================
 
-/// The octets a message of this type has at least (IEEE 1588-2008 sec 13.5 to
-/// 13.11), or 0 for a type nothing here reads.
-size_t ptpMinimumMessageLength(PTPMessageType type);
-
 /// Whether a received datagram holds a message that may be read at all:
 ///   - messageLength counts the whole message (sec 13.3.2.4), so it cannot be
 ///     below what the type needs nor above what arrived. Octets AFTER it are
 ///     legal: they are padding and belong to nobody;
-///   - nanoseconds is always below 10^9 (sec 5.3.3). Every type in
-///     ptpMinimumMessageLength carries a Timestamp at octet 34.
+///   - nanoseconds is always below 10^9 (sec 5.3.3). Every type read here
+///     carries a Timestamp at octet 34.
 /// A type nothing here reads is answered false.
 bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength);
 

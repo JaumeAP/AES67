@@ -18,6 +18,30 @@
 
 namespace AES67 {
 
+namespace {
+
+/// The octets a message of this type has at least (IEEE 1588-2008 sec 13.5 to
+/// 13.11), or 0 for a type nothing here reads.
+size_t ptpMinimumMessageLength(PTPMessageType type) {
+    switch (type) {
+        case PTPMessageType::Sync:
+        case PTPMessageType::Delay_Req:
+        case PTPMessageType::Follow_Up:
+            return 44;
+        case PTPMessageType::Delay_Resp:
+        case PTPMessageType::Pdelay_Req:
+        case PTPMessageType::Pdelay_Resp:
+        case PTPMessageType::Pdelay_Resp_FU:
+            return 54;
+        case PTPMessageType::Announce:
+            return 64;
+        default:
+            return 0;
+    }
+}
+
+}  // namespace
+
 std::string PTPClockIdentity::toString() const {
     std::ostringstream oss;
     for (size_t i = 0; i < 8; ++i) {
@@ -40,24 +64,6 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
     cid.id[6] = mac[4];
     cid.id[7] = mac[5];
     return cid;
-}
-
-size_t ptpMinimumMessageLength(PTPMessageType type) {
-    switch (type) {
-        case PTPMessageType::Sync:
-        case PTPMessageType::Delay_Req:
-        case PTPMessageType::Follow_Up:
-            return 44;
-        case PTPMessageType::Delay_Resp:
-        case PTPMessageType::Pdelay_Req:
-        case PTPMessageType::Pdelay_Resp:
-        case PTPMessageType::Pdelay_Resp_FU:
-            return 54;
-        case PTPMessageType::Announce:
-            return 64;
-        default:
-            return 0;
-    }
 }
 
 bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength) {
