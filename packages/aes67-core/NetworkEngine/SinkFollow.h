@@ -69,8 +69,11 @@ inline bool sameTransport(const SDPSession& a, const SDPSession& b) {
 /// announcing a session that borrows the name and origin of a real one
 /// (2026-09-04 audit). It does not survive a spoofed source IP, but it removes
 /// the case that needs nothing but a socket.
+inline bool isFromItsOrigin(const std::string& originAddress, const std::string& sender) {
+    return !originAddress.empty() && originAddress == sender;
+}
 inline bool isFromItsOrigin(const SDPSession& announced, const std::string& sender) {
-    return !announced.originAddress.empty() && announced.originAddress == sender;
+    return isFromItsOrigin(announced.originAddress, sender);
 }
 
 /// What `announced` is for a sink that has `stored`. The source a controller

@@ -6,6 +6,7 @@
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include "Driver/SDPFields.h"
+#include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
 #include <sstream>
@@ -38,15 +39,15 @@ std::vector<std::string> originFields(const std::string& sdp) {
     return {};
 }
 
-/// Whether `heard` is an announcement from somebody else for a session that
-/// `known` has from the very host its `o=` line names. SAP goes to a group
-/// anybody can send to, and an `o=` line is easily copied.
+/// Whether `heard`, of a session that is `known` already, is an announcement
+/// from a host that neither its `o=` line names nor told of the session before.
+/// SAP goes to a group anybody can send to, and an `o=` line is easily copied.
 bool isOthersCopy(const DiscoveredSessionEntry& known, const DiscoveredSessionEntry& heard) {
     if (!heard.heardBy(DiscoverySource::SAP) || heard.sourceAddress == known.sourceAddress) {
         return false;
     }
-    const std::vector<std::string> origin = originFields(known.sessionDescription);
-    return origin.size() >= 6 && origin[5] == known.sourceAddress;
+    const std::vector<std::string> origin = originFields(heard.sessionDescription);
+    return origin.size() >= 6 && !isFromItsOrigin(origin[5], heard.sourceAddress);
 }
 
 } // namespace

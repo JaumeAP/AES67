@@ -114,6 +114,19 @@ TEST_CASE("Another host's announcement does not change what the origin's said") 
     // Nor does it keep a session alive that its sender no longer announces.
     CHECK(directory.sessions(begun + std::chrono::seconds(301)).empty());
 
+    // Nor once the session was described over RTSP, at another address of its
+    // sender's than the o= line names.
+    DiscoveredSessionEntry described = entry(kSdp, DiscoverySource::RTSP);
+    described.sourceAddress = "192.168.2.50";
+    directory.offer(entry(kSdp, DiscoverySource::SAP), begun);
+    directory.offer(described, begun);
+    directory.offer(copied, begun);
+    CHECK(directory.sessions(begun).front().multicastAddress == "239.69.0.1");
+    CHECK(directory.sessions(begun).front().sourceAddress == "192.168.2.50");
+    directory.offer(entry(kSdp, DiscoverySource::SAP), begun);
+    CHECK(directory.sessions(begun).front().sourceAddress == "192.168.1.50");
+    CHECK(directory.sessions(begun + std::chrono::seconds(301)).empty());
+
     // Heard first, it stands until the origin itself is heard.
     directory.offer(copied);
     CHECK(directory.sessions().front().multicastAddress == "239.66.6.6");
