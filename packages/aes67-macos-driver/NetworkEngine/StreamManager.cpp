@@ -754,11 +754,22 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
     // then act through the public API (fully-tested paths).
     {
         std::lock_guard<std::mutex> lock(streamsMutex_);
-        for (const auto& pair : streams_) {
-            const ManagedStream& s = pair.second;
+        for (auto& pair : streams_) {
+            ManagedStream& s = pair.second;
             if (s.isTransmit) continue; // only receive sinks follow
 
-            const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
+            const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced, trigger);
+            if (d == SinkFollowDecision::NotBound &&
+                s.sdp.sessionName == announced.sessionName &&
+                s.refusedOrigin != announced.originAddress) {
+                // Either a stranger using the name or our source on a new
+                // address, and nothing in the description tells which.
+                s.refusedOrigin = announced.originAddress;
+                AES67_LOGF("StreamManager: '%s' is announced by %s and this sink "
+                           "follows %s; not re-pointed",
+                           s.sdp.sessionName.c_str(), announced.originAddress.c_str(),
+                           s.sdp.originAddress.c_str());
+            }
             if (d == SinkFollowDecision::ChannelCountChanged) {
                 AES67_LOGF("StreamManager: source '%s' changed channel count "
                            "(%u -> %u); not auto-following (needs manual re-map)",

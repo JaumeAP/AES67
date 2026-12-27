@@ -1080,20 +1080,27 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         const auto parsed = SDPParser::parseString(*patch.transportFile);
         if (!parsed) return false;
         wanted = *parsed;
-        // The sink keeps its own identity: what changed is where it
-        // listens, not which receiver it is. The origin address is part of
-        // that identity — sink-follow matches on it, and a controller's
-        // transport file legitimately carries the sender's own "o=".
+        // The sink keeps its own name: what changed is where it listens, not
+        // which receiver it is. The origin is the new sender's, because
+        // sink-follow matches on it: with the old one kept, the previous
+        // sender's next announcement would take the sink back.
         wanted.sessionName = target.sessionName;
-        wanted.originAddress = target.originAddress;
+        if (wanted.originAddress.empty()) wanted.originAddress = target.originAddress;
     }
     patchAddresses(wanted, patch);
 
     // Re-pointing goes through the same path SAP's sink-follow uses, which
     // preserves the device-channel mapping and refuses a channel-count
-    // change for the reason recorded there.
-    const bool repointed = streamManager_->updateReceiveStreamsFromAnnouncement(
-        wanted, StreamManager::RepointTrigger::Controller) > 0;
+    // change for the reason recorded there. A receiver that is already where
+    // the patch puts it has been given what was asked for.
+    constexpr auto kController = StreamManager::RepointTrigger::Controller;
+    const bool alreadyThere =
+        wanted.numChannels == target.numChannels &&
+        StreamManager::evaluateSinkFollow(target, wanted, kController) ==
+            StreamManager::SinkFollowDecision::Unchanged;
+    const bool repointed =
+        alreadyThere ||
+        streamManager_->updateReceiveStreamsFromAnnouncement(wanted, kController) > 0;
 
     // Remember whose sender this is, so `active` can name it. Only once
     // the re-point took: recording an id for a patch that failed would

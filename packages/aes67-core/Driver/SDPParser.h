@@ -37,6 +37,8 @@ struct SDPSourceFilter {
     bool appliesTo(const std::string& connectionAddress) const {
         return destination == "*" || destination == connectionAddress;
     }
+
+    bool operator==(const SDPSourceFilter&) const = default;
 };
 
 //

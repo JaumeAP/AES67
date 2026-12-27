@@ -473,6 +473,56 @@ TEST_CASE("Sink Follow Not Bound") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("Sink Follow Takes A New Source Filter From The Same Source") {
+    std::cout << "Test: a sink follows its source when only the filter changed... ";
+    // The receiver drops what its filter does not list, so a filter it was not
+    // told about is a sender it stays deaf to.
+    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
+    stored.hearOnly("10.0.0.20");
+    SDPSession wider = stored;
+    wider.sourceFilters[0].sources.push_back("10.0.0.21");
+    CHECK(StreamManager::evaluateSinkFollow(stored, wider) == SFD::Follow);
+
+    // Same session, by name and o=, now sent from another address.
+    SDPSession readdressed = stored;
+    readdressed.hearOnly("10.0.0.35");
+    CHECK(StreamManager::evaluateSinkFollow(stored, readdressed) == SFD::Follow);
+    SDPSession unfiltered = stored;
+    unfiltered.hearOnly("");
+    CHECK(StreamManager::evaluateSinkFollow(stored, unfiltered) == SFD::Follow);
+    CHECK(StreamManager::evaluateSinkFollow(stored, stored) == SFD::Unchanged);
+
+    // A filter proves nothing about who announced it: another host's
+    // description cannot point the sink at itself.
+    SDPSession stranger = readdressed;
+    stranger.originAddress = "10.0.0.35";
+    CHECK(StreamManager::evaluateSinkFollow(stored, stranger) == SFD::NotBound);
+    std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("A Controller Points A Sink Wherever It Says") {
+    std::cout << "Test: a controller's patch is not held to the sink's old source... ";
+    constexpr auto kController = StreamManager::RepointTrigger::Controller;
+    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
+    stored.hearOnly("10.0.0.20");
+
+    SDPSession elsewhere = stored;
+    elsewhere.originAddress = "10.0.0.35";
+    elsewhere.hearOnly("10.0.0.35");
+    CHECK(StreamManager::evaluateSinkFollow(stored, elsewhere, kController) == SFD::Follow);
+    elsewhere.originAddress = "";
+    CHECK(StreamManager::evaluateSinkFollow(stored, elsewhere, kController) == SFD::Follow);
+
+    // It still names one sink, and still cannot re-map its channels.
+    SDPSession otherSink = elsewhere;
+    otherSink.sessionName = "Cam2";
+    CHECK(StreamManager::evaluateSinkFollow(stored, otherSink, kController) == SFD::NotBound);
+    SDPSession wider = elsewhere;
+    wider.numChannels = 16;
+    CHECK(StreamManager::evaluateSinkFollow(stored, wider, kController) == SFD::ChannelCountChanged);
+    std::cout << "PASS" << std::endl;
+}
+
 TEST_CASE("Sink Follow Channel Count Change") {
     std::cout << "Test: a channel-count change is not auto-followed... ";
     SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
@@ -557,6 +607,17 @@ TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched O
     const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
     REQUIRE(sessions.size() == 1);
     CHECK(sessions.front().connectionAddress == "239.69.9.9");
+
+    // Pointed at another sender's stream, the sink is that sender's: the one
+    // it left cannot take it back by announcing itself again.
+    SDPSession other = moved;
+    other.connectionAddress = "239.69.9.10";
+    other.originAddress = "192.168.1.60";
+    other.hearOnly("192.168.1.60");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
+              other, StreamManager::RepointTrigger::Controller) == 1);
+    fixture.manager.setAutoSinkFollow(true);
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
     std::cout << "PASS" << std::endl;
 }
 

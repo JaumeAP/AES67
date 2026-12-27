@@ -289,10 +289,11 @@ public:
     // Auto sink-follow (RAVENNA auto_sinks_update): given a freshly parsed SAP
     // announcement, re-point any RECEIVE stream bound to that source onto the
     // source's new transport (multicast address, port, sample rate, encoding,
-    // ptime, payload type) when it has changed, preserving the sink's device-
-    // channel mapping. Streams are matched by session name AND SDP origin
-    // address, both of which have to be known, plus the unicast source
-    // address when both sides carry one. A change in channel count is
+    // ptime, payload type, source filter) when it has changed, preserving the
+    // sink's device-channel mapping. Streams are matched by session name AND
+    // SDP origin address, both of which have to be known, plus the unicast
+    // source address when both sides carry one and neither has a filter. A
+    // controller's patch is matched by session name. A change in channel count is
     // deliberately NOT followed (it would force a device-channel re-map that
     // could collide with neighbouring streams) — skipped and logged instead.
     // Returns how many receive streams were re-subscribed. An announcement
@@ -322,7 +323,8 @@ public:
     //   Follow              - source moved; re-subscribe to the new transport
     enum class SinkFollowDecision { NotBound, Unchanged, ChannelCountChanged, Follow };
     static SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
-                                                 const SDPSession& announced) {
+                                                 const SDPSession& announced,
+                                                 RepointTrigger trigger = RepointTrigger::Announcement) {
         // Defined inline so it can be unit-tested without linking the rest of
         // StreamManager (receivers, sockets, PTP).
         if (announced.sessionName.empty() ||
@@ -339,13 +341,22 @@ public:
         // requiring it costs nothing against a real source; SAPListener
         // separately refuses an announcement whose origin disagrees with the
         // host that sent it.
-        if (stored.originAddress.empty() || announced.originAddress.empty() ||
-            stored.originAddress != announced.originAddress) {
-            return SinkFollowDecision::NotBound;
-        }
-        if (!stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
-            stored.sourceAddress != announced.sourceAddress) {
-            return SinkFollowDecision::NotBound;
+        //
+        // A controller names the sink itself, and pointing it at another
+        // sender is what it is for, so it is held to neither address.
+        if (trigger == RepointTrigger::Announcement) {
+            if (stored.originAddress.empty() || announced.originAddress.empty() ||
+                stored.originAddress != announced.originAddress) {
+                return SinkFollowDecision::NotBound;
+            }
+            // Only where sourceAddress is a claim about identity. Next to a
+            // filter it is the filter's first address, part of what a source
+            // may change and the sink has to follow.
+            if (stored.sourceFilters.empty() && announced.sourceFilters.empty() &&
+                !stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
+                stored.sourceAddress != announced.sourceAddress) {
+                return SinkFollowDecision::NotBound;
+            }
         }
         const bool transportChanged =
             stored.connectionAddress != announced.connectionAddress ||
@@ -354,7 +365,8 @@ public:
             stored.encoding != announced.encoding ||
             stored.sampleRate != announced.sampleRate ||
             stored.ptimeUs != announced.ptimeUs ||
-            stored.framecount != announced.framecount;
+            stored.framecount != announced.framecount ||
+            stored.sourceFilters != announced.sourceFilters;
         if (!transportChanged) return SinkFollowDecision::Unchanged;
         if (stored.numChannels != announced.numChannels) {
             return SinkFollowDecision::ChannelCountChanged;
@@ -463,6 +475,10 @@ private:
         /// under the Dolby scheme the source port is what identifies a flow,
         /// so re-creating a flow without it puts two flows on one port.
         uint16_t sourcePort{0};
+        /// The origin of the last announcement refused for having this sink's
+        /// name and not its source. SAP repeats itself for as long as the
+        /// session lasts, so each is logged once.
+        std::string refusedOrigin;
     };
 
     // Validation helpers
