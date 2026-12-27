@@ -163,7 +163,7 @@ bool AlsaPcm::chooseHardware(snd_pcm_hw_params_t* params, std::string& error) {
         error = because("period", code);
         return false;
     }
-    snd_pcm_uframes_t buffer = settings_.buffer != 0 ? settings_.buffer : 3 * period;
+    snd_pcm_uframes_t buffer = settings_.bufferFor(period);
     if (const int code = snd_pcm_hw_params_set_buffer_size_near(pcm_, params, &buffer);
         code < 0) {
         error = because("buffer", code);

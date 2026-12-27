@@ -71,7 +71,9 @@ TEST_CASE("A good file gives what it says, and its defaults") {
     CHECK(settings->playback->device == "hw:0,0");
     CHECK(settings->playback->channels == 8);
     CHECK(settings->playback->period == 128);
-    CHECK(settings->playback->buffer == 384);
+    // Three periods, but of those the card gives, which may be others.
+    CHECK(settings->playback->buffer == 0);
+    CHECK(settings->playback->bufferFor(256) == 768);
     CHECK_FALSE(settings->playback->format);
     REQUIRE(settings->capture);
     CHECK(settings->capture->rate == 48000);

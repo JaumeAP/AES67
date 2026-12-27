@@ -26,7 +26,8 @@ ReceiverStream::ReceiverStream(ReceiverSettings settings, const CardSettings& ca
                                PlaybackEngine& engine, Rings& rings, std::string interfaceIP,
                                DescriptionSource::Announced announced)
     : settings_(std::move(settings)),
-      asked_{card.rate, card.channels, SampleFormat::S32, card.period, 3UL * card.period},
+      asked_{card.rate, card.channels, SampleFormat::S32, card.period,
+             card.bufferFor(card.period)},
       engine_(engine),
       rings_(rings),
       interfaceIP_(std::move(interfaceIP)),

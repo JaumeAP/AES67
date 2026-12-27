@@ -52,7 +52,7 @@ public:
     FakeCard(const CardSettings& settings, std::shared_ptr<FakeDevice> device)
         : device_(std::move(device)),
           format_{settings.rate, settings.channels, SampleFormat::S32, settings.period,
-                  settings.buffer != 0 ? settings.buffer : 3UL * settings.period} {}
+                  settings.bufferFor(settings.period)} {}
 
     bool open(std::string& error) override {
         if (!device_->present.load()) {

@@ -29,6 +29,9 @@ struct CardSettings {
     unsigned period{256};
     unsigned buffer{0};                  ///< three periods, when 0
 
+    /// The buffer to ask for on a card that gave this period.
+    size_t bufferFor(size_t realPeriod) const { return buffer != 0 ? buffer : 3 * realPeriod; }
+
     bool operator==(const CardSettings&) const = default;
 };
 

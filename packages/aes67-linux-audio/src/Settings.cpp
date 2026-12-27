@@ -48,9 +48,11 @@ CardSettings cardFrom(const JsonValue& json, const std::string& path) {
         }
     }
     card.period = static_cast<unsigned>(keys.number("period", 16, 4096, 256));
-    card.buffer = static_cast<unsigned>(keys.number("buffer", 32, 65536, 3L * card.period));
-    if (card.buffer < 2 * card.period) {
-        throw SettingsFault(keys.pathOf("buffer"), "has to hold two periods at least");
+    if (keys.has("buffer")) {
+        card.buffer = static_cast<unsigned>(keys.number("buffer", 32, 65536, 0));
+        if (card.buffer < 2 * card.period) {
+            throw SettingsFault(keys.pathOf("buffer"), "has to hold two periods at least");
+        }
     }
     keys.refuseOthers();
     return card;
