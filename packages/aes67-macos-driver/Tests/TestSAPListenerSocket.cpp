@@ -3,7 +3,8 @@
 // AES67 macOS Driver
 //
 // The SAP listener on its socket, over the loopback. What it reads out of a
-// packet and what it keeps of it is in TestSAPListener, which needs no network.
+// packet is in TestSAPListener and what it keeps of it in TestSAPSessionList,
+// which need no network.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"

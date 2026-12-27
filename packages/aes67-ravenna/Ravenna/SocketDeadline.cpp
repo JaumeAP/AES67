@@ -29,7 +29,8 @@ int millisecondsLeft(SocketDeadline deadline) {
 /// A send to somebody who has closed the connection raises SIGPIPE, which ends
 /// the program, and for the driver that is the system's audio daemon. Linux
 /// leaves it out for one send, macOS for the socket, in prepareSocket(): not
-/// every version of it knows the flag.
+/// every version of it knows the flag. One that does needs it as well: setting
+/// SO_NOSIGPIPE fails with EINVAL on a connection that is already reset.
 #ifdef MSG_NOSIGNAL
 constexpr int kSendFlags = MSG_NOSIGNAL;
 #else

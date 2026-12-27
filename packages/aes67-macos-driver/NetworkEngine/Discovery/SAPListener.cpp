@@ -144,11 +144,6 @@ public:
     }
     
     void stop() {
-        if (!running_) {
-            closeSocket();  // initialized and never started
-            return;
-        }
-        
         running_ = false;
 
         // Unblock the listen thread first. It's parked in a blocking
