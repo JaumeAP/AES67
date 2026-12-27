@@ -780,6 +780,110 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
               fixture.manager.addStream(createTestSDP("Cam1", 5004, 2, 48000)))->name == "Cam1");
 }
 
+TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
+    // The stream goes by a name made up here, and its sender goes on
+    // announcing none. What is left to know it by is the o= line, whose user
+    // name, session id and address identify a session (RFC 4566 sec 5.2).
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const std::string name = "239.69.7.1:5004";
+    const auto listensAt = [&fixture, &name] {
+        const std::vector<SDPSession> sessions = fixture.manager.getReceiveSessions();
+        REQUIRE(sessions.size() == 1);
+        CHECK(sessions.front().sessionName == name);
+        return sessions.front().connectionAddress;
+    };
+
+    SDPSession session = createTestSDP("-", 5004, 2, 48000);
+    session.sessionID = 7;
+    session.connectionAddress = "239.69.7.1";
+    session.hearOnly("192.168.1.100");
+    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
+
+    // Again as it was, then moved, then moved again: known each time, under
+    // the name it was first given.
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
+    SDPSession moved = session;
+    moved.setDestination("239.69.7.2");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(listensAt() == "239.69.7.2");
+    moved.sessionName = " ";   // the other way to write no name
+    moved.setDestination("239.69.7.3");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(listensAt() == "239.69.7.3");
+
+    // Another nameless session, by any part of what identifies one.
+    for (const int part : {0, 1, 2}) {
+        SDPSession other = moved;
+        other.setDestination("239.69.7.4");
+        if (part == 0) other.sessionID = 8;
+        if (part == 1) other.originUsername = "studio";
+        if (part == 2) other.originAddress = "192.168.1.101";
+        CAPTURE(part);
+        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(other) == 0);
+    }
+
+    // A controller names the sink. Its transport file is another sender's,
+    // nameless too, and from then on that is the sender to follow.
+    SDPSession patched = moved;
+    patched.sessionName = name;
+    patched.sessionID = 9;
+    patched.originAddress = "192.168.1.60";
+    patched.setDestination("239.69.7.5");
+    patched.hearOnly("192.168.1.60");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(
+              patched, StreamManager::RepointTrigger::Controller) == 1);
+    CHECK(listensAt() == "239.69.7.5");
+    moved.setDestination("239.69.7.6");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    patched.sessionName = "-";
+    patched.setDestination("239.69.7.7");
+    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(patched) == 1);
+    CHECK(listensAt() == "239.69.7.7");
+}
+
+TEST_CASE("Only A Made-Up Name Lets A Nameless Session In") {
+    SDPSession announced = createTestSDP("-", 5010, 2, 48000);
+    announced.sessionID = 7;
+    SDPSession stored = announced;
+    stored.port = 5004;
+    for (const char* name : {"239.1.1.1:5004", "239.1.1.1:5004 (2)"}) {
+        stored.sessionName = name;
+        CAPTURE(name);
+        CHECK(StreamManager::evaluateSinkFollow(stored, announced) == SFD::Follow);
+    }
+    // A stream that had a name of its own is not this session's, and neither
+    // is one whose sender gives every session the id 0.
+    for (const char* name : {"Cam1", "Cam1:5004", "239.1.1.1", "239.1.1.1:", "239.1.1.1:70000"}) {
+        stored.sessionName = name;
+        CAPTURE(name);
+        CHECK(StreamManager::evaluateSinkFollow(stored, announced) == SFD::NotBound);
+    }
+    stored.sessionName = "239.1.1.1:5004";
+    stored.sessionID = announced.sessionID = 0;
+    CHECK(StreamManager::evaluateSinkFollow(stored, announced) == SFD::NotBound);
+}
+
+TEST_CASE("A Sink Saved From The Second Leg Of A Pair Follows Its Source") {
+    // Files from before the parser chose the first leg of a redundant pair
+    // (RFC 7104) hold the second one's port and source, and no filter list.
+    const auto announced = SDPParser::parseString(
+        "v=0\r\no=- 7 1 IN IP4 192.168.1.50\r\ns=Pair\r\nt=0 0\r\na=group:DUP one two\r\n"
+        "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.0.1/32\r\na=rtpmap:97 L24/48000/2\r\n"
+        "a=source-filter: incl IN IP4 239.69.0.1 192.168.1.50\r\na=mid:one\r\n"
+        "m=audio 5006 RTP/AVP 97\r\nc=IN IP4 239.69.0.2/32\r\na=rtpmap:97 L24/48000/2\r\n"
+        "a=source-filter: incl IN IP4 239.69.0.2 192.168.1.51\r\na=mid:two\r\n");
+    REQUIRE(announced.has_value());
+    REQUIRE(announced->port == 5004);
+
+    SDPSession stored = *announced;
+    stored.port = 5006;
+    stored.connectionAddress = "239.69.0.2";
+    stored.sourceAddress = "192.168.1.51";
+    stored.sourceFilters.clear();
+    CHECK(StreamManager::evaluateSinkFollow(stored, *announced) == SFD::Follow);
+}
+
 TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {
     std::cout << "Test: 64 channels of L24 at 125 us pass validation under RAVENNA... ";
     ManagerFixture fixture;

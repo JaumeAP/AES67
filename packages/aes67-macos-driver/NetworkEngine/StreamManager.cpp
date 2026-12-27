@@ -760,7 +760,6 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
         !autoSinkFollowEnabled_.load(std::memory_order_relaxed)) {
         return 0;
     }
-    if (!announced.isNamed()) return 0;
 
     struct Pending {
         StreamID id;

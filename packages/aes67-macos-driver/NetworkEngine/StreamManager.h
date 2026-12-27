@@ -293,6 +293,7 @@ public:
     // sink's device-channel mapping. Streams are matched by session name AND
     // SDP origin address, both of which have to be known, plus the unicast
     // source address when both sides carry one and neither has a filter. A
+    // session with no name is matched by its whole o= identity instead. A
     // controller's patch is matched by session name. A change in channel count is
     // deliberately NOT followed (it would force a device-channel re-map that
     // could collide with neighbouring streams) — skipped and logged instead.
@@ -327,10 +328,10 @@ public:
                                                  RepointTrigger trigger = RepointTrigger::Announcement) {
         // Defined inline so it can be unit-tested without linking the rest of
         // StreamManager (receivers, sockets, PTP).
-        if (!announced.isNamed() ||
-            stored.sessionName != announced.sessionName) {
-            return SinkFollowDecision::NotBound;
-        }
+        const bool sameSession = announced.isNamed()
+            ? stored.sessionName == announced.sessionName
+            : isSameNamelessSession(stored, announced);
+        if (!sameSession) return SinkFollowDecision::NotBound;
         // The origin address (SDP "o=") has to be known on BOTH sides and
         // match. SAP announcements are unauthenticated multicast: matching on
         // the session name alone lets any host on the network re-point a live
@@ -372,6 +373,29 @@ public:
             return SinkFollowDecision::ChannelCountChanged;
         }
         return SinkFollowDecision::Follow;
+    }
+
+    /// Whether a session announced without a name is the one a stream was made
+    /// from. The stream goes by a name made up here (nameFor()), which nobody
+    /// announces, so what tells is the o= line: its user name, session id and
+    /// address are what identifies a session (RFC 4566 sec 5.2). An id of 0 is
+    /// what a sender that never chose one writes, and identifies nothing.
+    static bool isSameNamelessSession(const SDPSession& stored, const SDPSession& announced) {
+        return isMadeUpName(stored.sessionName) &&
+               announced.sessionID != 0 &&
+               stored.sessionID == announced.sessionID &&
+               stored.originUsername == announced.originUsername &&
+               stored.originAddress == announced.originAddress;
+    }
+
+    /// Whether a name has the form nameFor() gives: "239.1.1.1:5004", or the
+    /// same with a number, "239.1.1.1:5004 (2)".
+    static bool isMadeUpName(const std::string& name) {
+        const std::string place = name.substr(0, name.find(" ("));
+        const size_t colon = place.rfind(':');
+        return colon != std::string::npos &&
+               SDPFields::isIPv4Literal(place.substr(0, colon)) &&
+               SDPFields::parseDecimal(place.substr(colon + 1), 65535).has_value();
     }
 
     // Effective DSCP for a transmit stream: the stream's own override when
