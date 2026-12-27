@@ -281,9 +281,7 @@ std::optional<SDPSession> patchedReceiver(const SDPSession& current, const Conne
         if (wanted.originAddress.empty()) wanted.originAddress = current.originAddress;
         // The file may be the one this receiver listed, with the source a
         // controller chose before; a file cannot say that it was chosen.
-        wanted.sourceChosen = current.sourceChosen &&
-                              wanted.originAddress == current.originAddress &&
-                              wanted.sourceFilters == current.sourceFilters;
+        wanted.sourceChosen = current.sourceChosen && wanted.sameSourceAs(current);
     }
     patchAddresses(wanted, patch);
     return wanted;
@@ -493,7 +491,7 @@ void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatc
     const auto text = [&leg](const char* name) -> std::optional<std::string> {
         const auto found = leg.find(name);
         if (found == leg.end() || !found->second.isString()) return std::nullopt;
-        if (found->second.asString() == "auto" || found->second.asString().empty()) {
+        if (Ravenna::isAuto(leg, name) || found->second.asString().empty()) {
             return std::nullopt;
         }
         return found->second.asString();
@@ -505,8 +503,7 @@ void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatc
         patch.sourceAddress = text("source_ip");
         const auto source = leg.find("source_ip");
         if (source != leg.end() && source->second.isNull()) patch.sourceAddress = "";
-        patch.sourceAuto = source != leg.end() && source->second.isString() &&
-                           source->second.asString() == "auto";
+        patch.sourceAuto = Ravenna::isAuto(leg, "source_ip");
     }
 
     const auto port = leg.find("destination_port");

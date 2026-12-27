@@ -12,6 +12,12 @@
 #include <ctime>
 
 namespace AES67::Ravenna {
+
+bool isAuto(const JsonObject& leg, const std::string& name) {
+    const auto found = leg.find(name);
+    return found != leg.end() && found->second.isString() && found->second.asString() == "auto";
+}
+
 namespace {
 
 
@@ -85,29 +91,24 @@ void resolveAutoLeg(JsonObject& leg, bool forSender, const std::string& sdp,
     const std::string ownAddress =
         interfaceAddress.empty() ? std::string("0.0.0.0") : interfaceAddress;
 
-    const auto isAuto = [&leg](const std::string& name) {
-        const auto found = leg.find(name);
-        return found != leg.end() && found->second.isString() &&
-               found->second.asString() == "auto";
-    };
     const auto chose = [&leg](const std::string& name, const std::string& value) {
         leg[name] = value.empty() ? JsonValue() : JsonValue(value);
     };
 
-    if (isAuto("destination_port")) leg["destination_port"] = JsonValue(mediaPort);
+    if (isAuto(leg, "destination_port")) leg["destination_port"] = JsonValue(mediaPort);
     if (forSender) {
         // This device sends from the same port it sends to, which is what the
         // SDP describes and what the wire carries.
-        if (isAuto("source_port")) leg["source_port"] = JsonValue(mediaPort);
-        if (isAuto("source_ip")) chose("source_ip", session ? session->originAddress : ownAddress);
-        if (isAuto("destination_ip") && session) chose("destination_ip", session->connectionAddress);
+        if (isAuto(leg, "source_port")) leg["source_port"] = JsonValue(mediaPort);
+        if (isAuto(leg, "source_ip")) chose("source_ip", session ? session->originAddress : ownAddress);
+        if (isAuto(leg, "destination_ip") && session) chose("destination_ip", session->connectionAddress);
     } else {
-        if (isAuto("interface_ip")) leg["interface_ip"] = JsonValue(ownAddress);
-        if (isAuto("multicast_ip")) chose("multicast_ip", session ? session->connectionAddress : "");
+        if (isAuto(leg, "interface_ip")) leg["interface_ip"] = JsonValue(ownAddress);
+        if (isAuto(leg, "multicast_ip")) chose("multicast_ip", session ? session->connectionAddress : "");
         // A receiver asked to pick its own source filter takes any source on
         // the group, which is what null means here. The file's source is the
         // answer only for the file's own group.
-        if (isAuto("source_ip")) {
+        if (isAuto(leg, "source_ip")) {
             const auto group = leg.find("multicast_ip");
             const bool stayed = session && group != leg.end() && group->second.isString() &&
                                 group->second.asString() == session->connectionAddress;
@@ -484,13 +485,12 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
 bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionState state,
                                      std::string& error) {
     JsonObject leg = legOf(state, /*forSender=*/false);
-    const auto said = state.transportParams.find("source_ip");
-    const bool sourceAuto = said != state.transportParams.end() && said->second.isString() &&
-                            said->second.asString() == "auto";
-    const bool sourceSaid = said != state.transportParams.end() && !sourceAuto;
-    if (sourceAuto && receiver.sourceChosen &&
-        state.transportFile == receiver.active.transportFile) {
-        leg["source_ip"] = JsonValue();
+    const bool sourceAuto = isAuto(state.transportParams, "source_ip");
+    const bool sourceSaid = state.transportParams.count("source_ip") != 0 && !sourceAuto;
+    if (sourceAuto && receiver.sourceChosen) {
+        const auto given = SDPParser::parseString(state.transportFile);
+        const auto listed = SDPParser::parseString(receiver.active.transportFile);
+        if (given && listed && given->sameSourceAs(*listed)) leg["source_ip"] = JsonValue();
     }
     resolveAutoLeg(leg, /*forSender=*/false, state.transportFile, interfaceAddress_);
     state.transportParams = leg;

@@ -111,6 +111,9 @@ struct ConnectionReceiver {
     bool sourceChosen = false;
 };
 
+/// Whether a leg leaves this parameter to the device: IS-05's "auto".
+bool isAuto(const JsonObject& leg, const std::string& name);
+
 /// One answer: a status, a content type and a body. Nothing here knows about
 /// sockets, so nothing here writes to one.
 struct ApiResponse {

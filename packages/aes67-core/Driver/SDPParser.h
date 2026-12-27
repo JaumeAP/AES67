@@ -159,6 +159,13 @@ struct SDPSession {
     /// whatever its filters said before.
     void hearOnly(const std::string& source);
 
+    /// Whether the other describes the same sender, taken from the same
+    /// sources. That is what a source a controller chose is known by when a
+    /// description comes back, since none can say that it was chosen.
+    bool sameSourceAs(const SDPSession& other) const {
+        return originAddress == other.originAddress && sourceFilters == other.sourceFilters;
+    }
+
     /// Whether the name says which session this is. sessionName keeps the one
     /// space of "s= " as received; see SDPFields::isMeaningfulSessionName().
     bool isNamed() const { return SDPFields::isMeaningfulSessionName(sessionName); }

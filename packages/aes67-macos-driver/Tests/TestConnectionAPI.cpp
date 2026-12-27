@@ -19,6 +19,7 @@
 
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
+#include "NetworkEngine/JsonEscape.h"
 #include "Ravenna/HTTPClient.h"
 
 #include <arpa/inet.h>
@@ -26,6 +27,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -457,10 +459,13 @@ TEST_CASE("The answer to \"auto\" does not name the source it let go of") {
                           taking = *patchedReceiver(taking, patch);
                           return true;
                       }));
-    const auto answerTo = [&api](const std::string& source) {
+    const auto answerTo = [&api](const std::string& source, const std::string& file = "") {
+        const std::string given =
+            file.empty() ? "" : R"("transport_file":{"type":"application/sdp","data":")" +
+                                    jsonEscape(file) + "\"},";
         const auto reply = api.route(
             "PATCH", base() + "/single/receivers/" + kReceiverId + "/staged",
-            R"({"transport_params":[{"source_ip":)" + source +
+            "{" + given + R"("transport_params":[{"source_ip":)" + source +
                 R"(}],"activation":{"mode":"activate_immediate"}})");
         CHECK(reply.status == 200);
         CHECK(reply.body.find("\"mode\":\"activate_immediate\"") != std::string::npos);
@@ -487,6 +492,29 @@ TEST_CASE("The answer to \"auto\" does not name the source it let go of") {
     CHECK(taking.sourceChosen);
     CHECK(answerTo("\"auto\"") == "null");
     CHECK_FALSE(taking.sourceChosen);
+
+    // The listed file handed back with "auto", another version of it, or with
+    // other line ends: the source in it is still the choice.
+    for (const bool otherVersion : {true, false}) {
+        CAPTURE(otherVersion);
+        REQUIRE(answerTo("\"10.0.0.35\"") == "\"10.0.0.35\"");
+        SDPSession listed = taking;
+        if (otherVersion) ++listed.sessionVersion;
+        std::string file = SDPParser::generateReceived(listed);
+        if (!otherVersion) file.erase(std::remove(file.begin(), file.end(), '\r'), file.end());
+        CHECK(answerTo("\"auto\"", file) == "null");
+        CHECK_FALSE(taking.sourceChosen);
+        CHECK(taking.sourceFilters.empty());
+    }
+
+    // The sender's own file: the choice goes and the source it names stays.
+    REQUIRE(answerTo("\"10.0.0.35\"") == "\"10.0.0.35\"");
+    CHECK(answerTo("\"auto\"",
+                   kSDP + "a=source-filter: incl IN IP4 239.69.0.1 192.168.0.16\r\n") ==
+          "\"192.168.0.16\"");
+    CHECK_FALSE(taking.sourceChosen);
+    REQUIRE(taking.sourceFilters.size() == 1);
+    CHECK(taking.sourceFilters.front().toString() == "incl IN IP4 239.69.0.1 192.168.0.16");
 }
 
 TEST_CASE("A source a controller chose lasts until it is let go of") {
