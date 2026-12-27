@@ -50,7 +50,6 @@ namespace {
     // Peer delay uses its own group: 224.0.0.107, link-local by design so a
     // Pdelay exchange never crosses a bridge (IEEE 1588-2008 Annex D.3).
     constexpr const char* kPTPPeerDelayMulticast = "224.0.0.107";
-    constexpr size_t kMinPdelayReqSize = 54;
     constexpr size_t kMinPdelayRespSize = 54;
     constexpr size_t kRequestingPortOffset = 44;
 
@@ -651,21 +650,31 @@ void WritePortIdentity(uint8_t* msg, size_t offset, const PTPPortIdentity& id) {
 
 }  // namespace
 
-bool PTPSlave::sendPdelayReq() {
-    if (eventSocket_ < 0) return false;
+PTPSlave::PdelayReqMessage PTPSlave::beginPdelayReq(const std::function<uint64_t()>& now) {
+    PdelayReqMessage msg{};
 
-    uint16_t seqId;
-    {
-        std::lock_guard<std::mutex> lock(pdelayMutex_);
-        seqId = ++pdelayReqSequenceId_;
-    }
-
-    uint8_t msg[kMinPdelayReqSize];
-    BuildPeerHeader(msg, PTPMessageType::Pdelay_Req, sizeof(msg),
-                    static_cast<uint8_t>(config_.domain), selfPortId_, seqId,
-                    config_.logMinPdelayReqInterval, false);
+    // The whole exchange in one step and before the request is on the wire.
+    // The neighbour may answer before the send returns, and with only the
+    // sequence recorded by then its answer was dropped, or measured with the
+    // t1 of the request before.
+    std::lock_guard<std::mutex> lock(pdelayMutex_);
+    BuildPeerHeader(msg.data(), PTPMessageType::Pdelay_Req, msg.size(),
+                    static_cast<uint8_t>(config_.domain), selfPortId_,
+                    ++pdelayReqSequenceId_, config_.logMinPdelayReqInterval, false);
     // originTimestamp is left zero: t1 is our own send time, taken below, and
     // the responder never reads the field (sec 11.4.2).
+
+    t4_pdelayRespReceiveTimeNs_ = 0;
+    t2_pdelayRequestReceipt_ = PTPTimestamp();
+    pdelayRespCorrectionField_ = 0;
+    waitingForPdelayResp_ = true;
+    waitingForPdelayFollowUp_ = false;
+    t1_pdelayReqSendTimeNs_ = now();
+    return msg;
+}
+
+bool PTPSlave::sendPdelayReq() {
+    if (eventSocket_ < 0) return false;
 
     struct sockaddr_in dest;
     std::memset(&dest, 0, sizeof(dest));
@@ -673,25 +682,19 @@ bool PTPSlave::sendPdelayReq() {
     dest.sin_addr.s_addr = inet_addr(kPTPPeerDelayMulticast);
     dest.sin_port = htons(config_.eventPort);
 
-    const uint64_t t1 = getSystemTimeNs();
-    const ssize_t sent = sendto(eventSocket_, msg, sizeof(msg), 0,
+    // t1 is read in there, right before sending.
+    const PdelayReqMessage msg = beginPdelayReq(&PTPSlave::getSystemTimeNs);
+    const ssize_t sent = sendto(eventSocket_, msg.data(), msg.size(), 0,
                                 reinterpret_cast<struct sockaddr*>(&dest),
                                 sizeof(dest));
     if (sent < 0) {
         std::cerr << "[PTPSlave] Failed to send Pdelay_Req: " << strerror(errno)
                   << '\n';
+        std::lock_guard<std::mutex> lock(pdelayMutex_);
+        waitingForPdelayResp_ = false;
         return false;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(pdelayMutex_);
-        t1_pdelayReqSendTimeNs_ = t1;
-        t4_pdelayRespReceiveTimeNs_ = 0;
-        t2_pdelayRequestReceipt_ = PTPTimestamp();
-        pdelayRespCorrectionField_ = 0;
-        waitingForPdelayResp_ = true;
-        waitingForPdelayFollowUp_ = false;
-    }
     pdelayReqSentCount_.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

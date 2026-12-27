@@ -158,6 +158,13 @@ public:
     /// with the times the caller chooses.
     std::optional<DelayReqMessage> beginDelayReq(const std::function<uint64_t()>& now);
 
+    /// 34 octets of header, 10 of originTimestamp and 10 reserved.
+    using PdelayReqMessage = std::array<uint8_t, 54>;
+
+    /// The same for a Pdelay_Req, which asks the neighbour and needs no
+    /// parent. `now` is read once, last, with pdelayMutex_ held.
+    PdelayReqMessage beginPdelayReq(const std::function<uint64_t()>& now);
+
     // Update diagnostics structure (thread-safe)
     void updateDiagnostics(PTPDiagnostics& diag) const;
 
