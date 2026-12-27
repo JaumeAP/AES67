@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 using AES67::RTP::PlayoutCursor;
@@ -60,6 +61,11 @@ struct Outcome {
     std::vector<double> recoveries; ///< when the ring was put back in the middle
     uint64_t fewest{kSlots};        ///< packets waiting, at the least
     uint64_t most{0};               ///< and at the most
+
+    // What is left in the ring by a read, which is the latency it adds: on
+    // average over the ten seconds before the first recovery and after it.
+    double levelBefore{0};
+    double levelAfter{0};
 };
 
 /// A sender whose clock is `ppm` faster than the reader's. The playing thread
@@ -69,15 +75,16 @@ struct Outcome {
 ///
 /// Everything is counted from kSettled on.
 Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool guarded = true,
-             size_t block = kBlock) {
+             size_t block = kBlock, size_t capacity = kRing) {
     const double packetTime = frames / kRate;
     const double sentEvery = packetTime / (1.0 + ppm * 1e-6);
     const double readEvery = static_cast<double>(block) / kRate;
 
     PlayoutSchedule schedule(kCushion, kSlots,
                              std::chrono::nanoseconds(std::llround(packetTime * 1e9)));
-    RingGuard guard(kRing);
+    RingGuard guard(capacity);
     Outcome outcome;
+    std::vector<std::pair<double, size_t>> levels;   // when, and what a read left
 
     // Up to 0.8 of a packet late, never the same twice running and never out
     // of order: what a network does to a stream.
@@ -94,6 +101,7 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
         while (nextRead <= due) {
             const size_t got = std::min(ring, block);
             ring -= got;
+            levels.emplace_back(nextRead, ring);
             if (nextRead > kSettled && got < block) ++outcome.shortReads;
             nextRead += readEvery;
         }
@@ -110,16 +118,33 @@ Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool gua
         }
         const size_t length = static_cast<size_t>(frames);
         if (step.action == PlayoutCursor::Action::Play && !guarded) {
-            ring = std::min(ring + length, kRing);
+            ring = std::min(ring + length, capacity);
         } else if (step.action == PlayoutCursor::Action::Play) {
             const RingGuard::Step write = guard.next(ring, length);
             ring += write.silence + (write.drop ? 0 : length);
-            REQUIRE(ring <= kRing);
+            REQUIRE(ring <= capacity);
             if (settled && write.drop) outcome.dropped += length;
             if (settled && (write.underrun || write.overrun)) outcome.recoveries.push_back(due);
         }
         const double interval = std::chrono::duration<double>(turn.untilNext).count();
         due += packetTime + sign * (interval - packetTime);
+    }
+
+    if (!outcome.recoveries.empty()) {
+        const double first = outcome.recoveries.front();
+        const auto average = [&levels](double from, double to) {
+            double sum = 0.0;
+            double count = 0.0;
+            for (const auto& [when, level] : levels) {
+                if (when < from || when >= to) continue;
+                sum += static_cast<double>(level);
+                ++count;
+            }
+            return count > 0.0 ? sum / count : 0.0;
+        };
+        outcome.levelBefore = average(first - 10.0, first);
+        // A second for the packets that are left out to have been.
+        outcome.levelAfter = average(first + 1.0, first + 11.0);
     }
     return outcome;
 }
@@ -305,6 +330,28 @@ TEST_CASE("Two clocks cost one recovery each time the drift crosses the ring") {
             for (const double when : outcome.recoveries) {
                 CHECK(when - last >= least);
                 last = when;
+            }
+        }
+    }
+}
+
+TEST_CASE("A larger ring is not more latency") {
+    for (const size_t block : {64, 512, 1024, 2048}) {
+        const double margin = static_cast<double>(std::max<size_t>(2048, 2 * block) - block) / 2.0;
+        for (const double ppm : {-100.0, 100.0}) {
+            CAPTURE(block);
+            CAPTURE(ppm);
+            const Outcome large = play(48, ppm, 1200.0, 1.0, true, block, 8192);
+            const Outcome small = play(48, ppm, 1200.0, 1.0, true, block, 2048);
+            REQUIRE_FALSE(large.recoveries.empty());
+
+            // What a recovery aims at: half of what the room has over a read,
+            // and not the middle of the ring.
+            CHECK(std::abs(large.levelAfter - margin) <= 2 * 48 + 11 * 4.8);
+            if (block <= 1024) {
+                CHECK(large.levelBefore == doctest::Approx(small.levelBefore));
+                CHECK(large.levelAfter == doctest::Approx(small.levelAfter));
+                CHECK(large.recoveries == small.recoveries);
             }
         }
     }
