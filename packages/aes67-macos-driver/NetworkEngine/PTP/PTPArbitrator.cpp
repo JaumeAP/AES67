@@ -81,6 +81,7 @@ void PTPArbitrator::updateDiagnostics(PTPDiagnostics& diag) const {
         diag.masterClockID = "SELF (acting as grandmaster)";
         diag.offsetNs = 0;
         diag.currentOffset = 0.0;
+        diag.offsetStdDev = 0.0;
         diag.role = PTPDiagnostics::Role::Master;
         diag.hasCompetitor = false;
     } else {

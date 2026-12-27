@@ -326,6 +326,7 @@ struct PTPSlaveConfig {
 
 struct PTPMeasurement {
     int64_t offsetFromMasterNs;       // offset = (t2 - t1) - meanPathDelay, at each Sync
+    int64_t offsetDeviationNs;        // standard deviation of the measured ones around it
     int64_t meanPathDelayNs;          // delay  = ((t2 - t1) + (t4 - t3)) / 2, at each Delay_Resp
     double frequencyDriftPpb;         // parts per billion drift estimate
     PTPClockIdentity grandmasterID;

@@ -379,6 +379,35 @@ TEST_CASE("PTP Clock Manager Time For Stream") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("The locked time is the grandmaster's, whatever its timescale") {
+    constexpr int64_t kSecond = 1000000000;
+    const auto systemNs = [] { return static_cast<int64_t>(LocalClock().getTime()); };
+    // This machine's clock less the master's: a master on TAI, one 37 s
+    // behind, and one that was switched on a minute ago and began at zero.
+    for (const int64_t offset : {int64_t{0}, -37 * kSecond, 37 * kSecond, systemNs() - 60 * kSecond}) {
+        CAPTURE(offset);
+        auto interface = std::make_unique<PTPDInterface>(/*useStub=*/true);
+        PTPDInterface& ptp = *interface;
+        PTPClock clock(0, std::move(interface));
+        CHECK_FALSE(clock.getLockedTime().has_value());
+
+        PTPMeasurement m{};
+        m.offsetFromMasterNs = offset;
+        m.valid = true;
+        ptp.takeMeasurement(m);
+        const int64_t before = systemNs();
+        const auto locked = clock.getLockedTime();
+        const int64_t after = systemNs();
+        REQUIRE(locked.has_value());
+        CHECK(static_cast<int64_t>(*locked) >= before - offset);
+        CHECK(static_cast<int64_t>(*locked) <= after - offset);
+
+        m.valid = false;
+        ptp.takeMeasurement(m);
+        CHECK_FALSE(clock.getLockedTime().has_value());
+    }
+}
+
 //
 // Time Conversion Tests
 //

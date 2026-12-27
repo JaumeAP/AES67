@@ -194,12 +194,14 @@ TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
     status.locked = 1;
     status.clockClass = 6;
     status.offsetNs = -4242;
+    status.offsetDeviationNs = 777;
     status.pathDelayNs = 8484;
     CHECK(waitFor([&] {
         server->publish(status);
         return ptp.getState().isLocked.load();
     }, std::chrono::milliseconds(4000)));
     CHECK(ptp.getState().masterOffsetNs.load() == -4242);
+    CHECK(ptp.getDiagnostics().offsetStdDev == doctest::Approx(777.0));
 
     // Daemon gone: the lock has to go with it.
     server.reset();

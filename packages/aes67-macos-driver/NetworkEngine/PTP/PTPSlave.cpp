@@ -65,8 +65,10 @@ namespace {
 
     // Announce message offsets (after header)
     // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are not
-    // read. Without the second, a grandmaster that sends TAI is 37 s away from
-    // this machine's clock: docs/deferred-findings.md, section PTP.
+    // read. The second is for a clock that has to be set to UTC. This slave
+    // sets none: what it gives is the grandmaster's own timescale, which is
+    // what a=mediaclk:direct counts in (RFC 7273 sec 5.2), and with one that
+    // sends TAI its offset is 37 s.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -113,7 +115,6 @@ PTPSlave::PTPSlave(const PTPSlaveConfig& config)
     // a Delay_Resp is addressed to the whole port identity: setting it here
     // means the identity is comparable before any socket exists.
     selfPortId_.portNumber = config_.portNumber;
-    offsetHistory_.fill(0);
     delayHistory_.fill(0);
 }
 
@@ -257,6 +258,7 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
     diag.isLocked = locked_.load(std::memory_order_acquire);
     diag.currentOffset = static_cast<double>(offsetNs_.load(std::memory_order_acquire));
     diag.offsetNs = offsetNs_.load(std::memory_order_acquire);
+    diag.offsetStdDev = static_cast<double>(offsetDeviationNs_.load(std::memory_order_acquire));
     diag.frequencyOffset = frequencyDriftPpb_.load(std::memory_order_acquire) / 1000.0; // PPB to PPM
     diag.currentDomain = config_.domain;
 
@@ -1048,13 +1050,13 @@ void PTPSlave::forgetParent() {
     advertisedDelayReqIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedAnnounceIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedSyncIntervalMs_.store(0, std::memory_order_relaxed);
-    offsetHistoryCount_ = 0;
-    offsetHistoryIndex_ = 0;
-    offsetNs_.store(0, std::memory_order_release);
-    lastDriftCalcTimeNs_ = 0;
-    frequencyDriftPpb_.store(0.0, std::memory_order_release);
-    consecutiveGoodMeasurements_ = 0;
+    // The lock before the offset: see calculateOffset().
     locked_.store(false, std::memory_order_release);
+    offsets_.reset();
+    offsetNs_.store(0, std::memory_order_release);
+    offsetDeviationNs_.store(0, std::memory_order_release);
+    lastDriftTimeNs_ = 0;
+    frequencyDriftPpb_.store(0.0, std::memory_order_release);
     // Peer delay is the exception: it is the link to the neighbour, whichever
     // master is behind it.
     if (config_.delayMechanism == DelayMechanism::EndToEnd) resetPathDelay();
@@ -1199,7 +1201,13 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
     // master is centuries away.
     const int64_t masterToSlave = sync.t2Ns - sync.t1Ns;
     const int64_t slaveToMaster = t4Ns - t3Ns;
-    storeFilteredPathDelay(std::midpoint(masterToSlave, slaveToMaster));
+    // Between t2 and t3 the offset has gone on drifting, and half of that would
+    // count as delay: 12.5 us at 200 ppm when the request leaves one Sync later.
+    // Always with the same sign, so the minimum would not take it out. The rate
+    // is zero until three Syncs agree.
+    const double drifted = offsets_.rate() * static_cast<double>(t3Ns - sync.t2Ns);
+    storeFilteredPathDelay(std::midpoint(masterToSlave, slaveToMaster) +
+                           std::llround(drifted / 2.0));
 }
 
 void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
@@ -1334,92 +1342,78 @@ bool PTPSlave::sendDelayReq() {
 // ============================================================================
 
 void PTPSlave::calculateOffset(const SyncExchange& sync) {
+    // What is filtered is t2 - t1, the offset with the path still in it: a
+    // delay that is measured again moves the offset and not what the next
+    // Sync is compared with. It always fits: both are below 2^63, see
+    // parseTimestamp.
+    const PTPOffsetTracker::Outcome outcome = offsets_.add(sync.t2Ns, sync.t2Ns - sync.t1Ns);
+    if (outcome == PTPOffsetTracker::Outcome::Stepped) startAgainAfterStep(sync.t2Ns);
+
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
-    // end to end, completePdelay() peer to peer. Zero until one has.
-    //
-    // t2 - t1 always fits: both are below 2^63 (see parseTimestamp). Taking
-    // the delay off it need not, when a master has jumped by centuries.
+    // end to end, completePdelay() peer to peer. Zero until one has. Taking it
+    // off need not fit in 64 bits when a master has jumped by centuries.
     int64_t offset = 0;
-    if (__builtin_sub_overflow(sync.t2Ns - sync.t1Ns,
-                               pathDelayNs_.load(std::memory_order_acquire),
-                               &offset)) {
-        return;
-    }
+    const bool fits = !__builtin_sub_overflow(
+        offsets_.offsetNs(), pathDelayNs_.load(std::memory_order_acquire), &offset);
+    const bool wasLocked = locked_.load(std::memory_order_acquire);
+    const bool nowLocked = fits && offsets_.locked();
 
-    // Filter offset (moving average)
-    offsetHistory_[offsetHistoryIndex_] = offset;
-    offsetHistoryIndex_ = (offsetHistoryIndex_ + 1) % kOffsetFilterSize;
-    if (offsetHistoryCount_ < kOffsetFilterSize) offsetHistoryCount_++;
+    // Whoever reads the offset asks for the lock before and after it, so the
+    // lock goes before the offset it was for and comes after the one it is for.
+    if (!nowLocked) locked_.store(false, std::memory_order_release);
+    if (!fits) return;
+    offsetNs_.store(offset, std::memory_order_release);
+    offsetDeviationNs_.store(offsets_.deviationNs(), std::memory_order_release);
+    if (nowLocked) locked_.store(true, std::memory_order_release);
 
-    // Compute filtered offset (average). Quotients and remainders summed
-    // apart: a master counting from zero is 1.7e18 ns away from this
-    // machine's clock, and eight of those do not fit in 64 bits.
-    const auto count = static_cast<int64_t>(offsetHistoryCount_);
-    int64_t filteredOffset = 0;
-    int64_t remainders = 0;
-    for (size_t i = 0; i < offsetHistoryCount_; ++i) {
-        filteredOffset += offsetHistory_[i] / count;
-        remainders += offsetHistory_[i] % count;
-    }
-    filteredOffset += remainders / count;
-
-    // Store computed offset
-    offsetNs_.store(filteredOffset, std::memory_order_release);
-
-    // Drift estimation
-    uint64_t nowNs = getSystemTimeNs();
-    if (lastDriftCalcTimeNs_ != 0) {
-        uint64_t dtNs = nowNs - lastDriftCalcTimeNs_;
-        if (dtNs > 500000000ULL) { // Update drift every 500ms minimum
-            // The check guards the subtraction and nothing else: a master that
-            // jumps by centuries moves the offset further than 64 bits hold.
-            // The drift is then left as it was, and measured from the new
-            // offset on. Any smaller jump still counts as one.
-            int64_t dOffset = 0;
-            if (!__builtin_sub_overflow(filteredOffset, lastDriftCalcOffsetNs_, &dOffset)) {
-                // drift in ppb = (dOffset_ns / dt_ns) * 1e9
-                double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
-
-                // Smooth drift
-                double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
-                double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
-                frequencyDriftPpb_.store(smoothed, std::memory_order_release);
-            }
-
-            lastDriftCalcTimeNs_ = nowNs;
-            lastDriftCalcOffsetNs_ = filteredOffset;
-        }
-    } else {
-        lastDriftCalcTimeNs_ = nowNs;
-        lastDriftCalcOffsetNs_ = filteredOffset;
-    }
-
-    // Lock detection
-    if (std::abs(filteredOffset) < kLockToleranceNs) {
-        if (consecutiveGoodMeasurements_ < kLockThreshold * 2) {
-            consecutiveGoodMeasurements_++;
-        }
-    } else {
-        consecutiveGoodMeasurements_ = std::max(0, consecutiveGoodMeasurements_ - 1);
-    }
-
-    bool wasLocked = locked_.load(std::memory_order_acquire);
-    bool nowLocked = consecutiveGoodMeasurements_ >= kLockThreshold;
+    updateDrift(sync.t2Ns);
 
     if (nowLocked != wasLocked) {
-        locked_.store(nowLocked, std::memory_order_release);
         if (nowLocked) {
             std::cout << "[PTPSlave] LOCKED to master — offset="
-                      << filteredOffset << "ns delay="
+                      << offset << "ns deviation="
+                      << offsets_.deviationNs() << "ns delay="
                       << pathDelayNs_.load(std::memory_order_acquire) << "ns" << '\n';
         } else {
             std::cout << "[PTPSlave] Lock LOST — offset="
-                      << filteredOffset << "ns" << '\n';
+                      << offset << "ns" << '\n';
         }
     }
 
     reportMeasurement(true);
+}
+
+// One of the clocks was set. The parent is the same and so is the way to it,
+// but an exchange with the step in the middle of it measures half the step as
+// delay: the one in flight is dropped, and the history a small one may have
+// got into starts over. The delay in use stays until the next is measured,
+// which is nearer than none.
+void PTPSlave::startAgainAfterStep(int64_t nowNs) {
+    {
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
+        waitingForDelayResp_ = false;
+    }
+    delayHistoryCount_ = 0;
+    delayHistoryIndex_ = 0;
+    // A step is no drift, and the crystals are the ones they were.
+    if (lastDriftTimeNs_ != 0) lastDriftTimeNs_ = nowNs;
+}
+
+// The rate of the offset, looked at every half second of the slave's clock.
+// Its own smoothing is for the figure that is shown; the filter has the rate of
+// the last eight Syncs.
+void PTPSlave::updateDrift(int64_t nowNs) {
+    if (!offsets_.locked()) return;
+    const double ppb = offsets_.rate() * 1e9;
+    if (lastDriftTimeNs_ == 0) {
+        frequencyDriftPpb_.store(ppb, std::memory_order_release);
+    } else {
+        if (nowNs - lastDriftTimeNs_ < 500000000LL) return;
+        const double before = frequencyDriftPpb_.load(std::memory_order_acquire);
+        frequencyDriftPpb_.store(before * 0.9 + ppb * 0.1, std::memory_order_release);
+    }
+    lastDriftTimeNs_ = nowNs;
 }
 
 // One mutex after the other, never the two together: the callback may ask this
@@ -1427,6 +1421,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
 void PTPSlave::reportMeasurement(bool valid) {
     PTPMeasurement m;
     m.offsetFromMasterNs = offsetNs_.load(std::memory_order_acquire);
+    m.offsetDeviationNs = offsetDeviationNs_.load(std::memory_order_acquire);
     m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {

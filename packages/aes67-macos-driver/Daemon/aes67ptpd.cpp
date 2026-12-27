@@ -209,6 +209,10 @@ int run(int argc, char** argv) {
         status.clockAccuracy = slave.getClockAccuracy();
         status.domain = static_cast<uint8_t>(config.domain);
         status.offsetNs = slave.getOffsetNs();
+        // Asked again: an offset from after the lock was lost is not the one
+        // the lock was for.
+        if (!slave.isLocked()) status.locked = 0;
+        status.offsetDeviationNs = slave.getOffsetDeviationNs();
         status.pathDelayNs = slave.getMeanPathDelayNs();
         status.frequencyDriftPpb = slave.getFrequencyDriftPpb();
 
@@ -248,6 +252,7 @@ int run(int argc, char** argv) {
         if (verbose) {
             std::cout << "[aes67ptpd] locked=" << static_cast<int>(status.locked)
                       << " offset=" << status.offsetNs
+                      << "ns deviation=" << status.offsetDeviationNs
                       << "ns delay=" << status.pathDelayNs
                       << "ns readers=" << server.clientCount() << '\n';
         }

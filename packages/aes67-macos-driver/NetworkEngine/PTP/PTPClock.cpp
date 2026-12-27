@@ -183,7 +183,11 @@ std::optional<uint64_t> PTPClock::getLockedTime() const {
     if (!ptpdInterface_) return std::nullopt;
     const auto& state = ptpdInterface_->getState();
     if (!state.isLocked.load()) return std::nullopt;
-    return localClock_->getTime() - static_cast<uint64_t>(state.masterOffsetNs.load());
+    const int64_t offset = state.masterOffsetNs.load();
+    // Asked again: an offset from after the lock was lost is no offset, and
+    // the difference may be 37 s or fifty years.
+    if (!state.isLocked.load()) return std::nullopt;
+    return localClock_->getTime() - static_cast<uint64_t>(offset);
 }
 
 uint64_t PTPClock::getTimeMicroseconds() const {

@@ -31,6 +31,7 @@
 // NetworkEngine/PTP/PTPProtocolTypes.h. What is left here is the state machine
 // that owns the sockets and threads.
 #include "NetworkEngine/PTP/PTPForeignMasterTable.h"
+#include "NetworkEngine/PTP/PTPOffsetTracker.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
 namespace AES67 {
@@ -58,8 +59,19 @@ public:
     bool isRunning() const { return running_.load(std::memory_order_acquire); }
 
     // Status
+    //
+    // Locked says that the offset is known, not that it is small: this slave
+    // sets no clock, so with a grandmaster on TAI it is locked and 37 s away.
+    // What the offset is for is the grandmaster's time, which is this
+    // machine's CLOCK_REALTIME less getOffsetNs(). Ask isLocked() before and
+    // after reading it: a step takes the lock first and moves the offset next.
     bool isLocked() const { return locked_.load(std::memory_order_acquire); }
     int64_t getOffsetNs() const { return offsetNs_.load(std::memory_order_acquire); }
+    /// How well the offset is followed: the standard deviation of the measured
+    /// ones around the filtered one. This is the figure that is good or bad.
+    int64_t getOffsetDeviationNs() const {
+        return offsetDeviationNs_.load(std::memory_order_acquire);
+    }
     int64_t getMeanPathDelayNs() const { return pathDelayNs_.load(std::memory_order_acquire); }
     double getFrequencyDriftPpb() const { return frequencyDriftPpb_.load(std::memory_order_acquire); }
     std::string getGrandmasterID() const;
@@ -245,6 +257,10 @@ private:
 
     // Offset of a complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
     void calculateOffset(const SyncExchange& sync);
+    /// Forgets what a step of either clock may have spoiled. Takes and
+    /// releases exchangeMutex_.
+    void startAgainAfterStep(int64_t nowNs);
+    void updateDrift(int64_t nowNs);
 
     /// Hands the present values to the measurement callback. Takes
     /// masterMutex_ and callbackMutex_ in turn: call it holding neither.
@@ -301,15 +317,13 @@ private:
 
     // Computed values (atomics for lock-free reading from other threads)
     std::atomic<int64_t> offsetNs_{0};
+    std::atomic<int64_t> offsetDeviationNs_{0};
     std::atomic<int64_t> pathDelayNs_{0};
     std::atomic<double> frequencyDriftPpb_{0.0};
     std::atomic<bool> locked_{false};
 
-    // Offset filtering — simple moving average
-    static constexpr size_t kOffsetFilterSize = 8;
-    std::array<int64_t, kOffsetFilterSize> offsetHistory_;
-    size_t offsetHistoryIndex_{0};
-    size_t offsetHistoryCount_{0};
+    // The filter of t2 - t1 and the lock, the receive thread's own.
+    PTPOffsetTracker offsets_;
 
     // Path delay filtering
     static constexpr size_t kDelayFilterSize = 8;
@@ -317,14 +331,8 @@ private:
     size_t delayHistoryIndex_{0};
     size_t delayHistoryCount_{0};
 
-    // Lock detection
-    int consecutiveGoodMeasurements_{0};
-    static constexpr int kLockThreshold = 8;
-    static constexpr int64_t kLockToleranceNs = 10000000; // 10ms — coarse initial lock
-
-    // Drift estimation (simple linear regression over recent offsets)
-    uint64_t lastDriftCalcTimeNs_{0};
-    int64_t lastDriftCalcOffsetNs_{0};
+    // When frequencyDriftPpb_ was last updated, by this machine's clock.
+    int64_t lastDriftTimeNs_{0};
 
     // Statistics
     std::atomic<int> syncCount_{0};

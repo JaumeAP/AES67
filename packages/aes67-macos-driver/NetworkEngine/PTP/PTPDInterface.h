@@ -114,7 +114,7 @@ private:
     void clearLock();
 
     // Called by PTPSlave when new measurements arrive
-    void onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,
+    void onPTPMeasurement(int64_t offsetNs, int64_t deviationNs, int64_t pathDelayNs,
                           double driftPpb, uint8_t clockClass,
                           uint8_t clockAccuracy, bool locked,
                           const std::string& grandmasterID);

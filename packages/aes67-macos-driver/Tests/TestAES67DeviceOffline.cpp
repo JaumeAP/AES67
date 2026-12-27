@@ -267,7 +267,7 @@ TEST_CASE("The PTP Diagnostics Property Answers Before Anything Is Connected") {
     // grandmaster: a missing key there reads as zero and shows as "locked".
     for (const char* key : {kPTPDiagKeyIsConnected, kPTPDiagKeyIsLocked,
                             kPTPDiagKeyMasterClockID, kPTPDiagKeyClockClass,
-                            kPTPDiagKeyClockAccuracy, kPTPDiagKeyOffsetNs,
+                            kPTPDiagKeyClockAccuracy, kPTPDiagKeyOffsetNs, kPTPDiagKeyOffsetDeviationNs,
                             kPTPDiagKeyCurrentDomain, kPTPDiagKeyRole,
                             kPTPDiagKeyEverWasMaster, kPTPDiagKeyHasCompetitor,
                             kPTPDiagKeyCompetitorPriority1, kPTPDiagKeyCompetitorPriority2,
