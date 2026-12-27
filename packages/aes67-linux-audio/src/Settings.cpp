@@ -19,7 +19,7 @@ namespace {
 
 using Ravenna::JsonValue;
 
-constexpr long kMostChannels = 128;
+constexpr long kMostChannels = Settings::kMostChannels;
 constexpr std::array<long, 3> kRates{44100, 48000, 96000};
 
 /// The packet times of AES67-2018 sec 7.2: 1 ms, and the four recommended

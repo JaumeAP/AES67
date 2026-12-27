@@ -20,7 +20,7 @@ namespace AES67::LinuxAudio {
 template <typename Stream>
 class StreamSlots {
 public:
-    static constexpr size_t kMost = 64;
+    static constexpr size_t kMost = 128;  ///< Settings::kMostChannels: one stream on each
 
     /// False when all are taken.
     bool add(Stream* stream) {

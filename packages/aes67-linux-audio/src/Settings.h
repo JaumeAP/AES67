@@ -53,6 +53,10 @@ struct SenderSettings {
 };
 
 struct Settings {
+    /// Of a card, and of all senders together. A receiver has a card channel
+    /// that no other has, so neither side has more streams than this.
+    static constexpr size_t kMostChannels = 128;
+
     std::string interfaceName;
     ClockSettings clock;
     uint16_t statusPort{0};

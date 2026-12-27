@@ -14,6 +14,8 @@
 #include "Engines.h"
 #include "NetworkEngine/RTP/RingGuard.h"
 #include "PlaybackStream.h"
+#include "Settings.h"
+#include "StreamSlots.h"
 #include "support/Sine.h"
 
 #include <algorithm>
@@ -335,6 +337,16 @@ TEST_CASE("On a card that turned out not to go with the packets a stream is sile
         stream.render(out.data(), 512);
         REQUIRE(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
     }
+}
+
+TEST_CASE("There is room for a stream on every channel a card can have") {
+    StreamSlots<int> slots;
+    std::vector<int> streams(Settings::kMostChannels);
+    for (int& one : streams) REQUIRE(slots.add(&one));
+    int oneMore = 0;
+    CHECK_FALSE(slots.add(&oneMore));
+    slots.remove(&streams[5]);
+    CHECK(slots.add(&oneMore));
 }
 
 TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
