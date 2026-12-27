@@ -219,6 +219,8 @@ private:
     void forgetParent();
     /// Forgets the path delay and its history, whichever mechanism measured it.
     void resetPathDelay();
+    /// Only the history: the delay in use stays until the next is measured.
+    void clearDelayHistory();
 
     // Message handling. dispatchMessage() has checked the length by then.
     void handleSync(const PTPHeader& header, const uint8_t* data,
@@ -326,6 +328,10 @@ private:
     PTPOffsetTracker offsets_;
 
     // Path delay filtering
+
+    /// No network this slave can follow a master over takes a second: light
+    /// goes round the Earth seven times in one.
+    static constexpr int64_t kMaxPathDelayNs = 1000000000;
     static constexpr size_t kDelayFilterSize = 8;
     std::array<int64_t, kDelayFilterSize> delayHistory_;
     size_t delayHistoryIndex_{0};

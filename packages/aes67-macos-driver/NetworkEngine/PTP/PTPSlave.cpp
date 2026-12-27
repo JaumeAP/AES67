@@ -592,8 +592,11 @@ void PTPSlave::delayReqThread() {
 // Path delay, filtered the same way whichever mechanism measured it: keep the
 // minimum of the recent history, since queueing only ever adds to a
 // measurement and the smallest sample is the one least contaminated by it.
+//
+// One that is no delay is not kept: a clock set in the middle of an exchange
+// puts half the step into it.
 void PTPSlave::storeFilteredPathDelay(int64_t delayNs) {
-    if (delayNs < 0) return;
+    if (delayNs < 0 || delayNs > kMaxPathDelayNs) return;
     delayHistory_[delayHistoryIndex_] = delayNs;
     delayHistoryIndex_ = (delayHistoryIndex_ + 1) % kDelayFilterSize;
     if (delayHistoryCount_ < kDelayFilterSize) delayHistoryCount_++;
@@ -1063,9 +1066,13 @@ void PTPSlave::forgetParent() {
 }
 
 void PTPSlave::resetPathDelay() {
+    clearDelayHistory();
+    pathDelayNs_.store(0, std::memory_order_release);
+}
+
+void PTPSlave::clearDelayHistory() {
     delayHistoryCount_ = 0;
     delayHistoryIndex_ = 0;
-    pathDelayNs_.store(0, std::memory_order_release);
 }
 
 // t1 is the origin timestamp plus the correctionField of the Sync and, in
@@ -1352,17 +1359,16 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
     // end to end, completePdelay() peer to peer. Zero until one has. Taking it
-    // off need not fit in 64 bits when a master has jumped by centuries.
-    int64_t offset = 0;
-    const bool fits = !__builtin_sub_overflow(
-        offsets_.offsetNs(), pathDelayNs_.load(std::memory_order_acquire), &offset);
+    // off fits in 64 bits as well: it is a second at most, and the times a
+    // message may carry end six hundred million seconds before the bits do.
+    const int64_t offset =
+        offsets_.offsetNs() - pathDelayNs_.load(std::memory_order_acquire);
     const bool wasLocked = locked_.load(std::memory_order_acquire);
-    const bool nowLocked = fits && offsets_.locked();
+    const bool nowLocked = offsets_.locked();
 
     // Whoever reads the offset asks for the lock before and after it, so the
     // lock goes before the offset it was for and comes after the one it is for.
     if (!nowLocked) locked_.store(false, std::memory_order_release);
-    if (!fits) return;
     offsetNs_.store(offset, std::memory_order_release);
     offsetDeviationNs_.store(offsets_.deviationNs(), std::memory_order_release);
     if (nowLocked) locked_.store(true, std::memory_order_release);
@@ -1387,15 +1393,16 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
 // One of the clocks was set. The parent is the same and so is the way to it,
 // but an exchange with the step in the middle of it measures half the step as
 // delay: the one in flight is dropped, and the history a small one may have
-// got into starts over. The delay in use stays until the next is measured,
-// which is nearer than none.
+// got into starts over. The delay in use stays until the next is measured: it
+// is the least of the last ones, so an exchange before the step gave it if
+// there was one. If the only one there was had the step in it, it is wrong by
+// half of it until then; past kMaxPathDelayNs that was never stored.
 void PTPSlave::startAgainAfterStep(int64_t nowNs) {
     {
         std::lock_guard<std::mutex> lock(exchangeMutex_);
         waitingForDelayResp_ = false;
     }
-    delayHistoryCount_ = 0;
-    delayHistoryIndex_ = 0;
+    clearDelayHistory();
     // A step is no drift, and the crystals are the ones they were.
     if (lastDriftTimeNs_ != 0) lastDriftTimeNs_ = nowNs;
 }
