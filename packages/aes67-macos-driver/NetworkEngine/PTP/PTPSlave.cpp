@@ -1236,7 +1236,8 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
 // Delay Request Transmission
 // ============================================================================
 
-std::optional<PTPSlave::DelayReqMessage> PTPSlave::beginDelayReq(uint64_t t3Ns) {
+std::optional<PTPSlave::DelayReqMessage> PTPSlave::beginDelayReq(
+    const std::function<uint64_t()>& now) {
     DelayReqMessage msg{};
 
     // Header
@@ -1288,7 +1289,7 @@ std::optional<PTPSlave::DelayReqMessage> PTPSlave::beginDelayReq(uint64_t t3Ns) 
     // measured with (IEEE 1588-2008 sec 11.3.2).
     delayReqSync_ = lastSync_;
     waitingForDelayResp_ = true;
-    t3_delayReqSendTimeNs_ = t3Ns;
+    t3_delayReqSendTimeNs_ = now();
     return msg;
 }
 
@@ -1302,8 +1303,8 @@ bool PTPSlave::sendDelayReq() {
     dest.sin_addr.s_addr = inet_addr(kPTPPrimaryMulticast);
     dest.sin_port = htons(config_.eventPort);
 
-    // t3 right before sending: only the forty-four bytes are still to write.
-    const std::optional<DelayReqMessage> msg = beginDelayReq(getSystemTimeNs());
+    // t3 is read in there, right before sending.
+    const std::optional<DelayReqMessage> msg = beginDelayReq(&PTPSlave::getSystemTimeNs);
     if (!msg.has_value()) return false;
 
     ssize_t sent = sendto(eventSocket_, msg->data(), msg->size(), 0,

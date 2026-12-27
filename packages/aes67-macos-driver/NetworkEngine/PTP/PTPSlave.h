@@ -145,14 +145,18 @@ public:
     /// 34 octets of header and 10 of originTimestamp.
     using DelayReqMessage = std::array<uint8_t, 44>;
 
-    /// Records a Delay_Req that leaves at `t3Ns` and returns it ready to send:
-    /// from here on its Delay_Resp is waited for. Nothing while there is no
+    /// Records a Delay_Req that leaves now and returns it ready to send: from
+    /// here on its Delay_Resp is waited for. Nothing while there is no
     /// complete Sync of the parent to measure the answer with.
+    ///
+    /// `now` is read once, as the last thing done, for t3: whatever it took to
+    /// get here, the lock included, is not time on the wire. It is called with
+    /// exchangeMutex_ held.
     ///
     /// The request thread sends what this returns. With deliverMessage() it
     /// replays a whole delay exchange on a slave that has not been started,
     /// with the times the caller chooses.
-    std::optional<DelayReqMessage> beginDelayReq(uint64_t t3Ns);
+    std::optional<DelayReqMessage> beginDelayReq(const std::function<uint64_t()>& now);
 
     // Update diagnostics structure (thread-safe)
     void updateDiagnostics(PTPDiagnostics& diag) const;

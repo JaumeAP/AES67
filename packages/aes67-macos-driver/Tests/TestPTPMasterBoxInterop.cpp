@@ -109,7 +109,7 @@ uint64_t askedOver(PTPSlave& slave, uint64_t masterToSlaveNs) {
     deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     deliverSyncPair(slave, kBoxClockId, 1, 1000000000ULL, 1000000000ULL + masterToSlaveNs);
     constexpr uint64_t kT3 = 1500000000ULL;
-    REQUIRE(slave.beginDelayReq(kT3).has_value());
+    REQUIRE(slave.beginDelayReq([] { return kT3; }).has_value());
     return kT3;
 }
 
@@ -473,21 +473,29 @@ TEST_CASE("A two-step pair adds both corrections, whatever their sign") {
 }
 
 TEST_CASE("Without a complete Sync of the parent there is no Delay_Req") {
+    // Nor is the clock read for one: it is read once, for a request that goes.
+    int timesRead = 0;
+    const auto now = [&timesRead]() -> uint64_t {
+        ++timesRead;
+        return 1500000000ULL;
+    };
     PTPSlave slave(boxFacingConfig());
-    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+    CHECK_FALSE(slave.beginDelayReq(now).has_value());
     deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     deliverEvent(slave, sync(kBoxClockId, 1), 1000005000ULL);
-    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+    CHECK_FALSE(slave.beginDelayReq(now).has_value());
+    CHECK(timesRead == 0);
     deliverGeneral(slave, followUp(kBoxClockId, 1, 1000000000ULL));
-    const auto request = slave.beginDelayReq(1);
+    const auto request = slave.beginDelayReq(now);
     REQUIRE(request.has_value());
+    CHECK(timesRead == 1);
 
     // From this port, and with the sequence its answer has to carry.
     CHECK(Message(request->begin(), request->end()) == delayReq(ClockId{}, 1));
 
     // The Sync of a parent that has been replaced is nobody's.
     deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
-    CHECK_FALSE(slave.beginDelayReq(1).has_value());
+    CHECK_FALSE(slave.beginDelayReq(now).has_value());
 }
 
 TEST_CASE("The Delay_Resp's correctionField comes off the path delay") {
@@ -518,7 +526,7 @@ TEST_CASE("The delay is the mean of the two ways, however far the master is") {
     PTPSlave far(boxFacingConfig());
     deliverMaster(far, announce(kBoxClockId, kClockClassFree));
     deliverSyncPair(far, kBoxClockId, 1, 1000000000ULL, 1000000000ULL + kCenturies);
-    REQUIRE(far.beginDelayReq(2000000000ULL).has_value());
+    REQUIRE(far.beginDelayReq([] { return 2000000000ULL; }).has_value());
     deliverGeneral(far, delayResp(kBoxClockId, 1, 2000000000ULL + kCenturies,
                                   far.getPortIdentity()));
     CHECK(far.getMeanPathDelayNs() == static_cast<int64_t>(kCenturies));
