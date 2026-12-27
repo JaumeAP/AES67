@@ -235,7 +235,7 @@ namespace {
 
 /// A card in steps of a millisecond, one each time it is asked what it still
 /// has, with the sender of its only stream on the same clock: `behind` seconds
-/// behind between two moments.
+/// behind for a tenth of a second.
 class SteppedCard final : public PlaybackCard {
 public:
     SteppedCard(Sender& sender, double behind) : sender_(sender), behind_(behind) {}
@@ -269,7 +269,7 @@ private:
     double queued() const { return 1024.0 + written_ - now_ * kRate; }
     void step() {
         now_ += 0.001;
-        sender_.until(now_ > 1.0 && now_ < 1.0 + behind_ ? 1.0 : now_);
+        sender_.until(now_ > 1.0 && now_ < 1.1 ? std::max(1.0, now_ - behind_) : now_);
         least = std::min(least, queued());
     }
 
@@ -280,11 +280,13 @@ private:
     double written_{0.0};
 };
 
-/// How often the stream was interrupted when no packet came for `gap` seconds.
-unsigned interruptedBy(double gap) {
+/// How often the stream was interrupted when its packets were `late` seconds
+/// late, by itself or by RingGuard, which takes a ring with less than a packet
+/// left for one that has run dry.
+int interruptedBy(double late) {
     auto rings = makeRings();
     Sender sender{*rings, {0}, 48};
-    auto owned = std::make_unique<SteppedCard>(sender, gap);
+    auto owned = std::make_unique<SteppedCard>(sender, late);
     SteppedCard& card = *owned;
     PlaybackStream stream(*rings, {0}, 48000, 48);
     PlaybackEngine engine(std::move(owned));
@@ -295,17 +297,17 @@ unsigned interruptedBy(double gap) {
     engine.stop();
     CHECK(card.least > 0.0);
     CHECK(stream.meter().running.load());
-    return stream.meter().restarts.load();
+    return static_cast<int>(stream.meter().restarts.load()) + sender.interruptions;
 }
 
 }  // namespace
 
 TEST_CASE("Late packets are waited for as long as the card still has something to play") {
-    // On average 240 frames in the ring and 1024 less half a period in the
-    // card, of which a period and 2 ms have to stay: more than 15 ms.
-    CHECK(interruptedBy(0.0) == 0);
-    CHECK(interruptedBy(0.012) == 0);
-    CHECK(interruptedBy(0.040) == 1);
+    // 240 frames in the ring on average, of which a packet stays, and 768 in
+    // the card when a period is due, of which a period and 2 ms stay: 608
+    // frames, 12.7 ms, less half a packet and the millisecond this goes by.
+    for (int ms = 0; ms <= 11; ++ms) CHECK(interruptedBy(ms * 0.001) == 0);
+    CHECK(interruptedBy(0.040) > 0);
 }
 
 TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the reason") {

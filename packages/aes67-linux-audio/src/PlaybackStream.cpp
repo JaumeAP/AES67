@@ -92,9 +92,12 @@ void PlaybackStream::stop() {
 }
 
 bool PlaybackStream::wantsMore() const {
-    // The next correction may ask for a few frames more than the last one did.
+    // With a packet to spare: RingGuard takes a ring that is left with less for
+    // one that ran dry, and fills it with silence. And the next correction may
+    // ask for a few frames more than the last one did.
     return running_ && leastWaiting(rings_, channels_) <
-                           resampler_->inputFor(card_.period) + 1 + card_.period / 1000;
+                           resampler_->inputFor(card_.period) + packetFrames_ + 1 +
+                               card_.period / 1000;
 }
 
 void PlaybackStream::readRings(size_t frames) {

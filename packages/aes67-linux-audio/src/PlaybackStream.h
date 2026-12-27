@@ -45,7 +45,7 @@ public:
     /// stream yet, or does not run.
     void prepare(const CardFormat& card);
 
-    /// Playing, and without a whole period in its rings at the moment. While
+    /// Playing, and without a period and a packet in its rings at the moment. While
     /// the card still has something to play it is worth waiting.
     bool wantsMore() const;
 
