@@ -66,6 +66,11 @@ struct SAPAnnouncement {
     /// another description. See SAPSessionList::take().
     bool isOvertaken{false};
 
+    /// Of a listed session with an id of 0: its host has announced another one
+    /// since at the same address and port, and SessionDirectory has one entry
+    /// for both.
+    bool isReplaced{false};
+
     SAPAnnouncement()  {}
 };
 

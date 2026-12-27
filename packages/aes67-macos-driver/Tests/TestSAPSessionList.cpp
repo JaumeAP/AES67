@@ -17,25 +17,29 @@
 //   listed and overtaken,| the same         | 0          | news
 //    by one that is gone |                  |            |
 //   listed, and one of   | the same         | 0          | a repeat
-//    another name is new |                  |            |
-//    or gone             |                  |            |
+//    another name, group |                  |            |
+//    or port is new or   |                  |            |
+//    gone                |                  |            |
 //   listed               | a deletion       | any        | not listed
 //
 // "The same session" is what SAPListener::sameSession() says: one host, one
 // originating source and one hash, and without a hash one name. News overtakes
 // whatever else its host said, under other hashes, of the session its o= line
-// names. An id of 0 names none: there only one of the same name is overtaken,
-// and it may still be a second session of the host's, so as long as both are
-// listed, both are taken to be there.
+// names. An id of 0 names none: there one of the same name is overtaken, and
+// one at the same address and port, which is one entry of the directory. It may
+// still be a second session of the host's, so as long as the one that came last
+// is listed, all are taken to be there.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
 #include "NetworkEngine/Discovery/SAPSessionList.h"
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "support/SapPacket.h"
 
 #include <chrono>
 #include <string>
+#include <vector>
 
 using namespace AES67;
 
@@ -136,6 +140,7 @@ TEST_CASE("Two sessions of one host that chose no id are both there") {
     std::string second;
     SUBCASE("of two names") { second = sdp(9, "0", "Studio Mic 2"); }
     SUBCASE("of one name") { second = sdp(9, "0"); }
+    SUBCASE("at one address and port") { second = sdp(1, "0", "Studio Mic 2"); }
     SAPSessionList list;
     CHECK(list.take(heard(0, 1, sdp(1, "0"))));
     CHECK(list.take(heard(1, 2, second)));
@@ -143,6 +148,84 @@ TEST_CASE("Two sessions of one host that chose no id are both there") {
         CHECK_FALSE(list.take(heard(time, 1, sdp(1, "0"))));
         CHECK_FALSE(list.take(heard(time + 1, 2, second)));
     }
+}
+
+TEST_CASE("With a session id of 0, a new name that is withdrawn is followed back") {
+    SAPSessionList list;
+    CHECK(list.take(heard(0, 1, sdp(1, "0"))));
+    CHECK(list.take(heard(30, 2, sdp(1, "0", "Studio Mic 2"))));
+    CHECK_FALSE(list.take(heard(40, 2, "")));
+    CHECK(list.take(heard(60, 1, sdp(1, "0"))));
+    CHECK_FALSE(list.take(heard(90, 1, sdp(1, "0"))));
+}
+
+TEST_CASE("With a session id of 0, the directory shows nothing that is gone") {
+    // Three names, at two groups and two ports, each announced or withdrawn in
+    // any order. The directory tells them apart by address and port and the
+    // list by name too, so each combination of the three is tried.
+    struct Place {
+        int group;
+        std::string port;
+    };
+    std::vector<SAPAnnouncement> all;
+    for (const Place& place : {Place{1, "5004"}, Place{1, "5006"}, Place{2, "5004"}}) {
+        for (const std::string name : {"Mic 1", "Mic 2", "Mic 3"}) {
+            std::string description = sdp(place.group, "0", name);
+            description.replace(description.find("5004"), 4, place.port);
+            all.push_back(heard(0, static_cast<uint8_t>(all.size() + 1), description));
+        }
+    }
+    const int kinds = static_cast<int>(all.size());
+    const int steps = 2 * kinds;  // announce one of them, or withdraw it
+    int wrong = 0;
+    for (int order = 0; order < steps * steps * steps; ++order) {
+        SAPSessionList list;
+        SessionDirectory directory;
+        std::vector<bool> isThere(all.size(), false);
+        int second = 0;
+        const auto announce = [&](int which) {
+            SAPAnnouncement one = all[static_cast<size_t>(which)];
+            one.lastSeen = kBegun + std::chrono::seconds(++second);
+            one.isRepeat = !list.take(one);
+            offerAnnouncement(directory, one);
+            return !one.isRepeat;
+        };
+        const auto announceAll = [&] {
+            bool isAnyNews = false;
+            for (int which = 0; which < kinds; ++which) {
+                if (isThere[static_cast<size_t>(which)] && announce(which)) isAnyNews = true;
+            }
+            return isAnyNews;
+        };
+        isThere[0] = true;
+        announce(0);
+        for (int rest = order, i = 0; i < 3; ++i, rest /= steps) {
+            const int which = rest % steps % kinds;
+            isThere[static_cast<size_t>(which)] = rest % steps < kinds;
+            if (isThere[static_cast<size_t>(which)]) {
+                announce(which);
+            } else {
+                list.take(heard(++second, static_cast<uint8_t>(which + 1), ""));
+            }
+        }
+        announceAll();
+        if (announceAll()) ++wrong;  // they take turns
+        for (const DiscoveredSessionEntry& entry :
+             directory.sessions(kBegun + std::chrono::seconds(second))) {
+            bool isPlaceUsed = false;
+            bool isSaid = false;
+            for (size_t which = 0; which < all.size(); ++which) {
+                if (!isThere[which] || all[which].multicastAddress != entry.multicastAddress ||
+                    all[which].port != entry.port) {
+                    continue;
+                }
+                isPlaceUsed = true;
+                if (all[which].sessionDescription == entry.sessionDescription) isSaid = true;
+            }
+            if (isPlaceUsed && !isSaid) ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
 }
 
 TEST_CASE("With a session id of 0, a session of another name changes nothing") {

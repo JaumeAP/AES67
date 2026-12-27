@@ -53,11 +53,13 @@ public:
             const bool isNews = existing->sessionDescription != heard.sessionDescription ||
                                 isBackAgain(*existing);
             const bool isOvertaken = !isNews && existing->isOvertaken;
+            const bool isReplaced = !isNews && existing->isReplaced;
             if (isNews) overtakeOthers(heard);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
             existing->isRepeat = true;  // in the list: heard more than once
             existing->isOvertaken = isOvertaken;
+            existing->isReplaced = isReplaced;
             return isNews;
         }
         overtakeOthers(heard);
@@ -95,32 +97,51 @@ private:
                         sessions_.end());
     }
 
-    /// Whether the two are one session of one host, by its `o=` line, with two
-    /// descriptions. A session id of 0 names none, and there the name has to be
-    /// the same too: "Mic 2" says nothing about "Mic 1".
-    static bool isOtherVersion(const SAPAnnouncement& a, const SAPAnnouncement& b) {
-        return a.sourceAddress == b.sourceAddress && !a.origin.isEmpty() && a.origin == b.origin &&
-               (a.origin.hasSessionId() || a.sessionName == b.sessionName) &&
+    /// Whether the two are two descriptions of one host with one `o=` line, or
+    /// both without one.
+    static bool haveOneOrigin(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return a.sourceAddress == b.sourceAddress && a.origin == b.origin &&
                a.sessionDescription != b.sessionDescription;
     }
 
-    /// `heard` is news, so what else its host said of that session is not what
-    /// it says now.
+    /// Whether the two are one session. A session id of 0 names none, and there
+    /// the name has to be the same too: "Mic 2" says nothing about "Mic 1".
+    static bool isOtherVersion(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return haveOneOrigin(a, b) &&
+               (a.origin.hasSessionId() || a.sessionName == b.sessionName);
+    }
+
+    /// Whether the two are one entry of the directory for being at one address
+    /// and port, whatever their names: see SessionDirectory::identityOf().
+    static bool haveOneEntry(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return haveOneOrigin(a, b) && !a.origin.hasSessionId() &&
+               a.multicastAddress == b.multicastAddress && a.port == b.port;
+    }
+
+    /// `heard` is news, so what else its host said of that session, or at that
+    /// address and port, is not what it says now.
     void overtakeOthers(const SAPAnnouncement& heard) {
         for (SAPAnnouncement& known : sessions_) {
             if (isOtherVersion(known, heard)) known.isOvertaken = true;
+            if (haveOneEntry(known, heard)) known.isReplaced = true;
         }
     }
 
     /// Whether the host, announcing this one again, has gone back to it. With a
-    /// session id of 0 the other one may be a second session of that name: while
+    /// session id of 0 the one that came after may be a second session: while
     /// that one is listed, the two are taken for two that are both there, or
-    /// they would each be news in turns.
+    /// they would each be news in turns. Once it is gone, the first of the
+    /// others to be heard has its place.
     bool isBackAgain(const SAPAnnouncement& known) const {
-        return known.isOvertaken &&
-               (known.origin.hasSessionId() ||
-                std::none_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
-                    return isOtherVersion(other, known);
+        const auto isOver = [&](auto isThatOne) {
+            return std::none_of(sessions_.begin(), sessions_.end(), isThatOne);
+        };
+        return (known.isOvertaken &&
+                (known.origin.hasSessionId() || isOver([&](const SAPAnnouncement& other) {
+                     return isOtherVersion(other, known) && !other.isOvertaken;
+                 }))) ||
+               (known.isReplaced && isOver([&](const SAPAnnouncement& other) {
+                    return haveOneEntry(other, known) && !other.isReplaced;
                 }));
     }
 
