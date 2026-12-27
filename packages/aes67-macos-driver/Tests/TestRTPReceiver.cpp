@@ -522,6 +522,56 @@ TEST_CASE("Two receivers on one port each hear their own stream") {
     CHECK_FALSE(hears(second));
 }
 
+TEST_CASE("A unicast stream reaches its receiver beside a group on the same port") {
+    // One datagram goes to one socket only, and of two that are bound to the
+    // port alone the system takes either.
+    constexpr uint16_t kPort = 45119;
+    AES67::RTP::RTPSocket group;
+    AES67::RTP::RTPSocket unicast;
+    const auto openGroup = [&] {
+        return group.openReceiver("239.255.77.81", kPort, "127.0.0.1");
+    };
+    bool opened = false;
+    SUBCASE("the group first") {
+        opened = openGroup();
+        REQUIRE(unicast.openReceiver("127.0.0.1", kPort, "127.0.0.1"));
+    }
+    SUBCASE("the unicast one first") {
+        REQUIRE(unicast.openReceiver("127.0.0.1", kPort, "127.0.0.1"));
+        opened = openGroup();
+    }
+    if (!opened) {
+        MESSAGE("no multicast on this host; nothing was checked");
+        return;
+    }
+    AES67::RTP::RTPSocket sender;
+    REQUIRE(sender.openTransmitter("127.0.0.1", kPort, "127.0.0.1"));
+    uint8_t audio[6] = {1, 2, 3, 4, 5, 6};
+    AES67::RTP::RTPPacket packet{};
+    packet.header.version = 2;
+    packet.header.payloadType = 97;
+    packet.payload = audio;
+    packet.payloadSize = sizeof(audio);
+    for (int i = 0; i < 10; ++i) REQUIRE(sender.send(packet) > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const auto countOf = [](AES67::RTP::RTPSocket& socket) {
+        uint8_t buffer[64];
+        AES67::RTP::RTPPacket got{};
+        int count = 0;
+        while (socket.receive(got, buffer, sizeof(buffer)) > 0) ++count;
+        return count;
+    };
+    CHECK(countOf(unicast) == 10);
+    CHECK(countOf(group) == 0);
+}
+
+TEST_CASE("A unicast destination that is not this host's still opens") {
+    // RFC 5737's documentation addresses are nobody's.
+    AES67::RTP::RTPSocket elsewhere;
+    CHECK(elsewhere.openReceiver("192.0.2.1", 45121, "127.0.0.1"));
+}
+
 TEST_CASE("Rejoining a group still held says nothing") {
     // The receiver rejoins every few seconds in case the link came back, and
     // nearly every time the membership is still there: EADDRINUSE, the good
