@@ -3,6 +3,7 @@
 #include "NetworkEngine/RTP/RingGuard.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <utility>
 
@@ -81,7 +82,7 @@ bool PlaybackStream::wantsMore() const {
 }
 
 void PlaybackStream::readRings(size_t frames) {
-    frames = std::min(frames, resampler_->mostIn());
+    assert(frames <= resampler_->mostIn());
     for (size_t i = 0; i < channels_.size(); ++i) {
         rings_[channels_[i]].read(resampler_->in(i), frames);
     }

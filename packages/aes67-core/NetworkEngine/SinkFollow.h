@@ -108,9 +108,10 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     // with the same name, and the sourceAddress check below never fired
     // because no SDP parse populates that field — only a config reload
     // does (2026-09-04 audit). "o=" is mandatory in a well-formed SDP, so
-    // requiring it costs nothing against a real source; SAPListener
-    // separately refuses an announcement whose origin disagrees with the
-    // host that sent it.
+    // requiring it costs nothing against a real source. That the origin
+    // is also the host that sent the announcement is for the caller to
+    // check, with isFromItsOrigin(): SAPListener passes on whatever it
+    // hears.
     if (stored.originAddress.empty() || announced.originAddress.empty() ||
         stored.originAddress != announced.originAddress) {
         return SinkFollowDecision::OtherOrigin;

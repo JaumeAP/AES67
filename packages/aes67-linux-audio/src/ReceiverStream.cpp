@@ -15,10 +15,12 @@ uint32_t packetFrames(const SDPSession& session) {
     return PacketBudget::framesPerPacket(session.sampleRate, session.ptimeUs, session.framecount);
 }
 
-/// The receiver holds the delay in slots of one packet each, 256 of them
-/// unless told otherwise, and needs as many again for what arrives early.
+/// Of the receiver's jitter buffer, one packet in each: what this program lets
+/// it take, which with packets of 1 ms is a delay of two seconds.
 constexpr size_t kMostSlots = 4096;
 
+/// The receiver holds the delay in slots of one packet each, 256 of them
+/// unless told otherwise, and needs as many again for what arrives early.
 size_t jitterSlots(uint32_t delayFrames, uint32_t frames) {
     return std::clamp<size_t>(2 * static_cast<size_t>(delayFrames) / frames, 256, kMostSlots);
 }
