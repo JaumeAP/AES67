@@ -346,6 +346,18 @@ TEST_CASE("RTSP Lines May End In A Bare Line Feed") {
     CHECK(result.text == kSDP);
 }
 
+TEST_CASE("An RTSP Answer That Breaks Off Is Not A Description") {
+    // What did come reads as a whole one.
+    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: " +
+                       std::to_string(kSDP.size() + 10) + "\r\n\r\n" + kSDP);
+    REQUIRE(server.start());
+    const auto result = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK_FALSE(result.ok());
+    CHECK(result.text.empty());
+    CHECK(result.error.find("no complete answer") != std::string::npos);
+}
+
 TEST_CASE("A Server That Drips Is Not Waited For Byte By Byte") {
     // Each byte is well within the timeout, and all of them together are not.
     std::signal(SIGPIPE, SIG_IGN);

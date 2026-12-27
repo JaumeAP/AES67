@@ -9,7 +9,6 @@
 #include "NetworkEngine/Discovery/URLAuthority.h"
 #include "Ravenna/HttpRequest.h"
 #include <unistd.h>
-#include <cerrno>
 #include <cstdio>
 #include <sstream>
 #include <iostream>
@@ -457,11 +456,8 @@ std::optional<std::string> RTSPClient::readResponse() {
 
         while (currentBodySize < contentLength) {
             bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer) - 1);
-            if (bytesRead < 0 && errno == ETIMEDOUT) {
-                return std::nullopt;  // the rest of it may still be on its way
-            }
             if (bytesRead <= 0) {
-                break;
+                return std::nullopt;  // part of a description can read as one
             }
             buffer[bytesRead] = '\0';
             response.append(buffer, bytesRead);

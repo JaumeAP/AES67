@@ -127,7 +127,7 @@ SDPFetchResult SDPFetcher::fetchRTSP(const std::string& url, const URLParts& par
     const RTSPResponse& response = client.getLastResponse();
     if (!session) {
         if (response.statusCode == 0) {
-            return {{}, "no answer to DESCRIBE from " + parts.host};
+            return {{}, "no complete answer to DESCRIBE from " + parts.host};
         }
         if (!response.isSuccess()) {
             return {{}, "RTSP " + std::to_string(response.statusCode) + " " +
