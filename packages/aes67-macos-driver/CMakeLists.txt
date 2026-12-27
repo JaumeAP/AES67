@@ -261,23 +261,34 @@ add_library(aes67_net STATIC ${AES67_NET_SOURCES})
 target_link_libraries(aes67_net PUBLIC aes67_core aes67_ravenna)
 # The driver is a bundle, so everything linked into it has to be relocatable.
 set_target_properties(aes67_net PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT APPLE)
+    # Two of its sources need macOS; aes67_net_portable below is the rest.
+    set_target_properties(aes67_net PROPERTIES EXCLUDE_FROM_ALL ON)
+endif()
 
-# The subset of AES67_NET_SOURCES that is actually portable today, as
-# opposed to the "portable in practice" this file used to claim for the
-# whole of it. Five of aes67_net's files reach into APIs a Linux runner does
-# not have -- net/if_dl.h (NetworkInterfaceDetection, PTPSlave, PTPMaster),
-# CommonCrypto (NMOSRegistrationClient), the parts of Bonjour's dns_sd.h
-# beyond what Avahi's compat shim implements (MDNSBrowser) -- found by
-# daemon-interop.yml actually trying to build aes67_net there rather than by
-# reading every header by hand.
+# The part of the network layer that builds on Linux as well as on macOS: the
+# RTP sender and receiver, both sides of PTP, SAP, RTSP and what they stand
+# on. A program on Linux links this and gets the same code the driver runs, so
+# a fix made here reaches both.
 #
-# Fixing those five belongs to whoever needs aes67_net itself on Linux; this
-# is the narrower, already-true claim: a tool that only announces, listens,
-# serves and fetches SDP over RTSP and SAP does not need any of them; a
-# second static library built from only that half of the same sources gives
-# such a tool a target that actually configures and links on Linux, without
-# restructuring what every existing consumer of aes67_net already links.
+# What is still macOS only, and why: StreamManager needs PTPClock, whose
+# arbitrator reads CoreAudio devices; NMOSRegistrationClient hashes with
+# CommonCrypto; MDNSBrowser asks the system's Bonjour responder; and
+# DiscoveryBridge, SessionDirectory, NodeAdvertiser and the connection API
+# have no user outside the driver yet.
 set(AES67_NET_PORTABLE_SOURCES
+    Driver/AudioThreadPriority.cpp
+    NetworkEngine/NetworkUtils.cpp
+    NetworkEngine/NetworkInterfaceDetection.cpp
+    NetworkEngine/RTP/PCMCodec.cpp
+    NetworkEngine/RTP/SimpleRTP.cpp
+    NetworkEngine/RTP/RTPReceiver.cpp
+    NetworkEngine/RTP/RTPTransmitter.cpp
+    NetworkEngine/PTP/PTPSlave.cpp
+    NetworkEngine/PTP/PTPMaster.cpp
+    NetworkEngine/PTP/PTPService.cpp
+    NetworkEngine/PTP/PTPPeerObserver.cpp
+    NetworkEngine/Discovery/RTCPMonitor.cpp
     NetworkEngine/Discovery/SAPListener.cpp
     NetworkEngine/Discovery/RTSPServer.cpp
     NetworkEngine/Discovery/SAPAnnouncer.cpp
@@ -287,6 +298,9 @@ set(AES67_NET_PORTABLE_SOURCES
 add_library(aes67_net_portable STATIC ${AES67_NET_PORTABLE_SOURCES})
 target_link_libraries(aes67_net_portable PUBLIC aes67_core aes67_ravenna)
 set_target_properties(aes67_net_portable PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(APPLE)
+    target_link_libraries(aes67_net_portable PUBLIC "-framework Accelerate")
+endif()
 
 
 # ============================================================================
@@ -364,7 +378,11 @@ option(BUILD_TESTS "Build unit tests" ON)
 
 if(BUILD_TESTS)
     enable_testing()
-    add_subdirectory(Tests)
+    if(APPLE)
+        add_subdirectory(Tests)
+    else()
+        add_subdirectory(Tests/portable)
+    endif()
 endif()
 
 # ============================================================================
@@ -384,10 +402,11 @@ endif()
 # PTP lives on UDP 319/320, which only root can bind, and coreaudiod is not
 # root -- so the socket work runs here and the plugin reads the result over a
 # Unix-domain socket. Built by default; the installer places it and its
-# LaunchDaemon plist (Installer/com.aes67driver.ptpd.plist).
+# LaunchDaemon plist (Installer/com.aes67driver.ptpd.plist). On Linux that job
+# is packages/aes67-linux-ptpd's.
 option(BUILD_PTP_DAEMON "Build the privileged PTP daemon (aes67ptpd)" ON)
 
-if(BUILD_PTP_DAEMON)
+if(APPLE AND BUILD_PTP_DAEMON)
     add_executable(aes67ptpd Daemon/aes67ptpd.cpp)
     target_include_directories(aes67ptpd PRIVATE ${PROJECT_SOURCE_DIR})
     target_link_libraries(aes67ptpd PRIVATE aes67_net)
@@ -401,7 +420,13 @@ endif()
 option(BUILD_TOOLS "Build test and debugging tools" ON)
 
 if(BUILD_TOOLS)
-    add_subdirectory(Tools)
+    if(APPLE)
+        add_subdirectory(Tools)
+    else()
+        # All but AES67LiveDaemonInterop link aes67_net, so here a tool is
+        # built when it is asked for by name.
+        add_subdirectory(Tools EXCLUDE_FROM_ALL)
+    endif()
 endif()
 
 # ============================================================================

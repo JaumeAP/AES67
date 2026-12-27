@@ -16,6 +16,7 @@
 #include "PTPSlave.h"
 #include "Profiles/PtpIntervals.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
+#include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/SelectWait.h"
 
@@ -24,7 +25,6 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <ifaddrs.h>
-#include <net/if_dl.h>
 #include <unistd.h>
 #include <cstring>
 #include <cmath>
@@ -1448,25 +1448,7 @@ uint64_t PTPSlave::getSystemTimeNs() {
 }
 
 bool PTPSlave::getInterfaceMAC(uint8_t mac[6]) const {
-    struct ifaddrs* ifaddrs_ptr = nullptr;
-    if (getifaddrs(&ifaddrs_ptr) != 0) return false;
-
-    bool found = false;
-    for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (ifa->ifa_addr == nullptr) continue;
-        if (ifa->ifa_addr->sa_family != AF_LINK) continue;
-        if (config_.interfaceName != ifa->ifa_name) continue;
-
-        struct sockaddr_dl* sdl = reinterpret_cast<struct sockaddr_dl*>(ifa->ifa_addr);
-        if (sdl->sdl_alen == 6) {
-            std::memcpy(mac, LLADDR(sdl), 6);
-            found = true;
-            break;
-        }
-    }
-
-    freeifaddrs(ifaddrs_ptr);
-    return found;
+    return copyInterfaceMAC(config_.interfaceName, mac);
 }
 
 } // namespace AES67

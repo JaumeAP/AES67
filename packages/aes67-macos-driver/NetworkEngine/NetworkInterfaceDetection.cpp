@@ -1,9 +1,9 @@
 #include <algorithm>
 #include "NetworkInterfaceDetection.h"
+#include "NetworkEngine/LinkLayerAddress.h"
 #include <sys/socket.h>
 #include <ifaddrs.h>
 #include <net/if.h>
-#include <net/if_dl.h>
 #include <arpa/inet.h>
 #include <string.h>
 #include <unistd.h>
@@ -112,8 +112,7 @@ bool NetworkInterfaceDetection::isEthernetInterface(const std::string& interface
         for (ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
             if (ifa->ifa_name != nullptr && interfaceName == ifa->ifa_name) {
                 // Check if it has a link layer address (MAC address)
-                if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_LINK) {
-                    // AF_LINK indicates it's a data link layer interface (like Ethernet)
+                if (isLinkLayerEntry(*ifa)) {
                     isEthernet = true;
                     break;
                 }
