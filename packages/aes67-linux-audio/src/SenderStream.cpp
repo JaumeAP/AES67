@@ -147,7 +147,7 @@ StreamStatus SenderStream::status() const {
     const StatisticsSnapshot counted = transmitter_->getStatistics();
     const size_t packetBytes =
         frames * settings_.channels.size() * PacketBudget::bytesPerSample(settings_.encoding);
-    status.packets = counted.bytesSent / packetBytes;
+    if (packetBytes > 0) status.packets = counted.bytesSent / packetBytes;
     status.refused = counted.malformedPackets;  // what the network layer did not take
     addMeter(status, capture_->meter());
     return status;

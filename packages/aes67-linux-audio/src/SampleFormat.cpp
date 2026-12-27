@@ -11,21 +11,15 @@ namespace {
 struct NamedFormat {
     SampleFormat format;
     const char* name;
-    size_t bytes;
 };
 
 constexpr std::array<NamedFormat, 5> kFormats{{
-    {SampleFormat::S32, "S32_LE", 4},
-    {SampleFormat::S24In3, "S24_3LE", 3},
-    {SampleFormat::S24In4, "S24_LE", 4},
-    {SampleFormat::Float, "FLOAT_LE", 4},
-    {SampleFormat::S16, "S16_LE", 2},
+    {SampleFormat::S32, "S32_LE"},
+    {SampleFormat::S24In3, "S24_3LE"},
+    {SampleFormat::S24In4, "S24_LE"},
+    {SampleFormat::Float, "FLOAT_LE"},
+    {SampleFormat::S16, "S16_LE"},
 }};
-
-const NamedFormat& entry(SampleFormat format) {
-    return *std::find_if(kFormats.begin(), kFormats.end(),
-                         [&](const NamedFormat& known) { return known.format == format; });
-}
 
 /// How many bits of the sample count, and full scale with them.
 double fullScale(SampleFormat format) {
@@ -63,9 +57,22 @@ int32_t getBytes(const uint8_t* in, size_t bytes) {
 
 }  // namespace
 
-size_t bytesPerSample(SampleFormat format) { return entry(format).bytes; }
+size_t bytesPerSample(SampleFormat format) {
+    switch (format) {
+        case SampleFormat::S24In3: return 3;
+        case SampleFormat::S16: return 2;
+        case SampleFormat::S32:
+        case SampleFormat::S24In4:
+        case SampleFormat::Float: break;
+    }
+    return 4;
+}
 
-const char* formatName(SampleFormat format) { return entry(format).name; }
+const char* formatName(SampleFormat format) {
+    return std::find_if(kFormats.begin(), kFormats.end(),
+                        [&](const NamedFormat& known) { return known.format == format; })
+        ->name;
+}
 
 std::optional<SampleFormat> formatFromName(const std::string& name) {
     for (const NamedFormat& known : kFormats) {
