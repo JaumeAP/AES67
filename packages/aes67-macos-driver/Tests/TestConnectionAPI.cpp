@@ -432,7 +432,60 @@ TEST_CASE("The source a controller names reaches the driver") {
     const ConnectionPatch named =
         patchFor(R"({"multicast_ip":"239.69.0.7","source_ip":"10.0.0.35"})");
     CHECK(named.sourceAddress == std::optional<std::string>("10.0.0.35"));
+    CHECK_FALSE(named.sourceAuto);
     CHECK(patchFor(R"({"source_ip":null})").sourceAddress == std::optional<std::string>(""));
+
+    const ConnectionPatch released = patchFor(R"({"source_ip":"auto"})");
+    CHECK(released.sourceAuto);
+    CHECK_FALSE(released.sourceAddress.has_value());
+}
+
+TEST_CASE("A source a controller chose lasts until it is let go of") {
+    const std::string filter = "a=source-filter: incl IN IP4 239.69.0.1 ";
+    SDPSession chosen = *SDPParser::parseString(kSDP);
+    ConnectionPatch choice;
+    choice.sourceAddress = "10.0.0.35";
+    patchAddresses(chosen, choice);
+    REQUIRE(chosen.sourceChosen);
+
+    // The file the receiver listed, handed back with nothing said of a source.
+    ConnectionPatch patch;
+    patch.transportFile = SDPParser::generateReceived(chosen);
+    auto taken = patchedReceiver(chosen, patch);
+    REQUIRE(taken);
+    CHECK(taken->sourceChosen);
+    CHECK(taken->sourceAddress == "10.0.0.35");
+
+    // With "auto" the choice is gone, with that file and without one.
+    patch.sourceAuto = true;
+    for (int withFile = 1; withFile >= 0; --withFile) {
+        CAPTURE(withFile);
+        if (withFile == 0) patch.transportFile.reset();
+        taken = patchedReceiver(chosen, patch);
+        REQUIRE(taken);
+        CHECK_FALSE(taken->sourceChosen);
+        CHECK(taken->sourceAddress.empty());
+        CHECK(taken->sourceFilters.empty());
+    }
+    // Who the sender itself names is nobody's choice, and stays.
+    patch.transportFile = kSDP + filter + "192.168.0.16\r\n";
+    CHECK(patchedReceiver(chosen, patch)->sourceAddress == "192.168.0.16");
+    CHECK_FALSE(patchedReceiver(chosen, patch)->sourceChosen);
+
+    CHECK_FALSE(patchedReceiver(chosen, ConnectionPatch{.transportFile = "v=0\r\n"}).has_value());
+}
+
+TEST_CASE("Any source, chosen for one sender, is not chosen for another") {
+    SDPSession any = *SDPParser::parseString(kSDP);
+    any.sourceChosen = true;
+    ConnectionPatch patch;
+    patch.transportFile = kSDP;
+    CHECK(patchedReceiver(any, patch)->sourceChosen);
+
+    std::string other = kSDP;
+    other.replace(other.find("192.168.0.16"), 12, "192.168.0.17");
+    patch.transportFile = other;
+    CHECK_FALSE(patchedReceiver(any, patch)->sourceChosen);
 }
 
 TEST_CASE("A header name is matched whatever its case") {

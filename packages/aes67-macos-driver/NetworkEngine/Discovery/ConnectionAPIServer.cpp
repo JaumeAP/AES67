@@ -234,7 +234,8 @@ ConnectionPatch ConnectionAPIServer::parsePatch(const std::string& json) {
         patch.sourceAddress = "";
     } else {
         patch.sourceAddress = stringField(params, "source_ip");
-        if (patch.sourceAddress == "auto") patch.sourceAddress.reset();
+        patch.sourceAuto = patch.sourceAddress == "auto";
+        if (patch.sourceAuto) patch.sourceAddress.reset();
     }
     patch.interfaceAddress = stringField(params, "interface_ip");
     if (auto port = numberField(params, "destination_port")) {
@@ -262,10 +263,30 @@ void patchAddresses(SDPSession& wanted, const ConnectionPatch& patch) {
     if (patch.sourceAddress.has_value()) {
         wanted.hearOnly(*patch.sourceAddress);
         wanted.sourceChosen = true;
-    } else if (moved) {
+    } else if (moved || (patch.sourceAuto && wanted.sourceChosen)) {
         wanted.hearOnly("");
         wanted.sourceChosen = false;
     }
+}
+
+std::optional<SDPSession> patchedReceiver(const SDPSession& current, const ConnectionPatch& patch) {
+    SDPSession wanted = current;
+    if (patch.transportFile.has_value()) {
+        const auto parsed = SDPParser::parseString(*patch.transportFile);
+        if (!parsed) return std::nullopt;
+        // The name and the origin are the new sender's, because sink-follow
+        // matches on them: with the old ones kept, the previous sender's next
+        // announcement would take the sink back.
+        wanted = *parsed;
+        if (wanted.originAddress.empty()) wanted.originAddress = current.originAddress;
+        // The file may be the one this receiver listed, with the source a
+        // controller chose before; a file cannot say that it was chosen.
+        wanted.sourceChosen = current.sourceChosen &&
+                              wanted.originAddress == current.originAddress &&
+                              wanted.sourceFilters == current.sourceFilters;
+    }
+    patchAddresses(wanted, patch);
+    return wanted;
 }
 
 class ConnectionAPIServer::Impl {
@@ -466,7 +487,8 @@ namespace {
 /// may fix a group, a port or an interface that the file never named, and
 /// those are exactly the values the driver would otherwise never see.
 /// "auto" is not one of them -- it is a request for the device to choose,
-/// not an address.
+/// not an address. For the source it is passed on as that request, since an
+/// earlier choice has to be let go of.
 void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatch& patch) {
     const auto text = [&leg](const char* name) -> std::optional<std::string> {
         const auto found = leg.find(name);
@@ -483,6 +505,8 @@ void legOntoPatch(const Ravenna::JsonObject& leg, bool forSender, ConnectionPatc
         patch.sourceAddress = text("source_ip");
         const auto source = leg.find("source_ip");
         if (source != leg.end() && source->second.isNull()) patch.sourceAddress = "";
+        patch.sourceAuto = source != leg.end() && source->second.isString() &&
+                           source->second.asString() == "auto";
     }
 
     const auto port = leg.find("destination_port");

@@ -1078,33 +1078,16 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
         return true;
     }
 
-    // What the receiver should be taking now. A transport file carries the
-    // whole description, which is the only way to be patched onto a stream
-    // this driver has never heard announced; without one, the transport
-    // params move the address and the format stays as it was.
-    SDPSession wanted = target;
-    if (patch.transportFile.has_value()) {
-        const auto parsed = SDPParser::parseString(*patch.transportFile);
-        if (!parsed) return false;
-        wanted = *parsed;
-        // The sink keeps its own name, which repointReceiveStream() sees to:
-        // what changed is where it listens, not which receiver it is. The
-        // name and the origin here are the new sender's, because sink-follow
-        // matches on them: with the old ones kept, the previous sender's next
-        // announcement would take the sink back.
-        if (wanted.originAddress.empty()) wanted.originAddress = target.originAddress;
-        // The file may be the one this receiver listed, with the source a
-        // controller chose before; a file cannot say that it was chosen.
-        wanted.sourceChosen = target.sourceChosen && wanted.sourceFilters == target.sourceFilters;
-    }
-    patchAddresses(wanted, patch);
+    const auto wanted = patchedReceiver(target, patch);
+    if (!wanted) return false;
 
     // Re-pointing goes through the same path SAP's sink-follow uses, which
     // preserves the device-channel mapping and refuses a channel-count
-    // change for the reason recorded there. A receiver that is already where
-    // the patch puts it has been given what was asked for, and is the new
-    // sender's from here on.
-    const bool repointed = streamManager_->repointReceiveStream(targetId, wanted);
+    // change for the reason recorded there. The sink keeps its own name: what
+    // changes is where it listens, not which receiver it is. One that is
+    // already where the patch puts it has been given what was asked for, and
+    // is the new sender's from here on.
+    const bool repointed = streamManager_->repointReceiveStream(targetId, *wanted);
 
     // Remember whose sender this is, so `active` can name it. Only once
     // the re-point took: recording an id for a patch that failed would
