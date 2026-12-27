@@ -324,7 +324,11 @@ request. The RTSP client escapes its path; this one does not.
 - `SessionOrigin` and `sameOrigin` are two forms of one rule: whose session an
   announcement is about.
 - `SAPAnnouncement::isRepeat` has a second meaning in the listed copies, heard
-  more than once, which nobody reads there but the list itself.
+  more than once, which nobody reads there but the list itself. Nor is
+  `isOvertaken` anybody else's: both are notes of `SAPSessionList` on the public
+  type of a packet, and belong in an entry of its own.
+- Three cases about what `SAPSessionList` keeps are still in
+  `TestSAPListener.cpp`, whose `buildSAP` builds a packet as `SapPacket.h` does.
 
 ## PTP
 
