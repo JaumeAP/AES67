@@ -204,7 +204,8 @@ private:
     /// is what makes this endpoint safe to expose: no session table for a
     /// peer to grow, nothing to leak between connections.
     void serve(int clientFd) {
-        struct timeval tv{kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000};
+        struct timeval tv{kClientTimeoutMs / 1000,
+                          static_cast<suseconds_t>((kClientTimeoutMs % 1000) * 1000)};
         setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         std::string request;
