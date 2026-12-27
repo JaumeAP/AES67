@@ -8,6 +8,7 @@
 
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
+#include <algorithm>
 #include <string>
 #include <optional>
 #include <map>
@@ -18,9 +19,22 @@ namespace AES67 {
 // RTSP Response
 //
 struct RTSPResponse {
+    /// Header names compare without regard to case (RFC 2326 sec 4.2): a
+    /// server that writes "content-length" has said how long its body is.
+    struct HeaderNameLess {
+        bool operator()(const std::string& a, const std::string& b) const {
+            return std::lexicographical_compare(
+                a.begin(), a.end(), b.begin(), b.end(),
+                [](char x, char y) { return lower(x) < lower(y); });
+        }
+        static unsigned char lower(char c) {
+            return static_cast<unsigned char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+        }
+    };
+
     int statusCode{0};
     std::string statusMessage;
-    std::map<std::string, std::string> headers;
+    std::map<std::string, std::string, HeaderNameLess> headers;
     std::string body;
 
     bool isSuccess() const { return statusCode >= 200 && statusCode < 300; }
@@ -96,7 +110,9 @@ public:
     static std::optional<RTSPResponse> parseResponse(const std::string& response);
 
     // Split an rtsp:// URL into host, port and path. False for a URL this
-    // cannot use, including one whose port is not a number in range.
+    // cannot use -- no host, a port that is not a number in range, a blank
+    // or a control character anywhere -- and then host, port and path are
+    // left as they were. A path with a space in it comes percent-encoded.
     static bool parseURL(const std::string& url, std::string& host, uint16_t& port,
                          std::string& path);
 
@@ -120,7 +136,7 @@ private:
 
     // URL components
     std::string url_;
-    std::string host_;
+    std::string host_;  // empty when url_ is not one this can use
     uint16_t port_{554};  // Default RTSP port
     std::string basePath_;
 

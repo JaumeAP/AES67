@@ -13,7 +13,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -86,7 +88,10 @@ std::string encodeRequestURL(const std::string& text) {
 RTSPClient::RTSPClient(const std::string& url)
     : url_(url)
 {
-    parseURL(url, host_, port_, basePath_);
+    // Encoded first: "/by-name/<node> <name>" is how these URLs are written by
+    // hand and by the daemon's convention, and the space in one is escaped on
+    // the way out anyway. A refusal leaves host_ empty, and connect() stops.
+    (void)parseURL(encodeRequestURL(url), host_, port_, basePath_);
 }
 
 //
@@ -355,39 +360,45 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
         return false;
     }
 
+    // RFC 3986 has no blank and no control character anywhere in a URL. This
+    // one goes into a request line, which a space cuts short and a CRLF ends.
+    if (std::any_of(url.begin(), url.end(), [](char c) {
+            const unsigned char byte = static_cast<unsigned char>(c);
+            return byte <= 0x20 || byte == 0x7F;
+        })) {
+        return false;
+    }
+
     size_t hostStart = prefix.length();
     size_t pathStart = url.find('/', hostStart);
 
     std::string hostPort;
+    std::string parsedPath = "/";
     if (pathStart != std::string::npos) {
         hostPort = url.substr(hostStart, pathStart - hostStart);
-        path = url.substr(pathStart);
+        parsedPath = url.substr(pathStart);
     } else {
         hostPort = url.substr(hostStart);
-        path = "/";
     }
 
     // Parse host:port. std::stoi threw on anything that was not a number,
     // and a URL reaches here from a settings file or a controller, so the
     // throw was the same std::terminate-inside-coreaudiod trap the
     // Content-Length parse above was written to avoid (2026-09-04 audit).
-    size_t colon = hostPort.find(':');
+    // from_chars and not strtoul, which steps over a blank and takes a sign.
+    const size_t colon = hostPort.find(':');
+    uint16_t parsedPort = 554;  // Default RTSP port
     if (colon != std::string::npos) {
-        host = hostPort.substr(0, colon);
-        const std::string portText = hostPort.substr(colon + 1);
-        errno = 0;
-        char* end = nullptr;
-        const unsigned long value = std::strtoul(portText.c_str(), &end, 10);
-        if (portText.empty() || end == portText.c_str() || *end != '\0' ||
-            errno == ERANGE || value == 0 || value > 65535) {
-            return false;
-        }
-        port = static_cast<uint16_t>(value);
-    } else {
-        host = hostPort;
-        port = 554;  // Default RTSP port
+        const char* const first = hostPort.data() + colon + 1;
+        const char* const last = hostPort.data() + hostPort.size();
+        const auto [stop, failure] = std::from_chars(first, last, parsedPort);
+        if (failure != std::errc{} || stop != last || parsedPort == 0) return false;
     }
+    if (hostPort.empty() || colon == 0) return false;  // no host to ask
 
+    host = hostPort.substr(0, colon);
+    port = parsedPort;
+    path = std::move(parsedPath);
     return true;
 }
 
@@ -397,6 +408,10 @@ bool RTSPClient::parseURL(const std::string& url, std::string& host, uint16_t& p
 bool RTSPClient::connect() {
     if (socket_ >= 0) {
         return true;  // Already connected
+    }
+    if (host_.empty()) {
+        std::cerr << "RTSPClient: Not a URL this can use: " << encodeRequestURL(url_) << '\n';
+        return false;
     }
 
     // Resolve hostname.
@@ -489,20 +504,16 @@ std::optional<std::string> RTSPClient::readResponse() {
         if (headerEnd != std::string::npos) {
             headersComplete = true;
 
-            // Extract Content-Length if present
-            size_t clPos = response.find("Content-Length:");
-            if (clPos != std::string::npos && clPos < headerEnd) {
-                size_t clStart = clPos + 15;  // Length of "Content-Length:"
-                size_t clEnd = response.find("\r\n", clStart);
-                if (clEnd != std::string::npos) {
-                    std::string clStr = response.substr(clStart, clEnd - clStart);
-                    // Trim whitespace
-                    size_t start = clStr.find_first_not_of(" \t");
-                    if (start != std::string::npos) {
-                        if (!parseContentLength(clStr.substr(start), contentLength)) {
-                            contentLength = 0; // malformed/absurd: read no body
-                        }
-                    }
+            // Extract Content-Length if present. Through parseResponse(), so
+            // that the reader and the parser agree on what the header is
+            // called: a search for one spelling of it here read no body for a
+            // server that used another.
+            const auto head = parseResponse(response.substr(0, headerEnd + 4));
+            if (head) {
+                const auto stated = head->headers.find("Content-Length");
+                if (stated != head->headers.end() &&
+                    !parseContentLength(stated->second, contentLength)) {
+                    contentLength = 0; // malformed/absurd: read no body
                 }
             }
         }

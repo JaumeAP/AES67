@@ -39,11 +39,11 @@ URL split(const std::string& url) {
 } // namespace
 
 TEST_CASE("A URL splits into host, port and path") {
-    const URL full = split("rtsp://192.168.1.50:8554/by-name/Studio Mic");
+    const URL full = split("rtsp://192.168.1.50:8554/by-name/Studio%20Mic");
     REQUIRE(full.parsed);
     CHECK(full.host == "192.168.1.50");
     CHECK(full.port == 8554);
-    CHECK(full.path == "/by-name/Studio Mic");
+    CHECK(full.path == "/by-name/Studio%20Mic");
 
     // No port: RTSP's own default, not zero.
     const URL defaulted = split("rtsp://cp850.local/stream");
@@ -68,6 +68,43 @@ TEST_CASE("A port that is not a port is refused, not guessed") {
     CHECK_FALSE(split("rtsp://host:0/stream").parsed);
     CHECK_FALSE(split("rtsp://host:554abc/stream").parsed);
     CHECK_FALSE(split("rtsp://host:99999999999999999999/stream").parsed);
+}
+
+TEST_CASE("A URL that is not one is refused, not repaired") {
+    // RFC 2326 sec 3.2: a host, and a port that is digits and nothing else.
+    // strtoul() skips blanks and takes a sign, so two of these named port 80.
+    CHECK_FALSE(split("rtsp://h: 80/x").parsed);
+    CHECK_FALSE(split("rtsp://h:+80/x").parsed);
+    CHECK_FALSE(split("rtsp://h:\t80/x").parsed);
+    CHECK_FALSE(split("rtsp:///x").parsed);
+    CHECK_FALSE(split("rtsp://:554/x").parsed);
+    CHECK_FALSE(split("rtsp://").parsed);
+    CHECK_FALSE(split("rtsp://a b/x").parsed);
+
+    // RFC 3986 sec 3.3 has no blank or control character in a path. One in a
+    // request line ends the URL early, or the line.
+    CHECK_FALSE(split("rtsp://h:554/Studio Mic").parsed);
+    CHECK_FALSE(split("rtsp://h:554/x\r\nCSeq: 9").parsed);
+    CHECK_FALSE(split("rtsp://h:554/x\ty").parsed);
+    CHECK_FALSE(split("rtsp://h:554/x\x7F").parsed);
+    CHECK_FALSE(split(std::string("rtsp://h:554/x\0y", 16)).parsed);
+
+    // The same shapes, well formed.
+    CHECK(split("rtsp://h:80/x").parsed);
+    CHECK(split("rtsp://h/x%20y").parsed);
+}
+
+TEST_CASE("Header names are found whatever their case") {
+    // RFC 2326 sec 4.2: "Field names are case-insensitive".
+    const auto response = RTSPClient::parseResponse(
+        "RTSP/1.0 200 OK\r\ncseq: 3\r\nCONTENT-LENGTH: 5\r\nsession: 77\r\n\r\nv=0\r\ntrailing");
+    REQUIRE(response.has_value());
+    // The body stops where the length says, so the length was found.
+    CHECK(response->body == "v=0\r\n");
+    REQUIRE(response->headers.count("CSeq") == 1);
+    CHECK(response->headers.at("CSeq") == "3");
+    CHECK(response->headers.count("Session") == 1);
+    CHECK(response->headers.count("Sessions") == 0);
 }
 
 TEST_CASE("A response is a status, headers and a body") {
