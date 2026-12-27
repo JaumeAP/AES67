@@ -63,9 +63,9 @@ namespace {
     constexpr size_t kTimestampOffset = 34;  // Origin/receive timestamp starts at byte 34
 
     // Announce message offsets (after header)
-    // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are parsed
-    // by position but not stored separately — their values are implicit in the
-    // grandmaster clock quality fields that follow.
+    // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are not
+    // read. Without the second, a grandmaster that sends TAI is 37 s away from
+    // this machine's clock: docs/deferred-findings.md, section PTP.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -1003,7 +1003,8 @@ void PTPSlave::followBestMaster(std::chrono::steady_clock::time_point now) {
         lastOneGone = currentMaster_.has_value() && !sameOne;
 
         if (lastOneGone && !best) {
-            std::cerr << "[PTPSlave] Announce timeout — master lost after "
+            // Silent, or announcing itself 255 steps away.
+            std::cerr << "[PTPSlave] Master lost: no usable Announce for "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(
                              now - currentMaster_->lastReceived).count()
                       << "ms" << '\n';
@@ -1031,8 +1032,8 @@ void PTPSlave::followBestMaster(std::chrono::steady_clock::time_point now) {
 // one's, or finishing its half-done exchange with the next one's answer,
 // gives a number that belongs to neither.
 //
-// Under masterMutex_ from the decision to the last of it, so that the request
-// thread never sees a parent together with a Sync from before it.
+// The request thread never looks at the parent, only at lastSync_: with that
+// one gone, it asks nothing until the next parent has sent a whole Sync.
 void PTPSlave::forgetParent() {
     currentMaster_.reset();
     {
@@ -1170,7 +1171,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
 
         // Verify the requesting port identity matches ours (bytes 44-53)
         PTPPortIdentity requestingPort;
-        parsePortIdentity(data, 44, requestingPort);
+        parsePortIdentity(data, kRequestingPortOffset, requestingPort);
         if (!(requestingPort == selfPortId_)) return;
 
         // Parse t4 (master's receive timestamp of our Delay_Req)

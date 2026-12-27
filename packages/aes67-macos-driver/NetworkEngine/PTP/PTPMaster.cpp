@@ -39,10 +39,9 @@ namespace {
     constexpr size_t   kHeaderSize = 34;
     constexpr int      kReceiveWaitMs = 250;  // how often running_ is looked at
 
-    // Same offsets as PTPSlave.cpp's Announce parser — kept in sync
-    // deliberately, not shared, because a mismatch here would be caught
-    // immediately by TestPTPMaster's round-trip test against PTPSlave's own
-    // parser, which is exactly the point of that test.
+    // Same offsets as PTPSlave.cpp's Announce parser, kept in sync by hand.
+    // TestPTPLoopback has our slave follow the Announce built here, which
+    // shows a gross mismatch only: no test compares the fields one by one.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -500,9 +499,9 @@ bool PTPMaster::sendAnnounce() {
     msg[32] = 5; // controlField: Announce, IEEE 1588-2008 Table 23
     msg[33] = static_cast<uint8_t>(logAnnounceInterval_);
 
-    // originTimestamp (34-43) and currentUtcOffset (44-45) left zero —
-    // AES67 doesn't use them; every AES67 clock already treats PTP time as
-    // TAI-equivalent per the Media Profile.
+    // originTimestamp (34-43) and currentUtcOffset (44-45) left zero, and so
+    // are the flags ptpTimescale and currentUtcOffsetValid: the time sent here
+    // is this machine's, which is UTC and not TAI, and no offset is claimed.
     msg[46] = 0; // reserved
 
     msg[kAnnounceGMPriority1Offset] = data.dataset.priority1;
