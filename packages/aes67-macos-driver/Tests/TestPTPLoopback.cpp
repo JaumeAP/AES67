@@ -168,10 +168,9 @@ TEST_CASE("Sender Timestamps Count The Grandmaster's Own Timescale") {
     REQUIRE(slave.start());
 
     const auto reference = [&]() -> std::optional<uint64_t> {
-        if (!slave.isLocked()) return std::nullopt;
-        const int64_t offset = slave.getOffsetNs();
-        if (!slave.isLocked()) return std::nullopt;
-        return ptpSystemTimeNs() - static_cast<uint64_t>(offset);
+        const std::optional<int64_t> offset = slave.offset().lockedOffsetNs();
+        if (!offset) return std::nullopt;
+        return ptpSystemTimeNs() - static_cast<uint64_t>(*offset);
     };
     constexpr uint32_t kRate = 48000;
     const auto samplesOff = [&] {
@@ -192,7 +191,7 @@ TEST_CASE("Sender Timestamps Count The Grandmaster's Own Timescale") {
     CHECK(waitFor([&] { return samplesOff() < 480; }, std::chrono::milliseconds(15000)));
     std::cout << "locked again " << std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now() - stepped).count()
-              << " ms after the step, deviation " << slave.getOffsetDeviationNs() << " ns\n";
+              << " ms after the step, deviation " << slave.offset().deviationNs().value_or(-1) << " ns\n";
     slave.stop();
     master.stop();
 }

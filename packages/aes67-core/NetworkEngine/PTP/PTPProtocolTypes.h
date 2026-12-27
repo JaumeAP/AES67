@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 // The dataset comparison of IEEE 1588 §9.3 and the dataset it compares live in
@@ -326,13 +327,15 @@ struct PTPSlaveConfig {
 
 struct PTPMeasurement {
     int64_t offsetFromMasterNs;       // offset = (t2 - t1) - meanPathDelay, at each Sync
-    int64_t offsetDeviationNs;        // standard deviation of the measured ones around it
+    std::optional<int64_t> offsetDeviationNs; // standard deviation of the measured ones around
+                                      // it, or nothing while they are too few
+    bool locked;                      // the offset is known: see PTPOffsetTracker
     int64_t meanPathDelayNs;          // delay  = ((t2 - t1) + (t4 - t3)) / 2, at each Delay_Resp
     double frequencyDriftPpb;         // parts per billion drift estimate
     PTPClockIdentity grandmasterID;
     uint8_t clockClass;
     uint8_t clockAccuracy;
-    bool valid;
+    bool valid;                       // false when there is no master to measure
 };
 
 using PTPMeasurementCallback = std::function<void(const PTPMeasurement&)>;

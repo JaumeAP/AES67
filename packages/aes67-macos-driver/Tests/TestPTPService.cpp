@@ -194,72 +194,70 @@ TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
     status.locked = 1;
     status.clockClass = 6;
     status.offsetNs = -4242;
-    status.offsetDeviationNs = 777;
     status.pathDelayNs = 8484;
+    status.grandmasterIdentity[7] = 0x2A;
     CHECK(waitFor([&] {
         server->publish(status);
-        return ptp.getState().isLocked.load();
+        return ptp.getState().offset.locked();
     }, std::chrono::milliseconds(4000)));
-    CHECK(ptp.getState().masterOffsetNs.load() == -4242);
-    CHECK(ptp.getDiagnostics().offsetStdDev == doctest::Approx(777.0));
+    CHECK(ptp.getState().offset.offsetNs() == -4242);
+    CHECK(ptp.getDiagnostics().masterClockID == "00:00:00:00:00:00:00:2a");
+    // The daemon has not said how steady it is, and that is not a zero.
+    CHECK_FALSE(ptp.getDiagnostics().offsetStdDev.has_value());
+    status.deviationKnown = 1;
+    status.offsetDeviationNs = 777;
+    CHECK(waitFor([&] {
+        server->publish(status);
+        return ptp.getDiagnostics().offsetStdDev.has_value();
+    }, std::chrono::milliseconds(4000)));
+    CHECK(ptp.getDiagnostics().offsetStdDev == 777.0);
+    CHECK(ptp.getState().offset.deviationNs() == 777);
 
-    // Daemon gone: the lock has to go with it.
+    // Daemon gone: the lock has to go with it, and the offset with the lock:
+    // nothing measures it any more.
     server.reset();
-    CHECK(waitFor([&] { return !ptp.getState().isLocked.load(); },
+    CHECK(waitFor([&] { return !ptp.getState().offset.locked(); },
                   std::chrono::milliseconds(kPTPServiceStaleMs + 3000)));
-    // And the offset with it: nothing measures it any more.
-    CHECK(waitFor([&] { return ptp.getState().masterOffsetNs.load() == 0; },
+    CHECK(waitFor([&] { return ptp.getState().offset.offsetNs() == 0; },
                   std::chrono::milliseconds(1000)));
     ptp.stop();
 }
 
-TEST_CASE("A measurement that is no longer valid takes the lock and the offset away") {
+TEST_CASE("Nothing of the last master is left once it is gone") {
     PTPDInterface ptp(true);  // no engine of its own: this case is the engine
-    PTPMeasurement m{};
-    m.offsetFromMasterNs = -4242;
-    m.frequencyDriftPpb = 17.5;
-    m.clockClass = 6;
-    m.valid = true;
-    ptp.takeMeasurement(m);
-    REQUIRE(ptp.getState().isLocked.load());
-    REQUIRE(ptp.getState().masterOffsetNs.load() == -4242);
-
-    m.valid = false;
-    m.clockClass = 255;
-    m.clockAccuracy = 0xFE;
-    ptp.takeMeasurement(m);
-    CHECK(ptp.getState().clockClass.load() == 255);
-    CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
-    CHECK_FALSE(ptp.getState().isLocked.load());
-    CHECK(ptp.getState().masterOffsetNs.load() == 0);
-    CHECK(ptp.getState().offsetNs.load() == 0);
-    CHECK(ptp.getState().frequencyDrift.load() == doctest::Approx(0.0));
-    CHECK_FALSE(ptp.getDiagnostics().isLocked);
-    CHECK(ptp.getDiagnostics().offsetNs == 0);
-    CHECK(ptp.getDiagnostics().clockClass == 255);
-    CHECK(ptp.getDiagnostics().clockAccuracy == 0xFE);
-}
-
-TEST_CASE("Nothing of the last master is left after stop") {
-    PTPDInterface ptp(true);
     ptp.start();
     PTPMeasurement m{};
     m.offsetFromMasterNs = -4242;
+    m.offsetDeviationNs = 12;
+    m.frequencyDriftPpb = 17.5;
     m.clockClass = 6;
     m.clockAccuracy = 0x21;
     m.valid = true;
+    // Measured and not locked yet: there to see and not to use.
     ptp.takeMeasurement(m);
-    REQUIRE(ptp.getState().isLocked.load());
+    CHECK_FALSE(ptp.getState().offset.locked());
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+    CHECK(ptp.getDiagnostics().offsetNs == -4242);
+    m.locked = true;
+    ptp.takeMeasurement(m);
+    REQUIRE(ptp.getState().offset.lockedOffsetNs() == -4242);
     REQUIRE(ptp.getState().clockClass.load() == 6);
+    REQUIRE(ptp.getDiagnostics().isLocked);
 
-    ptp.stop();
-    CHECK_FALSE(ptp.getState().isLocked.load());
-    CHECK(ptp.getState().masterOffsetNs.load() == 0);
+    SUBCASE("a measurement that is no longer valid") {
+        m.valid = false;
+        ptp.takeMeasurement(m);
+    }
+    SUBCASE("stopped") { ptp.stop(); }
+    CHECK_FALSE(ptp.getState().offset.locked());
+    CHECK(ptp.getState().offset.offsetNs() == 0);
+    CHECK(ptp.getState().frequencyDrift.load() == doctest::Approx(0.0));
     CHECK(ptp.getState().clockClass.load() == 255);
     CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
     const PTPDiagnostics diag = ptp.getDiagnostics();
     CHECK_FALSE(diag.isLocked);
     CHECK(diag.offsetNs == 0);
+    CHECK_FALSE(diag.offsetStdDev.has_value());
     CHECK(diag.masterClockID.empty());
     CHECK(diag.clockClass == 255);
     CHECK(diag.clockAccuracy == 0xFE);

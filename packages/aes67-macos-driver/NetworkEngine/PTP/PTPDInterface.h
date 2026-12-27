@@ -10,6 +10,7 @@
 #include "PTPArbitrator.h"
 #include "NetworkEngine/PTP/PTPSettingsMapping.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
+#include "NetworkEngine/PTP/PTPLockedOffset.h"
 #include "PTPService.h"
 
 namespace AES67 {
@@ -18,12 +19,10 @@ namespace AES67 {
 class PTPSlave;
 
 struct PTPState {
-    std::atomic<int64_t> masterOffsetNs;   // offsetFromMaster: Local Time - PTP Time
+    PTPLockedOffset offset;                // offsetFromMaster: Local Time - PTP Time
     std::atomic<double> frequencyDrift;    // Parts per billion drift
-    std::atomic<bool> isLocked;            // Whether the PTP clock is synchronized
     std::atomic<int> clockClass;           // PTP clock class
     std::atomic<int> clockAccuracy;        // PTP clock accuracy
-    std::atomic<uint64_t> offsetNs;        // Current offset in nanoseconds
 };
 
 class PTPDInterface {
@@ -49,7 +48,7 @@ public:
 
     // Get diagnostic information: a snapshot, not a live reference.
     // diagnostics_ is written from whichever thread calls
-    // onPTPMeasurement() -- PTPSlave's own receive thread via the
+    // takeMeasurement() -- PTPSlave's own receive thread via the
     // onMeasurement callback, or this class's own serviceLoop() thread --
     // while this is called from the HAL/Manager-app-facing thread that
     // reads PTP status for display. A reference into a mutex-protected
@@ -103,21 +102,16 @@ public:
     /// before start().
     PTPRole getRole() const;
 
-    /// What the in-process slave calls with each measurement, and with one
-    /// that is not valid when its master is gone, which takes the lock and the
-    /// offset away. Public so that a test can hand one in without a master.
+    /// What the in-process slave calls with each measurement, and the daemon's
+    /// reader with each status. One that is not valid says that the master is
+    /// gone, and takes the lock and the offset away. Public so that a test can
+    /// hand one in without a master.
     void takeMeasurement(const PTPMeasurement& m);
 
 private:
     /// No lock, and nothing left over from the master it was with: offset,
     /// drift, identity, class or accuracy, here or in the diagnostics.
     void clearLock();
-
-    // Called by PTPSlave when new measurements arrive
-    void onPTPMeasurement(int64_t offsetNs, int64_t deviationNs, int64_t pathDelayNs,
-                          double driftPpb, uint8_t clockClass,
-                          uint8_t clockAccuracy, bool locked,
-                          const std::string& grandmasterID);
 
     PTPState state_;
     PTPDiagnostics diagnostics_;

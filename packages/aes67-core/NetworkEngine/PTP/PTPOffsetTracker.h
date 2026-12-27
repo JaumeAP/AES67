@@ -133,8 +133,12 @@ public:
     double rate() const { return line_.slope(); }
 
     /// How well the line is followed: the standard deviation of the measured
-    /// offsets around it. 0 until three measurements agree.
-    int64_t deviationNs() const { return std::llround(line_.deviation()); }
+    /// offsets around it. Nothing until three measurements agree: two are
+    /// always on a line.
+    std::optional<int64_t> deviationNs() const {
+        if (line_.count() < 3) return std::nullopt;
+        return std::llround(line_.deviation());
+    }
 
 private:
     class Line {

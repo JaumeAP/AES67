@@ -265,21 +265,28 @@ TEST_CASE("The PTP Diagnostics Property Answers Before Anything Is Connected") {
 
     // Every key the Swift side reads has to be present even when there is no
     // grandmaster: a missing key there reads as zero and shows as "locked".
+    const auto has = [&](const char* key) {
+        CFStringRef keyRef = CFStringCreateWithCString(
+            kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+        REQUIRE(keyRef != nullptr);
+        const bool found = CFDictionaryContainsKey(dict, keyRef);
+        CFRelease(keyRef);
+        return found;
+    };
     for (const char* key : {kPTPDiagKeyIsConnected, kPTPDiagKeyIsLocked,
                             kPTPDiagKeyMasterClockID, kPTPDiagKeyClockClass,
-                            kPTPDiagKeyClockAccuracy, kPTPDiagKeyOffsetNs, kPTPDiagKeyOffsetDeviationNs,
+                            kPTPDiagKeyClockAccuracy, kPTPDiagKeyOffsetNs,
                             kPTPDiagKeyCurrentDomain, kPTPDiagKeyRole,
                             kPTPDiagKeyEverWasMaster, kPTPDiagKeyHasCompetitor,
                             kPTPDiagKeyCompetitorPriority1, kPTPDiagKeyCompetitorPriority2,
                             kPTPDiagKeySyncMessagesReceived,
                             kPTPDiagKeyAnnounceMessagesReceived}) {
-        CFStringRef keyRef = CFStringCreateWithCString(
-            kCFAllocatorDefault, key, kCFStringEncodingUTF8);
-        REQUIRE(keyRef != nullptr);
         INFO("key: " << key);
-        CHECK(CFDictionaryContainsKey(dict, keyRef));
-        CFRelease(keyRef);
+        CHECK(has(key));
     }
+    // But for the deviation, which nothing measured has: a zero would be the
+    // best there is.
+    CHECK_FALSE(has(kPTPDiagKeyOffsetDeviationNs));
 
     CFRelease(value);
 }

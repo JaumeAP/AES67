@@ -54,6 +54,11 @@ struct PTPServiceStatus {
     uint8_t clockAccuracy = 0xFE;
     uint8_t domain = 0;
 
+    // Whether offsetDeviationNs says anything: too few measurements have no
+    // deviation, and 0 is that of the best clock there is.
+    uint8_t deviationKnown = 0;
+    uint8_t reserved[3] = {0, 0, 0};
+
     int64_t offsetNs = 0;           // slave clock minus master clock, of any size
     int64_t offsetDeviationNs = 0;  // of the measured offsets around that one
     int64_t pathDelayNs = 0;
@@ -71,7 +76,7 @@ struct PTPServiceStatus {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(PTPServiceStatus) == 76,
+static_assert(sizeof(PTPServiceStatus) == 80,
               "PTPServiceStatus is a wire struct: changing its size is a "
               "protocol change and needs kPTPServiceVersion bumped");
 

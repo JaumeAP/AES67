@@ -31,6 +31,7 @@
 // NetworkEngine/PTP/PTPProtocolTypes.h. What is left here is the state machine
 // that owns the sockets and threads.
 #include "NetworkEngine/PTP/PTPForeignMasterTable.h"
+#include "NetworkEngine/PTP/PTPLockedOffset.h"
 #include "NetworkEngine/PTP/PTPOffsetTracker.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
@@ -63,15 +64,12 @@ public:
     // Locked says that the offset is known, not that it is small: this slave
     // sets no clock, so with a grandmaster on TAI it is locked and 37 s away.
     // What the offset is for is the grandmaster's time, which is this
-    // machine's CLOCK_REALTIME less getOffsetNs(). Ask isLocked() before and
-    // after reading it: a step takes the lock first and moves the offset next.
-    bool isLocked() const { return locked_.load(std::memory_order_acquire); }
-    int64_t getOffsetNs() const { return offsetNs_.load(std::memory_order_acquire); }
-    /// How well the offset is followed: the standard deviation of the measured
-    /// ones around the filtered one. This is the figure that is good or bad.
-    int64_t getOffsetDeviationNs() const {
-        return offsetDeviationNs_.load(std::memory_order_acquire);
-    }
+    // machine's CLOCK_REALTIME less offset().lockedOffsetNs(). The figure that
+    // is good or bad is offset().deviationNs().
+    const PTPLockedOffset& offset() const { return offset_; }
+    bool isLocked() const { return offset_.locked(); }
+    /// To show, and not to tell a time with: it does not say if it is locked.
+    int64_t getOffsetNs() const { return offset_.offsetNs(); }
     int64_t getMeanPathDelayNs() const { return pathDelayNs_.load(std::memory_order_acquire); }
     double getFrequencyDriftPpb() const { return frequencyDriftPpb_.load(std::memory_order_acquire); }
     std::string getGrandmasterID() const;
@@ -318,11 +316,9 @@ private:
     SyncExchange delayReqSync_;           // The Sync that preceded that Delay_Req
 
     // Computed values (atomics for lock-free reading from other threads)
-    std::atomic<int64_t> offsetNs_{0};
-    std::atomic<int64_t> offsetDeviationNs_{0};
+    PTPLockedOffset offset_;
     std::atomic<int64_t> pathDelayNs_{0};
     std::atomic<double> frequencyDriftPpb_{0.0};
-    std::atomic<bool> locked_{false};
 
     // The filter of t2 - t1 and the lock, the receive thread's own.
     PTPOffsetTracker offsets_;

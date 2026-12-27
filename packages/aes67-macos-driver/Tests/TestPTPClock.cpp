@@ -159,8 +159,7 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
 
     for (const int64_t offset : {int64_t{5000000}, int64_t{-5000000}}) {
         CAPTURE(offset);
-        state.masterOffsetNs = offset;
-        state.isLocked = true;
+        state.offset.publish(offset, std::nullopt, true);
 
         const auto aheadOfMaster = [&local](uint64_t ptpTime) {
             return static_cast<int64_t>(local.getTime() - ptpTime);
@@ -171,7 +170,7 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
         CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
 
         // Not locked, the offset means nothing and the local clock answers.
-        state.isLocked = false;
+        state.offset.publish(offset, std::nullopt, false);
         CHECK_FALSE(clock.getLockedTime().has_value());
         CHECK(std::abs(aheadOfMaster(clock.getTime())) < 1000000);
     }
@@ -393,6 +392,7 @@ TEST_CASE("The locked time is the grandmaster's, whatever its timescale") {
 
         PTPMeasurement m{};
         m.offsetFromMasterNs = offset;
+        m.locked = true;
         m.valid = true;
         ptp.takeMeasurement(m);
         const int64_t before = systemNs();

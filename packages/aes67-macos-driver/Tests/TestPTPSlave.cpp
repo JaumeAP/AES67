@@ -297,13 +297,13 @@ TEST_CASE("It locks to a master of any timescale, and gives that timescale") {
     CHECK(pair.here(pair.at) - static_cast<uint64_t>(pair.slave.getOffsetNs()) ==
           pair.there(pair.at));
     // How well it follows is another figure, and it is on the diagnostics.
-    CHECK(pair.slave.getOffsetDeviationNs() == 0);
+    CHECK(pair.slave.offset().deviationNs() == 0);
     CHECK(diagnosticsOf(pair.slave).offsetNs == ahead);
     pair.sync(20000);
-    CHECK(pair.slave.getOffsetDeviationNs() > 0);
-    CHECK(pair.slave.getOffsetDeviationNs() < 20000);
-    CHECK(diagnosticsOf(pair.slave).offsetStdDev ==
-          doctest::Approx(static_cast<double>(pair.slave.getOffsetDeviationNs())));
+    const std::optional<int64_t> deviation = pair.slave.offset().deviationNs();
+    CHECK(deviation > 0);
+    CHECK(deviation < 20000);
+    CHECK(diagnosticsOf(pair.slave).offsetStdDev == static_cast<double>(deviation.value_or(-1)));
 }
 
 TEST_CASE("200 ppm between the clocks bias neither the offset nor the delay") {

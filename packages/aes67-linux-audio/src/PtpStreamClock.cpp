@@ -41,9 +41,9 @@ void PtpStreamClock::tick() {
     }
 
     const std::string grandmaster = asRefclkIdentity(slave_.getGrandmasterID());
-    const int64_t offset = slave_.getOffsetNs();
-    if (slave_.isLocked()) {
-        status_ = {ClockState::Locked, grandmaster, offset, "", slave_.getOffsetDeviationNs()};
+    const PTPLockedOffset& offset = slave_.offset();
+    if (const auto locked = offset.lockedOffsetNs()) {
+        status_ = {ClockState::Locked, grandmaster, locked, "", offset.deviationNs()};
         return;
     }
     if (status_.state == ClockState::Locked) status_.state = ClockState::Holdover;
@@ -56,18 +56,16 @@ void PtpStreamClock::tick() {
         status_.note = "no grandmaster heard";
         return;
     }
-    status_.offsetNs = offset;
-    status_.deviationNs = slave_.getOffsetDeviationNs();
+    status_.offsetNs = offset.offsetNs();
+    status_.deviationNs = offset.deviationNs();
     status_.note = "following " + grandmaster + ", not locked yet";
 }
 
 StreamClock::Reference PtpStreamClock::reference() {
     return [this]() -> std::optional<uint64_t> {
-        if (!slave_.isLocked()) return std::nullopt;
-        const int64_t offset = slave_.getOffsetNs();
-        // Asked again: an offset from after it was lost is no offset.
-        if (!slave_.isLocked()) return std::nullopt;
-        const int64_t now = systemNanoseconds() - offset;
+        const std::optional<int64_t> offset = slave_.offset().lockedOffsetNs();
+        if (!offset) return std::nullopt;
+        const int64_t now = systemNanoseconds() - *offset;
         if (now < 0) return std::nullopt;
         return static_cast<uint64_t>(now);
     };

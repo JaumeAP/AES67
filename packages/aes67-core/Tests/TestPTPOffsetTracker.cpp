@@ -77,6 +77,8 @@ TEST_CASE("It locks after eight that agree, whatever the size of the offset") {
     clocks.next(tracker);
     CHECK(tracker.offsetNs() == offset);
     CHECK_FALSE(tracker.locked());
+    // One measurement says nothing of how steady they are, and that is not a 0.
+    CHECK_FALSE(tracker.deviationNs().has_value());
     CHECK(untilLocked(tracker, clocks) == 7);
     CHECK(tracker.offsetNs() == offset);
     CHECK(tracker.deviationNs() == 0);
@@ -125,7 +127,7 @@ TEST_CASE("Jitter is smoothed, reported, and leaves no bias behind") {
         const auto off = static_cast<double>(tracker.offsetNs() - clocks.truth());
         error += off / kMany;
         squares += off * off / kMany;
-        deviation += static_cast<double>(tracker.deviationNs()) / kMany;
+        deviation += static_cast<double>(tracker.deviationNs().value()) / kMany;
     }
     // The end of a line through n points has (4n - 2) / (n (n + 1)) of the
     // variance of one: 0.645 of the deviation for eight.

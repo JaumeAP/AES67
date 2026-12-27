@@ -255,10 +255,11 @@ void PTPSlave::setMeasurementCallback(PTPMeasurementCallback cb) {
 }
 
 void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
-    diag.isLocked = locked_.load(std::memory_order_acquire);
-    diag.currentOffset = static_cast<double>(offsetNs_.load(std::memory_order_acquire));
-    diag.offsetNs = offsetNs_.load(std::memory_order_acquire);
-    diag.offsetStdDev = static_cast<double>(offsetDeviationNs_.load(std::memory_order_acquire));
+    const std::optional<int64_t> locked = offset_.lockedOffsetNs();
+    diag.isLocked = locked.has_value();
+    diag.offsetNs = locked.value_or(offset_.offsetNs());
+    diag.currentOffset = static_cast<double>(diag.offsetNs);
+    diag.offsetStdDev = offset_.deviationNs();
     diag.frequencyOffset = frequencyDriftPpb_.load(std::memory_order_acquire) / 1000.0; // PPB to PPM
     diag.currentDomain = config_.domain;
 
@@ -1053,11 +1054,8 @@ void PTPSlave::forgetParent() {
     advertisedDelayReqIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedAnnounceIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedSyncIntervalMs_.store(0, std::memory_order_relaxed);
-    // The lock before the offset: see calculateOffset().
-    locked_.store(false, std::memory_order_release);
+    offset_.clear();
     offsets_.reset();
-    offsetNs_.store(0, std::memory_order_release);
-    offsetDeviationNs_.store(0, std::memory_order_release);
     lastDriftTimeNs_ = 0;
     frequencyDriftPpb_.store(0.0, std::memory_order_release);
     // Peer delay is the exception: it is the link to the neighbour, whichever
@@ -1363,15 +1361,9 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     // message may carry end six hundred million seconds before the bits do.
     const int64_t offset =
         offsets_.offsetNs() - pathDelayNs_.load(std::memory_order_acquire);
-    const bool wasLocked = locked_.load(std::memory_order_acquire);
+    const bool wasLocked = offset_.locked();
     const bool nowLocked = offsets_.locked();
-
-    // Whoever reads the offset asks for the lock before and after it, so the
-    // lock goes before the offset it was for and comes after the one it is for.
-    if (!nowLocked) locked_.store(false, std::memory_order_release);
-    offsetNs_.store(offset, std::memory_order_release);
-    offsetDeviationNs_.store(offsets_.deviationNs(), std::memory_order_release);
-    if (nowLocked) locked_.store(true, std::memory_order_release);
+    offset_.publish(offset, offsets_.deviationNs(), nowLocked);
 
     updateDrift(sync.t2Ns);
 
@@ -1379,7 +1371,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
         if (nowLocked) {
             std::cout << "[PTPSlave] LOCKED to master — offset="
                       << offset << "ns deviation="
-                      << offsets_.deviationNs() << "ns delay="
+                      << offsets_.deviationNs().value_or(0) << "ns delay="
                       << pathDelayNs_.load(std::memory_order_acquire) << "ns" << '\n';
         } else {
             std::cout << "[PTPSlave] Lock LOST — offset="
@@ -1427,8 +1419,10 @@ void PTPSlave::updateDrift(int64_t nowNs) {
 // slave anything, and anything includes what masterMutex_ guards.
 void PTPSlave::reportMeasurement(bool valid) {
     PTPMeasurement m;
-    m.offsetFromMasterNs = offsetNs_.load(std::memory_order_acquire);
-    m.offsetDeviationNs = offsetDeviationNs_.load(std::memory_order_acquire);
+    // From the thread that publishes the offset: nothing moves in between.
+    m.offsetFromMasterNs = offset_.offsetNs();
+    m.offsetDeviationNs = offset_.deviationNs();
+    m.locked = offset_.locked();
     m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {

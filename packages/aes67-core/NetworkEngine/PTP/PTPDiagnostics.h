@@ -3,6 +3,7 @@
 
 #include <string>
 #include <chrono>
+#include <optional>
 
 namespace AES67 {
 
@@ -27,7 +28,9 @@ struct PTPDiagnostics {
     // Quality metrics
     double currentOffset{0.0};  // Current offset in nanoseconds
     double meanOffset{0.0};     // Mean offset over time
-    double offsetStdDev{0.0};   // Of the measured offsets around the filtered one, ns
+    // Of the measured offsets around the filtered one, ns. Nothing while there
+    // are too few of them: that is not a deviation of zero.
+    std::optional<double> offsetStdDev;
     double frequencyOffset{0.0}; // Frequency offset in PPM
     
     // Timing quality
