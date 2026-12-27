@@ -3,9 +3,33 @@
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "NetworkEngine/SinkFollow.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace AES67::LinuxAudio {
+
+namespace {
+
+// Whether the same session is listed with a higher version: a changed
+// description is announced under another hash (RFC 2974 sec 6), so the listener
+// keeps the old one beside it until its time is over. User name, session id and
+// address of the o= line name a session, and the version tells which of its
+// descriptions is the newest (RFC 4566 sec 5.2). An id of 0 is one the sender
+// never chose, so there the name has to agree too.
+//
+// Only what is announced is compared, never what is in use: a device that begins
+// its versions again after a restart is followed once its old entry is gone.
+bool isOutdated(const SDPSession& session, const std::vector<SDPSession>& all) {
+    return std::any_of(all.begin(), all.end(), [&](const SDPSession& other) {
+        return other.sessionVersion > session.sessionVersion &&
+               other.sessionID == session.sessionID &&
+               other.originUsername == session.originUsername &&
+               other.originAddress == session.originAddress &&
+               (session.sessionID != 0 || other.sessionName == session.sessionName);
+    });
+}
+
+}  // namespace
 
 DescriptionSource::DescriptionSource(DescribedBy kind, std::string source, Announced announced)
     : kind_(kind), source_(std::move(source)), announced_(std::move(announced)) {}
@@ -18,7 +42,9 @@ std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession
 std::optional<SDPSession> DescriptionSource::fromAnnounced(
     const std::optional<SDPSession>& inUse) {
     note_.clear();
-    for (const SDPSession& session : announced_()) {
+    const std::vector<SDPSession>& all = announced_();
+    for (const SDPSession& session : all) {
+        if (isOutdated(session, all)) continue;
         if (!inUse) {
             if (session.sessionName == source_) return session;
             continue;

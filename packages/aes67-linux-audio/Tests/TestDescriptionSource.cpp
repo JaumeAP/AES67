@@ -50,10 +50,37 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     CHECK(source.note().empty());
     CHECK_FALSE(source.poll(inUse, true, kNow));
 
-    announced[1].connectionAddress = "239.1.1.3";
+    // A changed description is another announcement: the listener keeps the old
+    // one beside it until that has not been repeated for five minutes.
+    announced.push_back(announcedAs("Studio A", "239.1.1.3"));
+    announced.back().sessionVersion = announced[1].sessionVersion + 1;
     const auto moved = source.poll(inUse, true, kNow);
     REQUIRE(moved);
     CHECK(moved->connectionAddress == "239.1.1.3");
+    CHECK_FALSE(source.poll(moved, true, kNow));
+
+    // The same for a receiver that starts while both are listed.
+    const auto fresh = source.poll(std::nullopt, false, kNow);
+    REQUIRE(fresh);
+    CHECK(fresh->connectionAddress == "239.1.1.3");
+
+    // A device that begins its versions again is followed once its old
+    // announcement is gone.
+    announced = {announcedAs("Studio A", "239.1.1.4")};
+    const auto again = source.poll(moved, true, kNow);
+    REQUIRE(again);
+    CHECK(again->connectionAddress == "239.1.1.4");
+}
+
+TEST_CASE("The version of one session says nothing about another one") {
+    std::vector<SDPSession> announced{announcedAs("Studio A", "239.1.1.2"),
+                                      announcedAs("Studio B", "239.1.1.3", "192.0.2.2")};
+    announced[1].sessionVersion = 900;
+    DescriptionSource source(DescribedBy::Session, "Studio A",
+                             [&]() -> const std::vector<SDPSession>& { return announced; });
+    const auto found = source.poll(std::nullopt, false, kNow);
+    REQUIRE(found);
+    CHECK(found->connectionAddress == "239.1.1.2");
 }
 
 TEST_CASE("A stranger with the same name is not followed, and is told of") {
