@@ -94,6 +94,10 @@ TEST_CASE("A good file gives what it says, and its defaults") {
 
 TEST_CASE("What is not JSON is refused with its line") {
     CHECK(refusal("\"domain\": 3,", "\"domain\": 3").find("line 5: ") == 0);
+    // A second list of the same name would take the place of the first.
+    const std::string twice = refusal("\"senders\"", "\"receivers\": [],\n  \"senders\"");
+    CHECK(twice.find("line 12: ") == 0);
+    CHECK(twice.find("\"receivers\"") != std::string::npos);
     std::string error;
     CHECK_FALSE(parseSettings("", error));
     CHECK_FALSE(error.empty());

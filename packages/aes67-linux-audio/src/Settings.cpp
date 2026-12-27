@@ -275,7 +275,7 @@ std::string withLine(const std::string& text, const std::string& error) {
 
 std::optional<Settings> parseSettings(const std::string& text, std::string& error) {
     JsonValue json;
-    if (!Ravenna::parseJson(text, json, error)) {
+    if (!Ravenna::parseJson(text, json, error, Ravenna::RepeatedNames::Refused)) {
         error = withLine(text, error);
         return std::nullopt;
     }
