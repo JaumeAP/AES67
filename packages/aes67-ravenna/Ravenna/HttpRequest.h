@@ -37,13 +37,28 @@ struct BodyFraming {
     enum class Kind {
         NotStated,  ///< A request has no body then, and an answer ends with the connection.
         Length,     ///< `length` bytes.
-        Malformed,  ///< A length that is no number, or two that differ.
-        Coded,      ///< A transfer coding, which nothing here reads.
+        Chunked,    ///< As decodeChunked() reads it.
+        Coded,      ///< Any other transfer coding, which nothing here reads.
+        Malformed,  ///< A length that is no number, two that differ, or one beside a coding.
     };
     Kind kind{Kind::NotStated};
     size_t length{0};
+    std::string coding;  ///< Its name. `identity` is none.
 };
 BodyFraming bodyFraming(const std::string& text);
+
+/// What the chunks of a body are together.
+struct ChunkedBody {
+    enum class State { NotWhole, Whole, Malformed };
+    State state{State::NotWhole};
+    std::string body;  ///< When it is whole.
+};
+
+/// Reads the chunked transfer coding (RFC 9112 sec 7.1) from the first byte
+/// after the headers. The trailers are skipped, and what follows them is not
+/// looked at. A body of more than `most` bytes is malformed as soon as a chunk
+/// says so.
+ChunkedBody decodeChunked(const std::string& coded, size_t most);
 
 struct ReceivedRequest {
     std::string text;   ///< Up to the end of its body. Empty when nothing came.
@@ -54,8 +69,7 @@ struct ReceivedRequest {
 /// is refused, and nothing may act on it, when it does not come whole by the
 /// deadline or without a silence of `silenceMs` (408), when it is longer than
 /// `most` or says so (413), when its length is not one number (400), and when
-/// its body is in a transfer coding, which this reads none of (501, RFC 9112
-/// sec 6.1).
+/// its body is in a transfer coding, chunked too (501, RFC 9112 sec 6.1).
 ReceivedRequest receiveRequest(int fd, SocketDeadline deadline, int silenceMs, size_t most);
 
 /// Ends what is sent and reads what is still coming, until the client closes or

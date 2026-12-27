@@ -118,7 +118,8 @@ TEST_CASE("A GET reaches the server and its body comes back") {
     CHECK(response.body == "v=0\r\ns=Studio\r\n");
 
     const std::string request = server.request();
-    CHECK(request.find("GET /session.sdp HTTP/1.0\r\n") == 0);
+    CHECK(request.find("GET /session.sdp HTTP/1.1\r\n") == 0);
+    CHECK(request.find("Connection: close\r\n") != std::string::npos);
     CHECK(request.find("Accept: application/sdp\r\n") != std::string::npos);
     CHECK(request.find("Host: 127.0.0.1:") != std::string::npos);
 }
@@ -156,7 +157,7 @@ TEST_CASE("A POST carries its body, its type and its length") {
     CHECK(response.error.empty());
 
     const std::string request = server.request();
-    CHECK(request.find("POST /x-nmos/registration/v1.3/resource HTTP/1.0\r\n") == 0);
+    CHECK(request.find("POST /x-nmos/registration/v1.3/resource HTTP/1.1\r\n") == 0);
     CHECK(request.find("Content-Type: application/json\r\n") != std::string::npos);
     CHECK(request.find("Content-Length: " + std::to_string(payload.size()) + "\r\n") !=
           std::string::npos);
@@ -224,17 +225,30 @@ TEST_CASE("A length that is not a number is refused") {
 }
 
 TEST_CASE("A body that does not say where it ends is refused, and why is said") {
-    // RFC 9112 sec 6.1: the first is no answer to HTTP/1.0. Sec 6.3: the second
-    // is none to anything.
+    // RFC 9112 sec 6.3.
     std::string answer;
-    std::string said;
-    SUBCASE("a transfer coding") {
-        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nv=0\r\n\r\n0\r\n\r\n";
-        said = "transfer coding this will not read: chunked";
+    std::string said = "does not say in one way how long its body is";
+    SUBCASE("a transfer coding that is not chunked") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n";
+        said = "transfer coding this will not read: gzip, chunked";
     }
     SUBCASE("two lengths") {
         answer = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 4\r\n\r\nv=0\r\n";
-        said = "declares a body this will not read";
+    }
+    SUBCASE("a length that is no number") {
+        answer = "HTTP/1.1 200 OK\r\nContent-Length: five\r\n\r\nv=0\r\n";
+    }
+    SUBCASE("chunks and a length") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 15\r\n\r\n"
+                 "5\r\nv=0\r\n\r\n0\r\n\r\n";
+    }
+    SUBCASE("chunks that are none") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nv=0\r\n";
+        said = "in chunks that are malformed";
+    }
+    SUBCASE("chunks without the last one") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nv=0\r\n\r\n";
+        said = "broke off";
     }
     CAPTURE(answer);
     FakeServer server(answer);
@@ -243,6 +257,44 @@ TEST_CASE("A body that does not say where it ends is refused, and why is said") 
     const HTTPResponse response = client.get("/");
     CHECK(response.status == 0);
     CHECK(response.error.find(said) != std::string::npos);
+}
+
+TEST_CASE("An answer has the body its headers and its status give it") {
+    std::string answer;
+    int status = 200;
+    std::string body = "v=0\r\n";
+    SUBCASE("in chunks") {
+        answer = "HTTP/1.1 201 Created\r\nTransfer-Encoding: Chunked\r\n\r\n"
+                 "3\r\nv=0\r\n2\r\n\r\n\r\n0\r\n\r\n";
+        status = 201;
+    }
+    SUBCASE("in no coding, said by its name") {
+        answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\nContent-Length: 5\r\n\r\n"
+                 "v=0\r\nmore";
+    }
+    // RFC 9112 sec 6.3: these have none, whatever their headers say.
+    SUBCASE("204 in chunks that never come") {
+        answer = "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n";
+        status = 204;
+        body = "";
+    }
+    SUBCASE("304 with the length of what it does not send") {
+        answer = "HTTP/1.1 304 Not Modified\r\nContent-Length: 500\r\n\r\n";
+        status = 304;
+        body = "";
+    }
+    SUBCASE("after a 100 and a 103") {
+        answer = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nv=0\r\n";
+    }
+    CAPTURE(answer);
+    FakeServer server(answer);
+    REQUIRE(server.start());
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    const HTTPResponse response = client.get("/");
+    CHECK(response.error == "");
+    CHECK(response.status == status);
+    CHECK(response.body == body);
 }
 
 TEST_CASE("An answer that breaks off is an error, not a short one") {

@@ -27,26 +27,71 @@ namespace {
 
 using Framing = Ravenna::BodyFraming::Kind;
 
-/// Why the body of an answer will not be read, or nothing when it will.
-std::string refusalOf(const std::string& raw, const Ravenna::BodyFraming& framing) {
-    if (framing.kind == Framing::Coded) {
-        return "the answer is in a transfer coding this will not read: " +
-               *Ravenna::headerValue(raw, "Transfer-Encoding");
-    }
-    if (framing.kind == Framing::Malformed || framing.length > HTTPClient::kMaxBodyBytes) {
-        return "the answer declares a body this will not read: " +
-               *Ravenna::headerValue(raw, "Content-Length");
-    }
-    return {};
+/// Of an answer in all, with its headers and the sizes of its chunks.
+constexpr size_t kMostToRead = HTTPClient::kMaxBodyBytes + 8192;
+
+/// The status of an answer, or 0 when its first line gives none: "HTTP/1.1 200
+/// OK", where the words after the number may be missing.
+int statusOf(const std::string& raw) {
+    std::istringstream line(raw.substr(0, raw.find('\n')));
+    std::string version;
+    std::string text;
+    line >> version >> text;
+    const auto status = Ravenna::digitsOnly(text);
+    return status && *status >= 100 && *status <= 599 ? static_cast<int>(*status) : 0;
 }
 
-/// How much of an answer to read, head and body, as far as it says so itself.
-size_t statedLength(const std::string& raw) {
-    const size_t bodyAt = Ravenna::endOfHeaders(raw);
-    if (bodyAt == std::string::npos) return std::string::npos;
+/// The body of an answer whose headers are there, as far as it has come.
+struct ReadBody {
+    bool isWhole{false};  ///< Nothing more of it is wanted.
+    std::string body;
+    std::string error;    ///< Why it will not be read, or nothing when it will.
+};
+
+ReadBody readBody(const std::string& raw) {
+    // Whatever their headers say (RFC 9112 sec 6.3).
+    const int status = statusOf(raw);
+    if (status == 204 || status == 304) return {true, {}, {}};
+
     const Ravenna::BodyFraming framing = Ravenna::bodyFraming(raw);
-    if (!refusalOf(raw, framing).empty()) return bodyAt;
-    return framing.kind == Framing::Length ? bodyAt + framing.length : std::string::npos;
+    std::string body = raw.substr(Ravenna::endOfHeaders(raw));
+    switch (framing.kind) {
+        case Framing::NotStated:
+            break;
+        case Framing::Length:
+            if (framing.length > HTTPClient::kMaxBodyBytes) {
+                return {true, {}, "the answer declares a body this will not read: " +
+                                      std::to_string(framing.length) + " bytes"};
+            }
+            if (body.size() < framing.length) break;
+            body.resize(framing.length);
+            return {true, std::move(body), {}};
+        case Framing::Chunked: {
+            Ravenna::ChunkedBody chunks =
+                Ravenna::decodeChunked(body, HTTPClient::kMaxBodyBytes);
+            if (chunks.state == Ravenna::ChunkedBody::State::NotWhole) break;
+            if (chunks.state == Ravenna::ChunkedBody::State::Whole) {
+                return {true, std::move(chunks.body), {}};
+            }
+            return {true, {}, "the answer is in chunks that are malformed or too long"};
+        }
+        case Framing::Coded:
+            return {true, {}, "the answer is in a transfer coding this will not read: " +
+                                  framing.coding};
+        case Framing::Malformed:
+            return {true, {}, "the answer does not say in one way how long its body is"};
+    }
+    return {false, std::move(body), {}};
+}
+
+/// Takes off what comes before the answer itself: "100 Continue" and its like
+/// are complete messages without a body (RFC 9110 sec 15.2).
+void dropInterim(std::string& raw) {
+    while (true) {
+        const size_t end = Ravenna::endOfHeaders(raw);
+        if (end == std::string::npos || statusOf(raw) / 100 != 1) return;
+        raw.erase(0, end);
+    }
 }
 
 } // namespace
@@ -64,11 +109,10 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     const int fd = connectTo(host_, port_, timeoutMs_, deadline, response.error);
     if (fd < 0) return response;
 
-    // 1.0, because a server must not answer that in a transfer coding (RFC 9112
-    // sec 6.1), and nothing else of 1.1 is wanted on a connection for one
-    // request.
+    // Not 1.0, though a server must not answer that in chunks (RFC 9112 sec
+    // 6.1): there are front ends that refuse it with 426.
     std::ostringstream request;
-    request << method << " " << path << " HTTP/1.0\r\n"
+    request << method << " " << path << " HTTP/1.1\r\n"
             << "Host: " << host_ << ":" << port_ << "\r\n"
             << "User-Agent: AES67macOSDriver\r\n";
     if (!accept_.empty()) request << "Accept: " << accept_ << "\r\n";
@@ -88,14 +132,15 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     // time: a server that keeps talking is cut off rather than followed.
     std::string raw;
     char chunk[4096];
-    size_t whole = std::string::npos;
+    ReadBody read;
     int failure = 0;
-    while (raw.size() < whole && raw.size() <= kMaxBodyBytes + 8192) {
+    while (!read.isWhole && raw.size() <= kMostToRead) {
         const ssize_t n = receiveBefore(deadline, fd, chunk, sizeof(chunk));
         if (n < 0) failure = errno;
         if (n <= 0) break;
         raw.append(chunk, static_cast<size_t>(n));
-        if (whole == std::string::npos) whole = statedLength(raw);
+        dropInterim(raw);
+        if (Ravenna::endOfHeaders(raw) != std::string::npos) read = readBody(raw);
     }
     ::close(fd);
 
@@ -111,48 +156,22 @@ HTTPResponse HTTPClient::perform(const std::string& method,
         return response;
     }
 
-    const size_t bodyAt = Ravenna::endOfHeaders(raw);
-    if (bodyAt == std::string::npos) {
+    if (Ravenna::endOfHeaders(raw) == std::string::npos) {
         response.error = "malformed answer from " + host_;
-        return response;
-    }
-    response.body = raw.substr(bodyAt);
-
-    // "HTTP/1.1 200 OK", where the words after the number may be missing.
-    std::istringstream statusLine(raw.substr(0, raw.find('\n')));
-    std::string version;
-    std::string statusText;
-    statusLine >> version >> statusText;
-    const auto status = Ravenna::digitsOnly(statusText);
-    if (!status || *status < 100 || *status > 599) {
+    } else if (statusOf(raw) == 0) {
         response.error = "malformed status line from " + host_;
-        return response;
-    }
-    response.status = static_cast<int>(*status);
-
-    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(raw);
-    response.error = refusalOf(raw, framing);
-    if (!response.error.empty()) {
-        response.status = 0;
-        return response;
-    }
-    if (framing.kind == Framing::Length) {
-        if (response.body.size() < framing.length) {
-            // Closed before the end (RFC 9112 sec 8): part of a description can
-            // still read as one.
-            response.status = 0;
-            response.error = "the answer from " + host_ + " broke off";
-            return response;
-        }
-        response.body.resize(framing.length);
-    }
-
-    if (response.body.size() > kMaxBodyBytes) {
-        response.status = 0;
+    } else if (!read.error.empty()) {
+        response.error = read.error;
+    } else if (!read.isWhole && (read.body.size() > kMaxBodyBytes || raw.size() > kMostToRead)) {
         response.error = "body larger than " + std::to_string(kMaxBodyBytes) + " bytes";
-        return response;
+    } else if (!read.isWhole && Ravenna::bodyFraming(raw).kind != Framing::NotStated) {
+        // Closed before the end (RFC 9112 sec 8): part of a description can
+        // still read as one.
+        response.error = "the answer from " + host_ + " broke off";
+    } else {
+        response.status = statusOf(raw);
+        response.body = std::move(read.body);
     }
-
     return response;
 }
 

@@ -54,6 +54,8 @@ std::vector<std::vector<uint8_t>> seedCorpus() {
         bytes("OPTIONS * RTSP/1.0\r\nCSeq: 2\r\n\r\n"),
         bytes("GET /x-nmos/node/v1.3/senders/ HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n"),
         bytes("PATCH /x-nmos/connection/v1.1/single/receivers/abc/staged HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"),
+        bytes("HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n4;a=b\r\nWiki\r\n5\r\npedia\r\n0\r\nX: y\r\n\r\n"),
+        bytes("4;a=b\r\nWiki\r\n5\r\npedia\r\n0\r\nX: y\r\n\r\n"),
         bytes("{\"id\":\"a\",\"label\":\"x\",\"n\":[1,2.5,-3e2,true,false,null],\"o\":{\"k\":\"v\\n\"}}"),
         bytes("[[[]]]"),
         // A DNS-SD response, built by the encoder this package ships so that
@@ -75,6 +77,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     { RtspRequest request; (void)parseRtspRequest(text, request); }
     { JsonValue value; std::string error; (void)parseJson(text, value, error); }
     { std::string method, path, body; (void)parseHttpRequest(text, method, path, body); }
+    (void)bodyFraming(text);
+    // The chunks of an answer with headers, and of the input as it is.
+    const size_t bodyAt = endOfHeaders(text);
+    if (bodyAt != std::string::npos) (void)decodeChunked(text.substr(bodyAt), 1024);
+    (void)decodeChunked(text, 1024);
     (void)parseQueryNames(data, size);
     // Both service types, because which one is asked about decides which
     // records are followed and which are walked past.

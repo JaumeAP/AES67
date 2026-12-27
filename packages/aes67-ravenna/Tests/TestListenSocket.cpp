@@ -197,9 +197,12 @@ TEST_CASE("A request that does not come whole reaches no handler") {
     CHECK(patched("-1", "{}") == "HTTP/1.1 400");
     CHECK(patched("two", "{}") == "HTTP/1.1 400");
     CHECK(patched("", "{}") == "HTTP/1.1 400");
-    // RFC 9112 sec 6.3 and 6.1: two lengths, and a coding this does not read.
+    // RFC 9112 sec 6.3 and 6.1: two lengths, one beside a coding, and a coding,
+    // of which the servers read none.
     CHECK(patched("2\r\nContent-Length: 3", "{}") == "HTTP/1.1 400");
-    CHECK(patched("2\r\nTransfer-Encoding: chunked", "{}") == "HTTP/1.1 501");
+    CHECK(patched("2\r\nTransfer-Encoding: chunked", "{}") == "HTTP/1.1 400");
+    CHECK(status(askOnce(http.port(), "PATCH /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+                                      "2\r\n{}\r\n0\r\n\r\n")) == "HTTP/1.1 501");
     CHECK(status(askOnce(http.port(), "PATCH /x HTTP/1.1\nContent-Length: 3\n\n{}")) ==
           "HTTP/1.1 408");
     CHECK(status(askOnce(http.port(), "GET /x HTTP/1.1\r\n")) == "HTTP/1.1 408");

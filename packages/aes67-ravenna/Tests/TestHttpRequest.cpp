@@ -65,7 +65,47 @@ TEST_CASE("Where a body ends is said in one way or not at all") {
     CHECK(framing("Content-Length: 2\r\nContent-Length: 3\r\n").kind == Kind::Malformed);
     CHECK(framing("Content-Length: 2\r\nContent-Length: x\r\n").kind == Kind::Malformed);
     CHECK(framing("Content-Length: two\r\n").kind == Kind::Malformed);
-    CHECK(framing("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Coded);
+    CHECK(framing("Transfer-Encoding: Chunked\r\n").kind == Kind::Chunked);
+    CHECK(framing("Transfer-Encoding: gzip\r\n").kind == Kind::Coded);
+    CHECK(framing("Transfer-Encoding: gzip\r\n").coding == "gzip");
+    CHECK(framing("Transfer-Encoding: identity, chunked\r\n").kind == Kind::Coded);
+    CHECK(framing("Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Coded);
+    CHECK(framing("Transfer-Encoding: identity\r\n").kind == Kind::NotStated);
+    CHECK(framing("Transfer-Encoding: identity\r\nContent-Length: 2\r\n").length == 2);
+    CHECK(framing("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Malformed);
+}
+
+TEST_CASE("Chunks are put together as RFC 9112 sec 7.1 says, or refused") {
+    using State = ChunkedBody::State;
+    constexpr size_t kMost = 64;
+    const auto stateOf = [](const std::string& coded) { return decodeChunked(coded, kMost).state; };
+
+    // Sizes in either case and with zeros before them, extensions, a chunk that
+    // has line ends in it, and trailers. Cut anywhere, it is not whole.
+    const std::string whole = "4;name=\"a;b\"\r\nWiki\r\n00c ; x\r\n\r\npedia\r\n0\r\n\r\n0;last\r\n"
+                              "Expires: never\r\nX: y\r\n\r\n";
+    for (size_t length = 0; length < whole.size(); ++length) {
+        CAPTURE(length);
+        CHECK(stateOf(whole.substr(0, length)) == State::NotWhole);
+    }
+    CHECK(stateOf(whole) == State::Whole);
+    CHECK(decodeChunked(whole, kMost).body == "Wiki\r\npedia\r\n0\r\n");
+    CHECK(decodeChunked(whole + "HTTP/1.1", kMost).body == "Wiki\r\npedia\r\n0\r\n");
+    CHECK(stateOf("0\r\n\r\n") == State::Whole);
+
+    for (const std::string size : {"", " 4", "-4", "+4", "0x4", "4 4", "four", "4\"",
+                                   "FFFFFFFFFFFFFFFF", "10000000000000004", "41"}) {
+        CAPTURE(size);
+        CHECK(stateOf(size + "\r\nWiki\r\n0\r\n\r\n") == State::Malformed);
+    }
+    CHECK(stateOf("4\nWiki\r\n0\r\n\r\n") == State::Malformed);
+    CHECK(stateOf("4\r\nWikipedia\r\n0\r\n\r\n") == State::Malformed);
+    CHECK(stateOf("0\r\nX: y\n\r\n") == State::Malformed);
+
+    // The limit is for all of them together.
+    const std::string half = "20\r\n" + std::string(32, 'a') + "\r\n";
+    CHECK(decodeChunked(half + half + "0\r\n\r\n", kMost).body.size() == kMost);
+    CHECK(stateOf(half + half + "1\r\na\r\n0\r\n\r\n") == State::Malformed);
 }
 
 TEST_CASE("A number is digits and nothing else") {
