@@ -86,12 +86,12 @@ std::string encodeRequestURL(const std::string& text) {
 // Constructor
 //
 RTSPClient::RTSPClient(const std::string& url)
-    : url_(url)
+    : url_(encodeRequestURL(url))
 {
     // Encoded first: "/by-name/<node> <name>" is how these URLs are written by
-    // hand and by the daemon's convention, and the space in one is escaped on
-    // the way out anyway. A refusal leaves host_ empty, and connect() stops.
-    (void)parseURL(encodeRequestURL(url), host_, port_, basePath_);
+    // hand and by the daemon's convention, and a request line cannot carry the
+    // space. A refusal leaves host_ empty, and connect() stops.
+    (void)parseURL(url_, host_, port_, basePath_);
 }
 
 //
@@ -220,7 +220,7 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
 
     // Use full URL for DESCRIBE, path for others
     if (method == "DESCRIBE") {
-        request << encodeRequestURL(url_);
+        request << url_;
     } else {
         request << encodeRequestURL(path);
     }
@@ -410,7 +410,7 @@ bool RTSPClient::connect() {
         return true;  // Already connected
     }
     if (host_.empty()) {
-        std::cerr << "RTSPClient: Not a URL this can use: " << encodeRequestURL(url_) << '\n';
+        std::cerr << "RTSPClient: Not a URL this can use: " << url_ << '\n';
         return false;
     }
 
@@ -506,8 +506,7 @@ std::optional<std::string> RTSPClient::readResponse() {
 
             // Extract Content-Length if present. Through parseResponse(), so
             // that the reader and the parser agree on what the header is
-            // called: a search for one spelling of it here read no body for a
-            // server that used another.
+            // called: its name has no one spelling (RFC 2326 sec 4.2).
             const auto head = parseResponse(response.substr(0, headerEnd + 4));
             if (head) {
                 const auto stated = head->headers.find("Content-Length");

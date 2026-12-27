@@ -135,7 +135,7 @@ private:
     std::optional<std::string> readResponse();
 
     // URL components
-    std::string url_;
+    std::string url_;   // as a request line writes it, percent-encoded
     std::string host_;  // empty when url_ is not one this can use
     uint16_t port_{554};  // Default RTSP port
     std::string basePath_;
