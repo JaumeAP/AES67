@@ -480,7 +480,7 @@ target_include_directories(TestSessionDirectory PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
 
-target_link_libraries(TestSessionDirectory PRIVATE doctest_headers)
+target_link_libraries(TestSessionDirectory PRIVATE aes67_core doctest_headers)
 target_compile_features(TestSessionDirectory PRIVATE cxx_std_17)
 
 # The impairment policy suite went with the relay to

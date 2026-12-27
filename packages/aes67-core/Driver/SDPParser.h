@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../Shared/Types.h"
+#include "SDPFields.h"
 #include <string>
 #include <vector>
 #include <optional>
@@ -141,6 +142,15 @@ struct SDPSession {
     /// whatever its filters said before.
     void hearOnly(const std::string& source);
 
+    /// Whether the name says which session this is. sessionName keeps the one
+    /// space of "s= " as received; see SDPFields::isMeaningfulSessionName().
+    bool isNamed() const { return SDPFields::isMeaningfulSessionName(sessionName); }
+
+    /// What to call the session: its name, or where it is sent when it has none.
+    std::string label() const {
+        return SDPFields::sessionLabel(sessionName, connectionAddress, port);
+    }
+
     // Validation
     bool isValid() const;
     std::vector<std::string> getValidationErrors() const;
@@ -160,9 +170,31 @@ public:
     static std::optional<SDPSession> parseFile(const std::string& filepath);
 
     //
-    // Parse SDP from string
+    // Parse SDP from string. When it is refused, `refusal` says which line was
+    // and what it should have been; the same goes to the log, once for each
+    // description (see RefusalLog).
     //
-    static std::optional<SDPSession> parseString(const std::string& sdp);
+    static std::optional<SDPSession> parseString(const std::string& sdp,
+                                                 std::string* refusal = nullptr);
+
+    /// The lines of `sdp` that describe the stream this driver would open: the
+    /// session-level ones and those of one audio media, in order. That media is
+    /// the first that is valid and not a=inactive, with L16 or L24 on IPv4,
+    /// which is what a receiver here opens, before anything else; or the first
+    /// of all when none is. A port of zero is not valid (RFC 3264 sec 5.1).
+    ///
+    /// Any other media goes with all its lines, wherever it stands -- the
+    /// address on a video's c= is the video's (RFC 4566 sec 5.7) -- and so does
+    /// a second description after the first. No m= among the result means that
+    /// no audio is described.
+    ///
+    /// Public because SAPListener lists descriptions parseString() refuses,
+    /// and what it lists them under has to be the same stream.
+    static std::vector<std::string> streamLines(const std::string& sdp);
+
+    /// Reads the value of a c= line. False unless it is exactly the three
+    /// fields RFC 4566 sec 5.7 gives it, naming an address that can be one.
+    static bool parseConnectionLine(const std::string& line, SDPSession& session);
 
     //
     // Generate SDP string from session
@@ -224,9 +256,26 @@ public:
     static SDPSession fromStreamInfo(const StreamInfo& info);
 
 private:
+    // One description by its parts: the session-level lines, and those of each
+    // audio media. No other media is kept.
+    struct Sections {
+        std::vector<std::string> session;
+        std::vector<std::vector<std::string>> audio;
+    };
+    static Sections splitSections(const std::string& sdp);
+
+    // Which of the audio media, of which there is at least one, is the stream:
+    // see streamLines(). `base` is what the session-level lines say. The choice
+    // stops at a media that is malformed, for the parser to refuse.
+    static size_t chooseMedia(const SDPSession& base, const Sections& sections);
+
+    // Reads the lines of one part into `session`. Returns what is wrong with
+    // the first malformed one, empty when none is. The rest are still read,
+    // since streamLines() also serves descriptions that are refused.
+    static std::string readLines(const std::vector<std::string>& lines, SDPSession& session);
+
     // Parsing helper functions
     static bool parseOriginLine(const std::string& line, SDPSession& session);
-    static bool parseConnectionLine(const std::string& line, SDPSession& session);
     static bool parseTimingLine(const std::string& line, SDPSession& session);
     static bool parseMediaLine(const std::string& line, SDPSession& session);
     static bool parseAttributeLine(const std::string& line, SDPSession& session);
@@ -247,7 +296,6 @@ private:
 
     // Utility functions
     static std::vector<std::string> splitLines(const std::string& text);
-    static std::vector<std::string> splitString(const std::string& str, char delimiter);
     static std::string trim(const std::string& str);
 };
 

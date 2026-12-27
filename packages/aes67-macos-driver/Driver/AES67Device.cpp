@@ -969,6 +969,10 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     const StreamID id = streamManager_->addStream(wanted);
     if (id.isNull()) return false;
 
+    // What the stream is called, which its receiver id is made from: not
+    // always what its session said.
+    if (const auto added = streamManager_->getStreamInfo(id)) wanted.sessionName = added->name;
+
     if (patch.senderId.has_value()) {
         std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
         receiverSenderIds_[nmosIdFor("receiver", wanted.sessionName)] = *patch.senderId;

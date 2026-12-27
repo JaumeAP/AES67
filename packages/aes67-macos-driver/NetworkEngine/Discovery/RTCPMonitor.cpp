@@ -173,12 +173,20 @@ public:
     void deliverPacket(const uint8_t* data, size_t length, const std::string& sourceIp) {
         if (length < 4) return;
         RTCPParseResult parsed = RTCPReceiverTable::parse(data, length);
-        if (parsed.reporterSSRCs.empty() && parsed.cnames.empty()) return;
+        if (parsed.reporterSSRCs.empty() && parsed.cnames.empty() &&
+            parsed.leavingSSRCs.empty()) return;
 
         const auto now = std::chrono::steady_clock::now();
 
         std::lock_guard<std::mutex> lock(mutex_);
+        // The goodbyes first, against the address each receiver was heard from
+        // before this packet. A BYE travels behind a report from the same
+        // receiver (RFC 3550 §6.1), and recording that report would both bring
+        // the receiver back and make this packet's sender its owner.
+        for (uint32_t ssrc : parsed.leavingSSRCs) table_.remove(ssrc, sourceIp);
         for (uint32_t ssrc : parsed.reporterSSRCs) {
+            if (std::find(parsed.leavingSSRCs.begin(), parsed.leavingSSRCs.end(), ssrc) !=
+                parsed.leavingSSRCs.end()) continue;
             const auto named = std::find_if(parsed.cnames.begin(), parsed.cnames.end(),
                                             [ssrc](const auto& c) { return c.first == ssrc; });
             const std::string cname = named != parsed.cnames.end() ? named->second : std::string();

@@ -26,6 +26,7 @@
 // listener the driver actually runs, and back the other way.
 //
 #include "Shared/CheckReport.h"
+#include <algorithm>
 #include <exception>
 
 #include "Driver/SDPParser.h"
@@ -129,7 +130,8 @@ int run() {
         const uint16_t onWire = static_cast<uint16_t>((pkt[2] << 8) | pkt[3]);
         char hex[16];
         std::snprintf(hex, sizeof(hex), "0x%04x", heard.msgIdHash);
-        check("SAP identity", heard.msgIdHash == onWire && heard.originatingSource != 0,
+        check("SAP identity", heard.msgIdHash == onWire &&
+              std::equal(pkt.begin() + 4, pkt.begin() + 8, heard.originatingSource.begin() + 12),
            std::string("hash ") + hex + " read big-endian off the header" +
                (onWire == daemonHash ? "" : ", which is the daemon's own memcpy byte-swapped"));
     }

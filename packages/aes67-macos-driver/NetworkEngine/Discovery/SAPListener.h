@@ -1,7 +1,9 @@
 #ifndef SAP_LISTENER_H
 #define SAP_LISTENER_H
 
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <thread>
@@ -32,14 +34,19 @@ struct SAPAnnouncement {
 
     /// SAP session identity, straight from the packet header and present in
     /// BOTH announcements and deletions (RFC 2974 §6): the 16-bit Message
-    /// ID Hash (bytes 2-3) and the 32-bit originating source (bytes 4-7).
+    /// ID Hash (bytes 2-3) and the originating source (from byte 4).
     /// This is the stable key the listener matches on, so a deletion — or a
     /// session with no SDP `s=` name — is still identified exactly, rather
-    /// than by the optional, editable session name. 0/0 means the sender
+    /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back to
     /// (sessionName, sourceAddress).
+    ///
+    /// The source is an IPv6 address in network order. That of an IPv4
+    /// announcer (the header's A bit clear) is written the IPv4-mapped way,
+    /// ::ffff:a.b.c.d (RFC 4291 §2.5.5.2), so that one field holds either.
+    /// All zeros when the header was too short to have one.
     uint16_t msgIdHash{0};
-    uint32_t originatingSource{0};
+    std::array<uint8_t, 16> originatingSource{};
 
     SAPAnnouncement()  {}
 };
@@ -103,7 +110,10 @@ public:
     static SAPAnnouncement parseAnnouncement(const char* data, size_t length,
                                              const std::string& sourceAddress);
 
-    
+    /// Whether two packets are about the same session: the rule by which a
+    /// repeat refreshes an entry and a deletion removes one.
+    static bool sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b);
+
 private:
     class Impl;
     std::unique_ptr<Impl> pimpl_;

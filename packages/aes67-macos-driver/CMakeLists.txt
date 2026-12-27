@@ -274,8 +274,8 @@ endif()
 # What is still macOS only, and why: StreamManager needs PTPClock, whose
 # arbitrator reads CoreAudio devices; NMOSRegistrationClient hashes with
 # CommonCrypto; MDNSBrowser asks the system's Bonjour responder; and
-# DiscoveryBridge, SessionDirectory, NodeAdvertiser and the connection API
-# have no user outside the driver yet.
+# DiscoveryBridge, NodeAdvertiser and the connection API have no user outside
+# the driver yet.
 set(AES67_NET_PORTABLE_SOURCES
     Driver/AudioThreadPriority.cpp
     NetworkEngine/NetworkUtils.cpp
@@ -290,6 +290,7 @@ set(AES67_NET_PORTABLE_SOURCES
     NetworkEngine/PTP/PTPPeerObserver.cpp
     NetworkEngine/Discovery/RTCPMonitor.cpp
     NetworkEngine/Discovery/SAPListener.cpp
+    NetworkEngine/Discovery/SessionDirectory.cpp
     NetworkEngine/Discovery/RTSPServer.cpp
     NetworkEngine/Discovery/SAPAnnouncer.cpp
     NetworkEngine/Discovery/RTSPClient.cpp

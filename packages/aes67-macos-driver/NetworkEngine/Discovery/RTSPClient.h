@@ -8,6 +8,7 @@
 
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
+#include "Ravenna/HTTPClient.h"
 #include <string>
 #include <optional>
 #include <map>
@@ -18,9 +19,17 @@ namespace AES67 {
 // RTSP Response
 //
 struct RTSPResponse {
+    /// Header names compare without regard to case (RFC 2326 sec 4.2): a
+    /// server that writes "content-length" has said how long its body is.
+    struct HeaderNameLess {
+        bool operator()(const std::string& a, const std::string& b) const {
+            return toLower(a) < toLower(b);
+        }
+    };
+
     int statusCode{0};
     std::string statusMessage;
-    std::map<std::string, std::string> headers;
+    std::map<std::string, std::string, HeaderNameLess> headers;
     std::string body;
 
     bool isSuccess() const { return statusCode >= 200 && statusCode < 300; }
@@ -80,6 +89,10 @@ public:
     // Get session ID (from SETUP response)
     const std::string& getSessionID() const { return sessionID_; }
 
+    // The host requests go to, as it is handed to the resolver. Empty when the
+    // URL given is not one this can use, and then no request is ever sent.
+    const std::string& host() const { return host_; }
+
     // Check if connected
     bool isConnected() const { return socket_ >= 0; }
 
@@ -95,8 +108,11 @@ public:
     // Content-Length. Nothing for a response without a status line.
     static std::optional<RTSPResponse> parseResponse(const std::string& response);
 
-    // Split an rtsp:// URL into host, port and path. False for a URL this
-    // cannot use, including one whose port is not a number in range.
+    // Split an rtsp:// URL, its scheme in any case, into host, port and path.
+    // False for a URL this cannot use -- no host, a port that is not a number
+    // in range, a blank or a control character in either -- and then host, port
+    // and path are left as they were. The path comes as it was written: a
+    // request escapes what its line cannot carry.
     static bool parseURL(const std::string& url, std::string& host, uint16_t& port,
                          std::string& path);
 
@@ -119,10 +135,9 @@ private:
     std::optional<std::string> readResponse();
 
     // URL components
-    std::string url_;
-    std::string host_;
+    std::string url_;   // as a request line writes it, percent-encoded
+    std::string host_;  // empty when url_ is not one this can use
     uint16_t port_{554};  // Default RTSP port
-    std::string basePath_;
 
     // Connection
     int socket_{-1};

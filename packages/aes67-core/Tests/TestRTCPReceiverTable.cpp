@@ -119,3 +119,78 @@ TEST_CASE("Size Cap Evicts Least Recently Seen") {
     std::cout << "PASS" << std::endl;
 }
 
+// One SDES chunk: SSRC, a CNAME, the terminating null and its padding.
+static void putChunk(std::vector<uint8_t>& v, uint32_t ssrc, const std::string& cname){
+    put32(v, ssrc); v.push_back(1); v.push_back(static_cast<uint8_t>(cname.size()));
+    v.insert(v.end(), cname.begin(), cname.end());
+    v.push_back(0);
+    while(v.size()%4) v.push_back(0);
+}
+
+// Fills in the length field, which counts the 32-bit words after the first.
+static void closePacket(std::vector<uint8_t>& v){
+    const size_t words = v.size()/4 - 1;
+    v[2] = static_cast<uint8_t>(words>>8); v[3] = static_cast<uint8_t>(words);
+}
+
+TEST_CASE("SDES holds as many chunks as its header counts") {
+    // RFC 3550 sec 6.5: SC is the number of chunks, and zero is legal. What
+    // follows the last one is not a chunk because it looks like one.
+    std::vector<uint8_t> v = {0x81, kRTCP_SDES, 0, 0};
+    putChunk(v, 0x11, "one");
+    putChunk(v, 0x22, "two");
+    closePacket(v);
+
+    const auto counted = RTCPReceiverTable::parse(v.data(), v.size());
+    REQUIRE(counted.cnames.size() == 1);
+    CHECK(counted.cnames[0].first == 0x11);
+
+    v[0] = 0x82;
+    CHECK(RTCPReceiverTable::parse(v.data(), v.size()).cnames.size() == 2);
+    v[0] = 0x80;
+    CHECK(RTCPReceiverTable::parse(v.data(), v.size()).cnames.empty());
+}
+
+TEST_CASE("Padding is taken off before the packet is read") {
+    // RFC 3550 sec 6.4.1: with P set, the last octet counts the padding,
+    // itself included, and the padding "should be ignored". Here it holds a
+    // second chunk's worth of bytes that the header's SC would admit.
+    std::vector<uint8_t> v = {0xA2, kRTCP_SDES, 0, 0};
+    putChunk(v, 0x11, "one");
+    const size_t content = v.size();
+    putChunk(v, 0x22, "two");
+    put32(v, 0);
+    v.back() = static_cast<uint8_t>(v.size() - content);
+    closePacket(v);
+
+    const auto padded = RTCPReceiverTable::parse(v.data(), v.size());
+    CHECK(padded.valid);
+    REQUIRE(padded.cnames.size() == 1);
+    CHECK(padded.cnames[0].first == 0x11);
+
+    // A report padded with one more word is still that report.
+    std::vector<uint8_t> rr = {0xA0, kRTCP_RR, 0, 2, 0, 0, 0, 7, 0, 0, 0, 4};
+    const auto report = RTCPReceiverTable::parse(rr.data(), rr.size());
+    CHECK(report.valid);
+    CHECK((report.reporterSSRCs.size() == 1 && report.reporterSSRCs[0] == 7));
+
+    // Counts that cannot be: none, not a multiple of four, more than there is.
+    for (const uint8_t count : {0, 3, 12, 255}) {
+        CAPTURE(static_cast<int>(count));
+        rr.back() = count;
+        const auto bad = RTCPReceiverTable::parse(rr.data(), rr.size());
+        CHECK_FALSE(bad.valid);
+        CHECK(bad.reporterSSRCs.empty());
+    }
+}
+
+TEST_CASE("A reporter is removed only on the word of its own address") {
+    RTCPReceiverTable t;
+    t.record(1, "10.0.0.1", "", Clock::now());
+    t.remove(1, "10.0.0.9");
+    t.remove(1, "");
+    t.remove(2, "10.0.0.1");
+    CHECK(t.size() == 1);
+    t.remove(1, "10.0.0.1");
+    CHECK(t.size() == 0);
+}
