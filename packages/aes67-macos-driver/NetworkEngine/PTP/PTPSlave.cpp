@@ -1370,9 +1370,10 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     if (lastDriftCalcTimeNs_ != 0) {
         uint64_t dtNs = nowNs - lastDriftCalcTimeNs_;
         if (dtNs > 500000000ULL) { // Update drift every 500ms minimum
-            // A master that jumps by centuries moves the offset further than
-            // 64 bits hold. That is no drift: it is left as it was, and
-            // measured from the new offset on.
+            // The check guards the subtraction and nothing else: a master that
+            // jumps by centuries moves the offset further than 64 bits hold.
+            // The drift is then left as it was, and measured from the new
+            // offset on. Any smaller jump still counts as one.
             int64_t dOffset = 0;
             if (!__builtin_sub_overflow(filteredOffset, lastDriftCalcOffsetNs_, &dOffset)) {
                 // drift in ppb = (dOffset_ns / dt_ns) * 1e9

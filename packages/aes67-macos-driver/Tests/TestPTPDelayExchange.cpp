@@ -342,6 +342,30 @@ TEST_CASE("A new parent does not wait out the last one's Delay_Req interval") {
     slave.stop();
 }
 
+TEST_CASE("A jump of the offset too long for 64 bits is left out of the drift") {
+    // From 8.5e18 ns ahead to 8.5e18 behind, near the latest time a message
+    // may carry. Nine Syncs: the average takes eight to forget the first, and
+    // drift is only looked at after half a second of this machine's clock,
+    // which is why the case is here. The slave is not started.
+    constexpr uint64_t kFar = 8500000000000000000ULL;
+    PTPSlave slave(slaveOn(10479));
+    deliverMaster(slave, announce(kParent, 6));
+    deliverSyncPair(slave, kParent, 1, 1000000000ULL, kFar);
+    REQUIRE(slave.getOffsetNs() > 0);
+    for (uint16_t i = 2; i <= 8; ++i) {
+        deliverSyncPair(slave, kParent, i, kFar, 1000000000ULL);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    deliverSyncPair(slave, kParent, 9, kFar, 1000000000ULL);
+    REQUIRE(slave.getOffsetNs() < -8000000000000000000LL);
+    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
+
+    // Measured from the new place on: standing still there is no drift.
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    deliverSyncPair(slave, kParent, 10, kFar, 1000000000ULL);
+    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
+}
+
 TEST_CASE("The master returns the request's correctionField") {
     const uint16_t port = 10447;
     InternalClockSource clock;

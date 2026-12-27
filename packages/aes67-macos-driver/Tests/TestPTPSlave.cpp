@@ -19,11 +19,9 @@
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -513,29 +511,6 @@ TEST_CASE("The offset of a master counting from zero fits in its average") {
         deliverSyncPair(slave, kMasterClockId, i, i * 1000000000ULL, i * 1000000000ULL + apart);
     }
     CHECK(slave.getOffsetNs() == static_cast<int64_t>(apart));
-}
-
-TEST_CASE("A jump of the offset too long for 64 bits is not a drift") {
-    // From 8.5e18 ns ahead to 8.5e18 behind, near the latest time a message
-    // may carry. Nine Syncs: the average takes eight to forget the first, and
-    // drift is only looked at after half a second.
-    constexpr uint64_t kFar = 8500000000000000000ULL;
-    PTPSlave slave(slaveConfig());
-    deliverMaster(slave, announce(kMasterClockId, kClockClassFree));
-    deliverSyncPair(slave, kMasterClockId, 1, 1000000000ULL, kFar);
-    REQUIRE(slave.getOffsetNs() > 0);
-    for (uint16_t i = 2; i <= 8; ++i) {
-        deliverSyncPair(slave, kMasterClockId, i, kFar, 1000000000ULL);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
-    deliverSyncPair(slave, kMasterClockId, 9, kFar, 1000000000ULL);
-    REQUIRE(slave.getOffsetNs() < -8000000000000000000LL);
-    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
-
-    // Measured from the new place on: standing still there is no drift.
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
-    deliverSyncPair(slave, kMasterClockId, 10, kFar, 1000000000ULL);
-    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
 }
 
 TEST_CASE("Each message is only taken on the port that carries it") {
