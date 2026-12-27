@@ -193,3 +193,51 @@ wrong base.
 
 **Suggested fix:** log through one place that takes a finished line, or build
 the line in a local stream and write it in one go.
+
+### What the diagnostics say of a master is incomplete
+
+**Where:** `PTPArbitrator::updateDiagnostics`, `PTPDInterface::clearLock`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/`), `GetPTPDiagnosticsProperty`
+(`Driver/AES67Device.cpp`) and `Shared/CustomProperties.h`.
+
+**What happens:**
+
+1. The count of malformed messages stays in the struct. The property the driver
+   exports has no key for it, the arbitrator does not take it from the master
+   while that is the role, and the Linux daemon prints it only when verbose. A
+   master whose messages are all malformed still looks like silence.
+2. A Mac that becomes grandmaster shows clock class 255 and accuracy 0xFE, what
+   the slave left when it stopped, while its Announce says 248.
+3. The constructor, the struct and `PTPClock` start from class 248 and
+   `clearLock` writes 255. `isConnected` stays true with no master to name.
+
+**Suggested fix:** export the count, and fill it, the class and the accuracy
+from the master in that role. Call `clearLock` wherever the state starts anew.
+
+### The master hears messages that the slave refuses
+
+**Where:** `PTPMaster::receiveThread`, against the majorSdoId check of
+`PTPSlave::receive`; and `PTPPeerObserver::deliverMessage`.
+
+**What happens:** the master does not read the top half of octet 0, so better
+Announces of another profile in the same domain, over UDP, make it passive while
+the slave ignores them: the Mac neither serves nor locks. The peer observer does
+not check the version, so a version 1 station is listed as a master in domain 95.
+
+**Suggested fix:** one check for all the receivers, `ptpCheckMessage` with the
+domain as a parameter, which answers `NotOurs` for another domain, profile or
+version and for less than a whole header.
+
+### Smaller ones in PTP
+
+- `PTPMaster::evaluateBMCA` asks for the competitor and for a better one still to
+  qualify under two locks and with two times. An Announce between them can make
+  the port master for one tick of 200 ms. One lock and one time are enough.
+- `PTPSlave::stop` keeps the table of foreign masters until the next `start`.
+- `PTPForeignMasterTable::record` tests the same condition twice in a row, and
+  `qualified && isLive(now)` is written four times.
+- `TestPTPT41Interop.cpp` and `TestPTPDelayExchange.cpp` keep copies of helpers
+  that are in `Tests/support/PtpMessages.h`, whose header says that every builder
+  is compared with the library's output; `delayResp` and `version1Sync` are not.
+- Half of `TestPTPDelayExchange.cpp` is about whom the master defers to and wants
+  a suite of its own.
