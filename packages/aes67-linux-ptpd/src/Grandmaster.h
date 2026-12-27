@@ -63,6 +63,7 @@ private:
     uint16_t announceSequence_ = 0;
     uint16_t syncSequence_ = 0;
     uint64_t droppedFollowUps_ = 0;
+    uint64_t malformedMessages_ = 0;
 
     // What the once-a-second line reports. Counters rather than rates: a rate
     // hides a gap, and a gap is the thing worth seeing.

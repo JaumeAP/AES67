@@ -354,6 +354,7 @@ TEST_CASE("The master's competitor is known by its newest Announce") {
     REQUIRE(waitFor([&] { return master.foreignAnnounceCount() >= 2; }, 5000));
     REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 1000));
     CHECK(master.foreignAnnounceCount() == 2);
+    CHECK(master.malformedCount() == 1);
     CHECK(master.currentCompetitor()->dataset.priority1 == 128);
     CHECK(master.currentCompetitor()->dataset.clockClass == 250);
 

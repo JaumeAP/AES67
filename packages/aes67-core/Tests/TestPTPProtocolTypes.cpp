@@ -46,6 +46,22 @@ TEST_CASE("A length or a timestamp the standard does not allow is refused") {
     }
 }
 
+TEST_CASE("A message of a type nobody reads is not a malformed one") {
+    uint8_t message[64];
+    std::memset(message, 0, sizeof(message));
+    message[3] = 44;
+    CHECK_FALSE(ptpMessageIsMalformed(message, 44));
+    CHECK(ptpMessageIsMalformed(message, 43));
+    CHECK(ptpMessageIsMalformed(message, 1));
+    CHECK(ptpMessageIsMalformed(message, 0));
+
+    for (const PTPMessageType type : {PTPMessageType::Signaling, PTPMessageType::Management}) {
+        message[0] = static_cast<uint8_t>(type);
+        CHECK_FALSE(ptpMessageIsWellFormed(message, 44));
+        CHECK_FALSE(ptpMessageIsMalformed(message, 44));
+    }
+}
+
 TEST_CASE("Corrections add up without overflowing and keep their sign") {
     CHECK(ptpCorrectionToNanoseconds(65536) == 1);
     CHECK(ptpCorrectionToNanoseconds(-65536) == -1);

@@ -340,7 +340,12 @@ void PTPMaster::receiveThread() {
             // Too short for a header or for its type, a messageLength that is
             // not this datagram's, or a timestamp with a billion nanoseconds
             // or more: dropped before anything is read out of it.
-            if (!ptpMessageIsWellFormed(buf, static_cast<size_t>(received))) continue;
+            if (!ptpMessageIsWellFormed(buf, static_cast<size_t>(received))) {
+                if (ptpMessageIsMalformed(buf, static_cast<size_t>(received))) {
+                    malformedCount_.fetch_add(1, std::memory_order_relaxed);
+                }
+                continue;
+            }
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 

@@ -167,6 +167,11 @@ struct PTPHeader {
 /// A type nothing here reads is answered false.
 bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength);
 
+/// Whether a datagram ptpMessageIsWellFormed() has refused is wrong, and so
+/// worth counting, rather than of a type nothing here reads: Signaling and
+/// Management are legitimate traffic of the domain.
+bool ptpMessageIsMalformed(const uint8_t* data, size_t datagramLength);
+
 /// correctionField, octets 8 to 15: signed, nanoseconds times 2^16
 /// (sec 13.3.2.7).
 int64_t ptpReadCorrectionField(const uint8_t* message);

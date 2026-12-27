@@ -85,6 +85,12 @@ bool ptpMessageIsWellFormed(const uint8_t* data, size_t datagramLength) {
     return nanoseconds < 1000000000U;
 }
 
+bool ptpMessageIsMalformed(const uint8_t* data, size_t datagramLength) {
+    if (data == nullptr || datagramLength == 0) return true;
+    if (ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F)) == 0) return false;
+    return !ptpMessageIsWellFormed(data, datagramLength);
+}
+
 // Through uint64_t in both directions: shifting a negative int64_t left is
 // undefined before C++20, and half of all corrections are negative.
 int64_t ptpReadCorrectionField(const uint8_t* message) {

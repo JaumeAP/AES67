@@ -597,6 +597,8 @@ TEST_CASE("A message that is wrong about its length or its time is dropped") {
     PTPSlave slave(boxFacingConfig());
     for (const auto& bad : spoilt(goodAnnounce)) deliverGeneral(slave, bad);
     CHECK_FALSE(diagnosticsOf(slave).isConnected);
+    // Dropped, and counted: otherwise they look like a segment with nobody.
+    CHECK(slave.getMalformedCount() == 5);
     deliverMaster(slave, padded(goodAnnounce));
     REQUIRE(diagnosticsOf(slave).isConnected);
 
@@ -610,6 +612,11 @@ TEST_CASE("A message that is wrong about its length or its time is dropped") {
     CHECK(slave.getOffsetNs() == 0);
     deliverGeneral(slave, padded(goodFollowUp));
     CHECK(slave.getOffsetNs() == 5000);
+    CHECK(slave.getMalformedCount() == 15);
+
+    // A Management message is nothing this slave reads, and nothing wrong.
+    deliverGeneral(slave, commonHeader(0x0D, 48, 4, 1, kBoxClockId));
+    CHECK(slave.getMalformedCount() == 15);
 }
 
 TEST_CASE("The offset of a master counting from zero fits in its average") {

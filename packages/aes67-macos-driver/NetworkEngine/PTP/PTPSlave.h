@@ -89,6 +89,12 @@ public:
     int getSdoIdMismatchCount() const {
         return sdoIdMismatchCount_.load(std::memory_order_relaxed);
     }
+    // Messages of our domain dropped for a length or a timestamp the standard
+    // does not allow. A master whose messages are all like that looks like
+    // silence as well.
+    int getMalformedCount() const {
+        return malformedCount_.load(std::memory_order_relaxed);
+    }
 
     // Peer-delay counters. The link delay itself is getMeanPathDelayNs():
     // in peer-to-peer mode that is what the Pdelay exchange measured.
@@ -322,6 +328,7 @@ private:
     std::atomic<int> domainMismatchCount_{0};
     std::atomic<int> oneStepRejectedCount_{0};
     std::atomic<int> sdoIdMismatchCount_{0};
+    std::atomic<int> malformedCount_{0};
     std::atomic<int> pdelayReqSentCount_{0};
     std::atomic<int> pdelayRespCount_{0};
     std::atomic<int> pdelayRespFollowUpCount_{0};

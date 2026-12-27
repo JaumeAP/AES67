@@ -65,6 +65,8 @@ public:
     int syncSentCount() const { return syncSentCount_.load(std::memory_order_relaxed); }
     int foreignAnnounceCount() const { return foreignAnnounceCount_.load(std::memory_order_relaxed); }
     int delayRespSentCount() const { return delayRespSentCount_.load(std::memory_order_relaxed); }
+    /// Messages dropped for a length or a timestamp the standard does not allow.
+    int malformedCount() const { return malformedCount_.load(std::memory_order_relaxed); }
 
 private:
     bool createSockets();
@@ -131,6 +133,7 @@ private:
     std::atomic<int> syncSentCount_{0};
     std::atomic<int> foreignAnnounceCount_{0};
     std::atomic<int> delayRespSentCount_{0};
+    std::atomic<int> malformedCount_{0};
 };
 
 } // namespace AES67
