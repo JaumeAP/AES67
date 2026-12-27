@@ -982,18 +982,6 @@ bool PTPSlave::isFromParent(const PTPPortIdentity& sender) const {
     return hasMaster_ && currentMaster_.sourcePort() == sender;
 }
 
-// Each master by the interval it announces itself (IEEE 1588-2008
-// sec 9.2.6.11), and by the configured one when that is not usable.
-std::chrono::milliseconds PTPSlave::announceReceiptTimeout(int8_t logAnnounceInterval) const {
-    int intervalMs = config_.announceIntervalMs;
-    if (config_.followAdvertisedIntervals) {
-        const int advertised = logIntervalToMs(logAnnounceInterval);
-        if (advertised > 0) intervalMs = advertised;
-    }
-    return std::chrono::milliseconds(static_cast<int64_t>(intervalMs) *
-                                     config_.announceTimeoutMultiplier);
-}
-
 void PTPSlave::selectParent(std::chrono::steady_clock::time_point now) {
     const std::optional<PTPAnnounceData> best = foreignMasters_.best(now);
     if (!best.has_value()) {
@@ -1240,10 +1228,16 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
     announce.logAnnounceInterval = header.logMessageInterval;
     announce.lastReceived = std::chrono::steady_clock::now();
 
-    // Simplified BMCA: one Announce is enough to be a candidate, and with no
-    // parent yet the first one heard is taken.
+    const std::chrono::nanoseconds configured =
+        std::chrono::milliseconds(config_.announceIntervalMs);
+    const std::chrono::nanoseconds interval =
+        config_.followAdvertisedIntervals
+            ? announceIntervalOf(announce.logAnnounceInterval, config_.minLogInterval,
+                                 config_.maxLogInterval, configured)
+            : configured;
+
     std::lock_guard<std::mutex> lock(masterMutex_);
-    foreignMasters_.record(announce, announceReceiptTimeout(announce.logAnnounceInterval));
+    foreignMasters_.record(announce, interval, config_.announceTimeoutMultiplier);
     selectParent(announce.lastReceived);
 }
 

@@ -68,6 +68,14 @@ void deliver(PTPSlave& slave, const EmittedMessage& message, uint64_t receiveTim
                          message.onEventSocket);
 }
 
+/// The fixture's one Announce, twice: it takes two to be a master (IEEE
+/// 1588-2008 sec 9.3.2.5).
+void deliverAnnounces(PTPSlave& slave) {
+    const EmittedMessage announce = messagesNamed("Announce").front();
+    deliver(slave, announce, 0);
+    deliver(slave, announce, 0);
+}
+
 /// The ten-byte requesting port identity a Delay_Resp carries back, at
 /// offset 44. The fixture holds a placeholder there because that field
 /// belongs to whichever slave asked.
@@ -117,11 +125,11 @@ TEST_CASE("The fixture holds the exchange the library emits") {
 
 TEST_CASE("The library's Announce is accepted and its clock described") {
     PTPSlave slave(t41FacingConfig());
-    deliver(slave, messagesNamed("Announce").front(), 0);
+    deliverAnnounces(slave);
 
     const PTPDiagnostics diag = diagnosticsOf(slave);
     CHECK(diag.isConnected);
-    CHECK(diag.announceMessagesReceived == 1);
+    CHECK(diag.announceMessagesReceived == 2);
     // Whatever the library announces, the slave has to read the same values
     // back out of it rather than assume them.
     const std::vector<uint8_t> announce = messagesNamed("Announce").front().bytes;
@@ -131,7 +139,7 @@ TEST_CASE("The library's Announce is accepted and its clock described") {
 
 TEST_CASE("Sync and Follow_Up from the library carry an offset the slave computes") {
     PTPSlave slave(t41FacingConfig());
-    deliver(slave, messagesNamed("Announce").front(), 0);
+    deliverAnnounces(slave);
 
     const std::vector<EmittedMessage> syncs = messagesNamed("Sync");
     const std::vector<EmittedMessage> followUps = messagesNamed("Follow_Up");
@@ -157,7 +165,7 @@ TEST_CASE("Sync and Follow_Up from the library carry an offset the slave compute
 
 TEST_CASE("Every Sync in the fixture pairs with its own Follow_Up") {
     PTPSlave slave(t41FacingConfig());
-    deliver(slave, messagesNamed("Announce").front(), 0);
+    deliverAnnounces(slave);
 
     const std::vector<EmittedMessage> syncs = messagesNamed("Sync");
     const std::vector<EmittedMessage> followUps = messagesNamed("Follow_Up");
@@ -178,7 +186,7 @@ TEST_CASE("Every Sync in the fixture pairs with its own Follow_Up") {
 
 TEST_CASE("The library's Delay_Resp is recognised as ours only by identity") {
     PTPSlave slave(t41FacingConfig());
-    deliver(slave, messagesNamed("Announce").front(), 0);
+    deliverAnnounces(slave);
 
     // As it comes out of the library: addressed to the placeholder requester,
     // which is nobody here.

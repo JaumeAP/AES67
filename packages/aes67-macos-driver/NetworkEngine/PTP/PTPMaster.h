@@ -77,8 +77,6 @@ private:
 
     // `data` is a well-formed Announce: receiveThread() has checked it.
     void handleForeignAnnounce(const PTPHeader& header, const uint8_t* data);
-    /// How long a competitor that announces this interval may stay silent.
-    std::chrono::nanoseconds announceReceiptTimeout(int8_t logAnnounceInterval) const;
     // Answers a slave's Delay_Req with a Delay_Resp carrying t4 — the
     // master half of the delay exchange (2026-08-31; until then the
     // master never listened on the event port at all, so no slave could

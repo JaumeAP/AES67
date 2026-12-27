@@ -154,8 +154,6 @@ private:
     /// Whether `sender` is the port of the master this slave has chosen. No
     /// master chosen, no sender qualifies. Takes and releases masterMutex_.
     bool isFromParent(const PTPPortIdentity& sender) const;
-    /// How long a master that announces this interval may stay silent.
-    std::chrono::milliseconds announceReceiptTimeout(int8_t logAnnounceInterval) const;
     /// Follows the best master alive at `now`, or none. Call it holding
     /// masterMutex_, after every Announce and whenever one may have expired.
     void selectParent(std::chrono::steady_clock::time_point now);

@@ -180,6 +180,12 @@ inline void deliverEvent(PTPSlave& slave, const Message& msg, uint64_t receiveTi
     slave.deliverMessage(msg.data(), msg.size(), receiveTimeNs, true);
 }
 
+/// The two Announces it takes to be a master (IEEE 1588-2008 sec 9.3.2.5).
+inline void deliverMaster(PTPSlave& slave, const Message& announcement) {
+    deliverGeneral(slave, announcement);
+    deliverGeneral(slave, announcement);
+}
+
 /// One Sync and its Follow_Up from one port: left at t1, arrived at t2.
 inline void deliverSyncPair(PTPSlave& slave, const ClockId& clockId, uint16_t sequenceId,
                             uint64_t t1Ns, uint64_t t2Ns, uint8_t portNumber = 1) {

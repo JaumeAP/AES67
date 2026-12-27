@@ -100,7 +100,7 @@ PTPSlaveConfig slaveOn(uint16_t port) {
 /// Delay_Req (sequence 1) has gone out. Returns when that was, to a
 /// millisecond or so.
 uint64_t untilFirstDelayReq(PTPSlave& slave) {
-    deliverGeneral(slave, announce(kParent, 6));
+    deliverMaster(slave, announce(kParent, 6));
     const uint64_t t1 = systemNs();
     deliverSyncPair(slave, kParent, 1, t1, t1 + kPathNs);
     REQUIRE(waitFor([&] { return delayReqsSent(slave) >= 1; }, 5000));
@@ -241,8 +241,8 @@ TEST_CASE("Only the parent's Delay_Resp is an answer") {
 }
 
 TEST_CASE("Another path to the same grandmaster does not keep a silent parent") {
-    // Both relay one grandmaster. The parent speaks once; the other, three
-    // steps away, goes on, and only the parent's own Announce renews the
+    // Both relay one grandmaster. The parent speaks and stops; the other,
+    // three steps away, goes on, and only the parent's own Announce renews the
     // parent's timeout (sec 9.2.6.11).
     const Message near =
         relayedBy(announce(kGrandmaster, 6, 128, 128, 0, 0x21), kParent, 1);
@@ -254,8 +254,8 @@ TEST_CASE("Another path to the same grandmaster does not keep a silent parent") 
     Station station(config.eventPort);
     REQUIRE(slave.start());
 
-    deliverGeneral(slave, near);
-    deliverGeneral(slave, far);
+    deliverMaster(slave, near);
+    deliverMaster(slave, far);
     CHECK(slave.getClockAccuracy() == 0x21);
 
     // What says the parent was given up is that the other one is taken.
@@ -281,7 +281,7 @@ TEST_CASE("A parent that goes silent is lost with nothing else on the segment") 
     // While it announces it is kept, well past the timeout.
     const auto speaksUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(900);
     while (std::chrono::steady_clock::now() < speaksUntil) {
-        deliverGeneral(slave, announce(kParent, 6));
+        deliverMaster(slave, announce(kParent, 6));
         CHECK_FALSE(slave.getGrandmasterID().empty());
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
@@ -345,7 +345,7 @@ TEST_CASE("A new parent does not wait out the last one's Delay_Req interval") {
     const int sent = delayReqsSent(slave);
 
     // A better one takes over and asks for nothing yet.
-    deliverGeneral(slave, announce(kStranger, 6, 10));
+    deliverMaster(slave, announce(kStranger, 6, 10));
     const uint64_t t1 = systemNs();
     deliverSyncPair(slave, kStranger, 1, t1, t1 + kPathNs);
     CHECK(waitFor([&] { return delayReqsSent(slave) > sent; }, 2000));
@@ -407,6 +407,27 @@ TEST_CASE("The master's competitor is known by its newest Announce") {
     master.stop();
 }
 
+TEST_CASE("One forged Announce does not silence the master, two do") {
+    // sec 9.3.2.5. Better than any clock and announcing every 32 s: believed
+    // at once, it would keep this port Passive for 96 s.
+    const uint16_t port = 10461;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
+
+    const Message forged = announce(kStranger, 6, 0, 128, 5);
+    station.send(forged, false);
+    REQUIRE(waitFor([&] { return master.foreignAnnounceCount() == 1; }, 5000));
+    CHECK_FALSE(waitFor([&] { return master.currentCompetitor().has_value(); }, 500));
+    CHECK(master.isActive());
+
+    station.send(forged, false);
+    CHECK(waitFor([&] { return !master.isActive(); }, 5000));
+    master.stop();
+}
+
 TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     const uint16_t port = 10451;
     InternalClockSource clock;
@@ -414,6 +435,7 @@ TEST_CASE("A competitor that has left is not kept alive by a worse one") {
     Station station(port);
     REQUIRE(master.start());
 
+    station.send(announce(kParent, 6, 10, 128, -3), false);
     station.send(announce(kParent, 6, 10, 128, -3), false);
     REQUIRE(waitFor([&] { return master.currentCompetitor().has_value(); }, 5000));
     CHECK(master.currentCompetitor()->dataset.priority1 == 10);
@@ -442,6 +464,9 @@ TEST_CASE("A competitor is timed by the interval it announces") {
     Station station(port);
     REQUIRE(master.start());
 
+    // One more than its interval calls for, so that it is a master by the
+    // time the first check comes.
+    station.send(announce(kParent, 6, 10, 128, -1), false);
     for (int i = 0; i < 5; ++i) {
         station.send(announce(kParent, 6, 10, 128, -1), false);
         std::this_thread::sleep_for(std::chrono::milliseconds(500));

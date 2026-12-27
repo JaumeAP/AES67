@@ -107,11 +107,11 @@ PTPDiagnostics diagnosticsOf(const PTPSlave& slave) {
 
 TEST_CASE("The box's Announce is taken, and its interval with it") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
 
     const PTPDiagnostics diag = diagnosticsOf(slave);
     CHECK(diag.isConnected);
-    CHECK(diag.announceMessagesReceived == 1);
+    CHECK(diag.announceMessagesReceived == 2);
     CHECK(diag.clockClass == kClockClassFree);
     CHECK(diag.clockAccuracy == kAccuracyUnknown);
     CHECK(slave.getClockClass() == kClockClassFree);
@@ -127,19 +127,19 @@ TEST_CASE("A free-running box is followed rather than ignored") {
     // driver with no reference at all during that window, and the box's
     // free-running oscillator still beats the local clock.
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     CHECK(diagnosticsOf(slave).isConnected);
 }
 
 TEST_CASE("Between two boxes, the locked one wins") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
     CHECK(slave.getClockClass() == kClockClassLocked);
 
     // And the standby profile stays out of the way: priority1 200 loses to
     // 128 whatever its clockClass says.
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked, 200));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked, 200));
     CHECK(slave.getClockClass() == kClockClassLocked);
     CHECK(diagnosticsOf(slave).masterClockID != "");
 }
@@ -150,16 +150,16 @@ TEST_CASE("Two masters alike but for the accuracy are told apart") {
     // so this pair used to come out equal and the first one heard kept the
     // port whatever the second one was worth.
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked, 128, 128, 0,
-                                   kAccuracyUnknown));
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked, 128, 128, 0,
-                                   0x21 /* within 100 ns */));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked, 128, 128, 0,
+                                  kAccuracyUnknown));
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked, 128, 128, 0,
+                                  0x21 /* within 100 ns */));
     CHECK(diagnosticsOf(slave).clockAccuracy == 0x21);
 }
 
 TEST_CASE("Sync and Follow_Up carry the offset") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
 
     // One cycle with numbers chosen so the arithmetic is readable: the box
     // sends at t1, this slave's clock reads t2 when it arrives. No Delay_Req
@@ -185,7 +185,7 @@ TEST_CASE("A Follow_Up for another Sync is not taken") {
     PTPSlave slave(boxFacingConfig());
     // The Announce first, as on the wire: with no master chosen there is
     // nobody whose Sync this slave may take (sec 9.5.4).
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
     deliverEvent(slave, sync(kBoxClockId, 7), 1001100000ULL);
     deliverGeneral(slave, followUp(kBoxClockId, 8, 1000000000ULL));
 
@@ -212,7 +212,7 @@ TEST_CASE("A one-step Sync is refused, and counted") {
 TEST_CASE("The rate the box asks Delay_Req at comes off its Delay_Resp") {
     PTPSlave slave(boxFacingConfig());
     // The box has to be the chosen master first: the rate is its to ask.
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
     // Nothing is pending, so the measurement goes nowhere -- but the rate
     // the master is asking of everyone is worth having either way, and
     // logMinDelayReqInterval 0 is one per second.
@@ -226,11 +226,11 @@ TEST_CASE("gPTP traffic on the same domain is left alone") {
     // profile: following it would be following a clock this driver has no
     // business on.
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked, 128, 128, 0,
-                                   kAccuracyUnknown, kVarianceUnknown, 1,
-                                   /*majorSdoId=*/1));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked, 128, 128, 0,
+                                  kAccuracyUnknown, kVarianceUnknown, 1,
+                                  /*majorSdoId=*/1));
 
-    CHECK(slave.getSdoIdMismatchCount() == 1);
+    CHECK(slave.getSdoIdMismatchCount() == 2);
     CHECK_FALSE(diagnosticsOf(slave).isConnected);
 }
 
@@ -248,7 +248,7 @@ TEST_CASE("With no master chosen there is nothing to synchronise to") {
 
 TEST_CASE("Only the chosen master's Sync and Follow_Up move the offset") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
     deliverSyncPair(slave, kBoxClockId, 7, 1000000000ULL, 1000005000ULL);
     REQUIRE(slave.getOffsetNs() == 5000);
 
@@ -271,14 +271,44 @@ TEST_CASE("Only the chosen master's Sync and Follow_Up move the offset") {
     CHECK(diagnosticsOf(slave).syncMessagesReceived == 2);
 }
 
+TEST_CASE("One forged Announce changes nothing, two make a master") {
+    // sec 9.3.2.5. The best clock imaginable, announcing every 32 s: taken at
+    // its first word it would hold the port for 96 s with every Sync of the
+    // real master refused.
+    PTPSlave slave(boxFacingConfig());
+    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    CHECK_FALSE(diagnosticsOf(slave).isConnected);
+    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    REQUIRE(diagnosticsOf(slave).isConnected);
+    const std::string box = slave.getGrandmasterID();
+
+    const Message forged = announce(kOtherClockId, 6, 0, 128, 5);
+    deliverGeneral(slave, forged);
+    CHECK(slave.getGrandmasterID() == box);
+    deliverSyncPair(slave, kBoxClockId, 1, 1000000000ULL, 1000005000ULL);
+    CHECK(slave.getOffsetNs() == 5000);
+
+    deliverGeneral(slave, forged);
+    CHECK(slave.getGrandmasterID() != box);
+}
+
+TEST_CASE("A master 255 steps away is not one") {
+    constexpr ClockId kRelay{0x10, 0, 0, 0xFF, 0xFE, 0, 0, 1};
+    PTPSlave slave(boxFacingConfig());
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, 6), kRelay, 255));
+    CHECK_FALSE(diagnosticsOf(slave).isConnected);
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, 6), kRelay, 254));
+    CHECK(diagnosticsOf(slave).isConnected);
+}
+
 TEST_CASE("A new master's offset is not averaged with the last one's") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     deliverSyncPair(slave, kBoxClockId, 1, 1000000000ULL, 1000008000ULL);
     // The Sync of the old master is left without its Follow_Up.
     deliverEvent(slave, sync(kBoxClockId, 2), 2000008000ULL);
 
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
     deliverGeneral(slave, followUp(kBoxClockId, 2, 2000000000ULL));
     deliverSyncPair(slave, kOtherClockId, 5, 3000000000ULL, 3000002000ULL);
     CHECK(slave.getOffsetNs() == 2000);
@@ -286,23 +316,23 @@ TEST_CASE("A new master's offset is not averaged with the last one's") {
 
 TEST_CASE("The parent is known by its newest Announce, better or worse") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
+    deliverMaster(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
     REQUIRE(slave.getClockClass() == 6);
 
     // The box loses its reference and says so. Alone, it is still the parent.
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     CHECK(slave.getClockClass() == kClockClassFree);
     CHECK(slave.getClockAccuracy() == kAccuracyUnknown);
     CHECK(diagnosticsOf(slave).clockClass == kClockClassFree);
     const std::string box = slave.getGrandmasterID();
 
     // It gets it back, and another clock loses to it.
-    deliverGeneral(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, 6, 128, 128, 0, 0x21));
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
     CHECK(slave.getGrandmasterID() == box);
 
     // The next time the other one is already known, and is taken at once.
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     CHECK(slave.getClockClass() == kClockClassLocked);
     CHECK(slave.getGrandmasterID() != box);
 }
@@ -312,11 +342,11 @@ TEST_CASE("Another grandmaster behind the same parent is another clock") {
     // first grandmaster says anything about the second.
     constexpr ClockId kRelay{0x10, 0, 0, 0xFF, 0xFE, 0, 0, 1};
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, relayedBy(announce(kBoxClockId, kClockClassLocked), kRelay, 1));
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, kClockClassLocked), kRelay, 1));
     deliverSyncPair(slave, kRelay, 1, 1000000000ULL, 1000008000ULL);
     REQUIRE(slave.getOffsetNs() == 8000);
 
-    deliverGeneral(slave, relayedBy(announce(kOtherClockId, kClockClassLocked), kRelay, 1));
+    deliverMaster(slave, relayedBy(announce(kOtherClockId, kClockClassLocked), kRelay, 1));
     CHECK(slave.getOffsetNs() == 0);
     deliverSyncPair(slave, kRelay, 2, 2000000000ULL, 2000002000ULL);
     CHECK(slave.getOffsetNs() == 2000);
@@ -329,10 +359,10 @@ TEST_CASE("Stale news of the same grandmaster does not win by its quality") {
     constexpr std::array<uint8_t, 8> kNearRelay{0x10, 0, 0, 0xFF, 0xFE, 0, 0, 1};
     constexpr std::array<uint8_t, 8> kFarRelay{0x08, 0, 0, 0xFF, 0xFE, 0, 0, 2};
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, relayedBy(announce(kBoxClockId, 6), kNearRelay, 1));
-    deliverGeneral(slave, relayedBy(announce(kBoxClockId, 6), kFarRelay, 2));
-    deliverGeneral(slave, relayedBy(announce(kBoxClockId, kClockClassFree), kNearRelay, 1));
-    deliverGeneral(slave, relayedBy(announce(kBoxClockId, 6), kFarRelay, 2));
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, 6), kNearRelay, 1));
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, 6), kFarRelay, 2));
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, kClockClassFree), kNearRelay, 1));
+    deliverMaster(slave, relayedBy(announce(kBoxClockId, 6), kFarRelay, 2));
     CHECK(slave.getClockClass() == kClockClassFree);
 
     // The near relay is the parent still: its Sync counts, the far one's not.
@@ -342,7 +372,7 @@ TEST_CASE("Stale news of the same grandmaster does not win by its quality") {
     CHECK(slave.getOffsetNs() == 3000);
 
     // Another grandmaster is compared with what the parent says now.
-    deliverGeneral(slave, announce(kOtherClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
     CHECK(slave.getClockClass() == kClockClassLocked);
 }
 
@@ -354,7 +384,7 @@ TEST_CASE("A one-step Sync's correctionField is added to its timestamp") {
     for (const int64_t correction : {int64_t{1500}, int64_t{-1500}}) {
         CAPTURE(correction);
         PTPSlave slave(config);
-        deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+        deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
         std::vector<uint8_t> message = sync(kBoxClockId, 7, -3, /*twoStep=*/false);
         writeTimestamp(message, 1000000000ULL);
         deliverEvent(slave, corrected(message, correction), 1000005000ULL);
@@ -364,7 +394,7 @@ TEST_CASE("A one-step Sync's correctionField is added to its timestamp") {
 
 TEST_CASE("A two-step pair adds both corrections, whatever their sign") {
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassLocked));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassLocked));
     deliverEvent(slave, corrected(sync(kBoxClockId, 7), -4000), 1000005000ULL);
     deliverGeneral(slave, corrected(followUp(kBoxClockId, 7, 1000000000ULL), 1000));
     CHECK(slave.getOffsetNs() == 5000 + 3000);
@@ -387,7 +417,7 @@ TEST_CASE("A message that is wrong about its length or its time is dropped") {
     PTPSlave slave(boxFacingConfig());
     for (const auto& bad : spoilt(goodAnnounce)) deliverGeneral(slave, bad);
     CHECK_FALSE(diagnosticsOf(slave).isConnected);
-    deliverGeneral(slave, padded(goodAnnounce));
+    deliverMaster(slave, padded(goodAnnounce));
     REQUIRE(diagnosticsOf(slave).isConnected);
 
     for (const auto& bad : spoilt(goodSync)) deliverEvent(slave, bad, 1000005000ULL);
@@ -406,7 +436,7 @@ TEST_CASE("The offset of a master counting from zero fits in its average") {
     // 1.7e18 ns apart, which is where a clock that never learnt the date and
     // this machine are. Eight of those overflow 64 bits.
     PTPSlave slave(boxFacingConfig());
-    deliverGeneral(slave, announce(kBoxClockId, kClockClassFree));
+    deliverMaster(slave, announce(kBoxClockId, kClockClassFree));
     const uint64_t apart = 1700000000000000000ULL;
     for (uint16_t i = 1; i <= 8; ++i) {
         deliverSyncPair(slave, kBoxClockId, i, i * 1000000000ULL, i * 1000000000ULL + apart);

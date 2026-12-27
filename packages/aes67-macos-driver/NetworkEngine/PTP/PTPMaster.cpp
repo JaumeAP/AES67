@@ -248,17 +248,6 @@ std::optional<PTPAnnounceData> PTPMaster::currentCompetitor() const {
     return foreignMasters_.best(std::chrono::steady_clock::now());
 }
 
-// Each competitor by the interval it announces itself (IEEE 1588-2008
-// sec 9.2.6.11): timed by ours, one that announces less often than we do would
-// be given up between two of its messages. An interval no port should obey
-// falls back to ours.
-std::chrono::nanoseconds PTPMaster::announceReceiptTimeout(int8_t logAnnounceInterval) const {
-    const bool usable = logAnnounceInterval >= kPtpMinUsableLogInterval &&
-                        logAnnounceInterval <= kPtpMaxUsableLogInterval;
-    return (usable ? logIntervalToNs(logAnnounceInterval) : announcePeriod_) *
-           config_.announceReceiptTimeoutMultiplier;
-}
-
 void PTPMaster::evaluateBMCA() {
     // A clock that can't legally be a grandmaster (see PTPBMCA.h) never
     // transmits, full stop — no amount of network silence changes that.
@@ -316,7 +305,11 @@ void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* da
     std::lock_guard<std::mutex> lock(competitorMutex_);
     // Every one of them, not only the best: when the best leaves, whether
     // this port may transmit depends on who else is still there.
-    foreignMasters_.record(announce, announceReceiptTimeout(announce.logAnnounceInterval));
+    foreignMasters_.record(announce,
+                           announceIntervalOf(announce.logAnnounceInterval,
+                                              kPtpMinUsableLogInterval, kPtpMaxUsableLogInterval,
+                                              announcePeriod_),
+                           config_.announceReceiptTimeoutMultiplier);
 }
 
 // ============================================================================

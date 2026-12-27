@@ -19,6 +19,11 @@ using namespace std::chrono_literals;
 namespace {
 
 const PTPForeignMasterTable::TimePoint kStart{};
+constexpr int kMultiplier = 3;
+
+PTPForeignMasterTable::TimePoint timeAt(std::chrono::nanoseconds at) {
+    return kStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(at);
+}
 
 /// An Announce heard `at` after the start, from the port of clock `port`.
 PTPAnnounceData announce(uint8_t port, uint8_t grandmaster, uint8_t priority1, uint8_t clockClass,
@@ -34,15 +39,25 @@ PTPAnnounceData announce(uint8_t port, uint8_t grandmaster, uint8_t priority1, u
     data.dataset.priority1 = priority1;
     data.dataset.clockClass = clockClass;
     data.dataset.stepsRemoved = steps;
-    data.lastReceived = kStart + std::chrono::duration_cast<
-                                     std::chrono::steady_clock::duration>(at);
+    data.lastReceived = timeAt(at);
     return data;
+}
+
+void hear(PTPForeignMasterTable& table, const PTPAnnounceData& data,
+          std::chrono::nanoseconds interval = 1s) {
+    table.record(data, interval, kMultiplier);
+}
+
+/// The two Announces that make a port a master, both at the same moment.
+void qualify(PTPForeignMasterTable& table, const PTPAnnounceData& data,
+             std::chrono::nanoseconds interval = 1s) {
+    hear(table, data, interval);
+    hear(table, data, interval);
 }
 
 /// The port of the best master at `at`, 0 when there is none.
 int bestAt(const PTPForeignMasterTable& table, std::chrono::nanoseconds at) {
-    const auto best = table.best(kStart + std::chrono::duration_cast<
-                                              std::chrono::steady_clock::duration>(at));
+    const auto best = table.best(timeAt(at));
     return best ? best->sourcePort().clockIdentity.id[7] : 0;
 }
 
@@ -52,10 +67,85 @@ TEST_CASE("An empty table has no best master") {
     CHECK(bestAt(PTPForeignMasterTable{}, 0ns) == 0);
 }
 
+TEST_CASE("A master is timed by what it announces, within bounds") {
+    CHECK(announceIntervalOf(1, -5, 5, 7s) == 2s);
+    CHECK(announceIntervalOf(-5, -5, 5, 7s) == 31250us);
+    CHECK(announceIntervalOf(5, -5, 5, 7s) == 32s);
+    CHECK(announceIntervalOf(-6, -5, 5, 7s) == 7s);
+    CHECK(announceIntervalOf(6, -5, 5, 7s) == 7s);
+    CHECK(announceIntervalOf(0x7F, -5, 5, 7s) == 7s);
+}
+
+TEST_CASE("One Announce is not a master, a second within four intervals is") {
+    // sec 9.3.2.5, with the window of sec 9.3.2.4.4. The second one comes
+    // after the receipt timeout of three and inside the window of four.
+    PTPForeignMasterTable table;
+    hear(table, announce(1, 1, 10, 6, 0));
+    CHECK(bestAt(table, 0ns) == 0);
+    hear(table, announce(1, 1, 10, 6, 0, 4s));
+    CHECK(bestAt(table, 4s) == 1);
+
+    PTPForeignMasterTable late;
+    hear(late, announce(1, 1, 10, 6, 0));
+    hear(late, announce(1, 1, 10, 6, 0, 4s + 1ns));
+    CHECK(bestAt(late, 4s + 1ns) == 0);
+    // Which makes that one the first of the next pair.
+    hear(late, announce(1, 1, 10, 6, 0, 5s));
+    CHECK(bestAt(late, 5s) == 1);
+}
+
+TEST_CASE("One forged Announce does not displace the master in use") {
+    PTPForeignMasterTable table;
+    qualify(table, announce(1, 1, 128, 6, 0));
+    hear(table, announce(2, 2, 0, 6, 0), 32s);
+    CHECK(bestAt(table, 1s) == 1);
+    // Another master heard in between does not make it forget the first.
+    hear(table, announce(1, 1, 128, 6, 0, 3s));
+    hear(table, announce(2, 2, 0, 6, 0, 32s), 32s);
+    CHECK(bestAt(table, 32s) == 2);
+}
+
+TEST_CASE("A master stays one while its own timeout holds") {
+    // A multiplier longer than the window: five intervals of silence are
+    // allowed here, and the Announce after them is not a first one.
+    PTPForeignMasterTable table;
+    table.record(announce(1, 1, 10, 6, 0), 1s, 10);
+    table.record(announce(1, 1, 10, 6, 0), 1s, 10);
+    table.record(announce(1, 1, 10, 6, 0, 5s), 1s, 10);
+    CHECK(bestAt(table, 5s) == 1);
+
+    // Past it, it is.
+    table.record(announce(1, 1, 10, 6, 0, 16s), 1s, 10);
+    CHECK(bestAt(table, 16s) == 0);
+}
+
+TEST_CASE("A port that changes its interval qualifies by the longer one") {
+    PTPForeignMasterTable slower;
+    hear(slower, announce(1, 1, 10, 6, 0), 125ms);
+    hear(slower, announce(1, 1, 10, 6, 0, 2s), 2s);
+    CHECK(bestAt(slower, 2s) == 1);
+
+    PTPForeignMasterTable faster;
+    hear(faster, announce(1, 1, 10, 6, 0), 2s);
+    hear(faster, announce(1, 1, 10, 6, 0, 2s), 125ms);
+    CHECK(bestAt(faster, 2s) == 1);
+}
+
+TEST_CASE("A path of 255 steps is never chosen, nor speaks for its grandmaster") {
+    PTPForeignMasterTable table;
+    qualify(table, announce(1, 1, 10, 6, 255));
+    CHECK(bestAt(table, 0ns) == 0);
+    qualify(table, announce(2, 2, 20, 6, 254));
+    CHECK(bestAt(table, 0ns) == 2);
+    // The one in use stops being usable with the Announce that says so.
+    hear(table, announce(2, 2, 20, 6, 255, 1s));
+    CHECK(bestAt(table, 1s) == 0);
+}
+
 TEST_CASE("When the best leaves the next best is known already") {
     PTPForeignMasterTable table;
-    table.record(announce(1, 1, 10, 6, 0), 3s);
-    table.record(announce(2, 2, 20, 6, 0, 2s), 3s);
+    qualify(table, announce(1, 1, 10, 6, 0));
+    qualify(table, announce(2, 2, 20, 6, 0, 2s));
     CHECK(bestAt(table, 3s) == 1);
     CHECK(bestAt(table, 3s + 1ns) == 2);
     CHECK(bestAt(table, 5s + 1ns) == 0);
@@ -63,8 +153,8 @@ TEST_CASE("When the best leaves the next best is known already") {
 
 TEST_CASE("Each master is timed by its own interval") {
     PTPForeignMasterTable table;
-    table.record(announce(1, 1, 10, 6, 0), 12s);
-    table.record(announce(2, 2, 5, 6, 0), 3s);
+    qualify(table, announce(1, 1, 10, 6, 0), 4s);
+    qualify(table, announce(2, 2, 5, 6, 0));
     CHECK(bestAt(table, 1s) == 2);
     CHECK(bestAt(table, 4s) == 1);
     CHECK(bestAt(table, 12s) == 1);
@@ -73,10 +163,10 @@ TEST_CASE("Each master is timed by its own interval") {
 
 TEST_CASE("A port is known by its newest Announce, better or worse") {
     PTPForeignMasterTable table;
-    table.record(announce(1, 1, 128, 6, 0), 3s);
-    table.record(announce(2, 2, 128, 7, 0), 3s);
+    qualify(table, announce(1, 1, 128, 6, 0));
+    qualify(table, announce(2, 2, 128, 7, 0));
     CHECK(bestAt(table, 0ns) == 1);
-    table.record(announce(1, 1, 128, 248, 0, 1s), 3s);
+    hear(table, announce(1, 1, 128, 248, 0, 1s));
     CHECK(table.size() == 2);
     CHECK(bestAt(table, 1s) == 2);
 }
@@ -91,17 +181,29 @@ TEST_CASE("A stale relay does not speak for its grandmaster, in any order") {
     std::array<size_t, 3> order{0, 1, 2};
     do {
         PTPForeignMasterTable table;
-        for (const size_t i : order) table.record(heard[i], 3s);
+        for (const size_t i : order) qualify(table, heard[i]);
         CHECK(bestAt(table, 0ns) == 2);
     } while (std::next_permutation(order.begin(), order.end()));
 }
 
-TEST_CASE("Invented identities neither grow the table nor push out the best") {
+TEST_CASE("Invented identities neither grow the table nor push out a master") {
     PTPForeignMasterTable table;
-    table.record(announce(1, 1, 10, 6, 0), 3s);
-    for (uint8_t i = 2; i < 200; ++i) {
-        table.record(announce(i, i, 200, 6, 0, std::chrono::milliseconds(i)), 3s);
+    qualify(table, announce(1, 1, 10, 6, 0));
+    qualify(table, announce(2, 2, 20, 6, 0, 1s));
+    for (uint8_t i = 3; i < 200; ++i) {
+        hear(table, announce(i, i, 0, 6, 0, 1s + std::chrono::milliseconds(i)));
         CHECK(table.size() <= PTPForeignMasterTable::kMaxForeignMasters);
     }
-    CHECK(bestAt(table, 1s) == 1);
+    CHECK(bestAt(table, 2s) == 1);
+    CHECK(bestAt(table, 3s + 1ns) == 2);
+}
+
+TEST_CASE("A full table still lets a better master in") {
+    PTPForeignMasterTable table;
+    for (uint8_t i = 1; i <= PTPForeignMasterTable::kMaxForeignMasters; ++i) {
+        qualify(table, announce(i, i, 200, 6, 0));
+    }
+    qualify(table, announce(100, 100, 10, 6, 0, 1s));
+    CHECK(bestAt(table, 1s) == 100);
+    CHECK(table.size() == PTPForeignMasterTable::kMaxForeignMasters);
 }
