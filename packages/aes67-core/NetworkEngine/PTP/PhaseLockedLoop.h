@@ -49,9 +49,7 @@ public:
     double getAdjustedSampleRate(uint32_t nominalRate) const;
 
     /**
-     * Get the current phase error: how far the remote clock has moved against
-     * the local one since the loop took its reference, whatever lies between
-     * the two
+     * Get the current phase error
      * @return Phase error in nanoseconds
      */
     double getPhaseError() const;
@@ -104,7 +102,6 @@ private:
     double phaseErrorAccumulator_{0.0};
     double frequencyCorrection_{0.0};
     double lastPhaseError_{0.0};
-    int64_t phaseOrigin_{0};  ///< remote less local time at the reference
 
     // Timing references
     uint64_t lastLocalTime_{0};
