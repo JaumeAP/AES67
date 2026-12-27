@@ -40,6 +40,7 @@ add_library(aes67_core
     Shared/ErrorRecoveryManager.cpp
     Driver/SDPFields.cpp
     Driver/SDPParser.cpp
+    Driver/SDPWriter.cpp
     NetworkEngine/PTP/PTPProtocolTypes.cpp
     NetworkEngine/StreamChannelMapper.cpp
     NetworkEngine/StreamConfig.cpp
