@@ -1,5 +1,6 @@
 #include "Ravenna/ReceiverRouting.h"
 
+#include "Driver/SDPFields.h"
 #include "Driver/SDPParser.h"
 
 namespace AES67::Ravenna {
@@ -41,6 +42,10 @@ bool ReceiverRouting::apply(const std::string& receiverId, const std::string& sd
             return false;
         }
         session = *parsed;
+        // A controller draws a row under this name, so a stream that has none
+        // goes by where it is sent.
+        session.sessionName = SDPFields::sessionLabel(session.sessionName,
+                                                      session.connectionAddress, session.port);
     }
 
     // Whatever this receiver held before: a controller pointing it at another
