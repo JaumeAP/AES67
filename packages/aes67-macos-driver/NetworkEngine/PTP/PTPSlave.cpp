@@ -1366,14 +1366,19 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     if (lastDriftCalcTimeNs_ != 0) {
         uint64_t dtNs = nowNs - lastDriftCalcTimeNs_;
         if (dtNs > 500000000ULL) { // Update drift every 500ms minimum
-            int64_t dOffset = filteredOffset - lastDriftCalcOffsetNs_;
-            // drift in ppb = (dOffset_ns / dt_ns) * 1e9
-            double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
+            // A master that jumps by centuries moves the offset further than
+            // 64 bits hold. That is no drift: it is left as it was, and
+            // measured from the new offset on.
+            int64_t dOffset = 0;
+            if (!__builtin_sub_overflow(filteredOffset, lastDriftCalcOffsetNs_, &dOffset)) {
+                // drift in ppb = (dOffset_ns / dt_ns) * 1e9
+                double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
 
-            // Smooth drift
-            double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
-            double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
-            frequencyDriftPpb_.store(smoothed, std::memory_order_release);
+                // Smooth drift
+                double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
+                double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
+                frequencyDriftPpb_.store(smoothed, std::memory_order_release);
+            }
 
             lastDriftCalcTimeNs_ = nowNs;
             lastDriftCalcOffsetNs_ = filteredOffset;
