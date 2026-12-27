@@ -37,7 +37,7 @@ struct Pair {
     }
     ~Pair() {
         ::close(client);
-        ::close(server);
+        if (server >= 0) ::close(server);
     }
 };
 
@@ -58,6 +58,27 @@ TEST_CASE("A send that nobody reads is over in time, each by its own") {
         CHECK(took >= std::chrono::milliseconds(milliseconds));
         CHECK(took < std::chrono::seconds(3));
     }
+}
+
+TEST_CASE("When the time is over nothing is sent, whoever would take it") {
+    Pair pair(10000);
+    CHECK_FALSE(sendBefore(deadlineAfter(0), pair.client, "x", 1));
+    CHECK(errno == ETIMEDOUT);
+    CHECK(sendBefore(pair.deadline, pair.client, "x", 1));
+}
+
+TEST_CASE("A send to somebody who has gone is an error and not the end of the program") {
+    Pair pair(10000);
+    ::close(pair.server);
+    pair.server = -1;
+    // The first is taken, and answered by the other host that nobody is there.
+    bool taken = true;
+    for (int i = 0; taken && i < 200; ++i) {
+        taken = sendBefore(pair.deadline, pair.client, "x", 1);
+        if (taken) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK_FALSE(taken);
+    CHECK(errno == EPIPE);
 }
 
 TEST_CASE("What does not fit at once goes out as it is read") {

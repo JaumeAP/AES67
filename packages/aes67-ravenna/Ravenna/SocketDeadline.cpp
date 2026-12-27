@@ -26,9 +26,21 @@ int millisecondsLeft(SocketDeadline deadline) {
     return static_cast<int>(std::clamp<long long>(left.count(), 0, INT_MAX));
 }
 
+/// A send to somebody who has closed the connection raises SIGPIPE, which ends
+/// the program, and for the driver that is the system's audio daemon. Linux
+/// leaves it out for one send, macOS for the socket.
+#ifdef MSG_NOSIGNAL
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+constexpr int kSendFlags = 0;
+#endif
+
 /// Whether the socket is ready for `events` by then.
 bool readyBefore(SocketDeadline deadline, int fd, short events) {
-    while (true) {
+    // The clock first: poll() with no time left still finds a socket ready, so
+    // with somebody who always has another byte, or always takes one, the wait
+    // would never be the thing that ends an exchange.
+    while (std::chrono::steady_clock::now() < deadline) {
         struct pollfd waiting {};
         waiting.fd = fd;
         waiting.events = events;
@@ -37,12 +49,17 @@ bool readyBefore(SocketDeadline deadline, int fd, short events) {
         if (ready < 0 && errno == EINTR) continue;
         return false;
     }
+    return false;
 }
 
 /// A TCP connection, or -1 when there is none by then.
 int connectBefore(SocketDeadline deadline, const sockaddr* address, socklen_t length) {
     const int fd = ::socket(address->sa_family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+#ifdef SO_NOSIGPIPE
+    const int on = 1;  // see kSendFlags
+    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
 
     // A host that answers nothing at all -- unplugged, firewalled, an address
     // with nobody behind it -- takes the operating system's own retry
@@ -97,7 +114,7 @@ bool sendBefore(SocketDeadline deadline, int fd, const void* data, size_t size) 
             errno = ETIMEDOUT;
             return false;
         }
-        const ssize_t sent = ::send(fd, next, size, 0);
+        const ssize_t sent = ::send(fd, next, size, kSendFlags);
         if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
         if (sent > 0) {
             next += sent;
@@ -109,9 +126,7 @@ bool sendBefore(SocketDeadline deadline, int fd, const void* data, size_t size) 
 
 ssize_t receiveBefore(SocketDeadline deadline, int fd, void* buffer, size_t size) {
     while (true) {
-        // The clock first: with a server that always has another byte ready,
-        // the wait would never be the thing that ends this.
-        if (std::chrono::steady_clock::now() >= deadline || !readyBefore(deadline, fd, POLLIN)) {
+        if (!readyBefore(deadline, fd, POLLIN)) {
             errno = ETIMEDOUT;
             return -1;
         }
