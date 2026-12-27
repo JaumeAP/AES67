@@ -271,8 +271,11 @@ description that a deletion does not carry.
 **What happens:** `SessionDirectory` lists the session for up to 300 seconds
 more.
 
-**Suggested fix:** call the callbacks with the announcement that was withdrawn,
-marked as a deletion.
+**Suggested fix:** let the list tell the directory what has left it, withdrawn
+or expired, and the directory check that it was that host's. The callbacks then
+get the announcement that was withdrawn, marked as a deletion. What stands in
+for it in the list goes with that: `SAPAnnouncement::isReplaced` and
+`SAPSessionList::haveOneEntry`.
 
 ## An HTTP import writes the path of its URL as it came
 
