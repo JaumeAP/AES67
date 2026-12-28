@@ -106,7 +106,20 @@ struct PTPClockIdentity {
 
     // Build from MAC address (EUI-48 to EUI-64 conversion)
     static PTPClockIdentity fromMAC(const uint8_t mac[6]);
+
+    /// One made from sixteen octets that belong to a host, for a clock whose
+    /// interface has no MAC to build from. The same octets always give the
+    /// same identity. Its locally administered bit is set and its group bit
+    /// is not, so it cannot be the identity of a clock whose maker assigned
+    /// it an address.
+    static PTPClockIdentity fromHostId(const std::array<uint8_t, 16>& hostId);
 };
+
+/// Whether these six octets say which interface this is. All zero is what a
+/// loopback has, and 02:00:00:00:00:00 is what macOS gives a program in place
+/// of an address it keeps to itself: every host has the same, and two masters
+/// with one clock identity take each other for themselves.
+bool isOwnMAC(const uint8_t mac[6]);
 
 // ============================================================================
 // PTP Port Identity (IEEE 1588 Section 5.3.5)

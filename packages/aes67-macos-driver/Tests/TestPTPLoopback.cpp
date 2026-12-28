@@ -28,6 +28,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/PTP/OwnClockIdentity.h"
 #include "NetworkEngine/PTP/PTPMaster.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
@@ -98,6 +99,11 @@ TEST_CASE("Master And Slave Complete The Full Exchange Over Loopback") {
     const bool slaveLocked = waitFor(
         [&] { return slave.isLocked(); }, std::chrono::milliseconds(15000));
     CHECK(slaveLocked);
+
+    // A loopback has no MAC to make a clock identity from, so both ports use
+    // the one of this host: they are ports of one clock.
+    CHECK(slave.getPortIdentity().clockIdentity == clockIdentityOfHost());
+    CHECK(slave.getGrandmasterID() == clockIdentityOfHost().toString());
 
     // The delay exchange must have completed both ways: the master
     // answered at least one Delay_Req...

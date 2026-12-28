@@ -349,6 +349,12 @@ target_link_libraries(TestPTPPeerObserver PRIVATE aes67_net)
 target_link_libraries(TestPTPPeerObserver PRIVATE doctest_headers)
 target_compile_features(TestPTPPeerObserver PRIVATE cxx_std_17)
 
+# Test: the clock identity this host gives its PTP ports.
+add_executable(TestOwnClockIdentity TestOwnClockIdentity.cpp)
+target_include_directories(TestOwnClockIdentity PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestOwnClockIdentity PRIVATE aes67_net doctest_headers)
+target_compile_features(TestOwnClockIdentity PRIVATE cxx_std_17)
+
 # Test: interface selection, against whatever interfaces this machine has.
 add_executable(TestNetworkInterfaceDetection
     TestNetworkInterfaceDetection.cpp
@@ -956,6 +962,7 @@ add_test(NAME RTSPClient COMMAND TestRTSPClient)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
 add_test(NAME NetworkUtils COMMAND TestNetworkUtils)
 add_test(NAME PTPPeerObserver COMMAND TestPTPPeerObserver)
+add_test(NAME OwnClockIdentity COMMAND TestOwnClockIdentity)
 add_test(NAME NetworkInterfaceDetection COMMAND TestNetworkInterfaceDetection)
 add_test(NAME ResourceCleanup COMMAND TestResourceCleanup)
 add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
@@ -1022,6 +1029,7 @@ set_tests_properties(RTSPClient PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SAPAnnouncer PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NetworkUtils PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPPeerObserver PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(OwnClockIdentity PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NetworkInterfaceDetection PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(ResourceCleanup PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 60)

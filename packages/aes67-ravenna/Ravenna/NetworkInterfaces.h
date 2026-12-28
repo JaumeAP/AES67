@@ -14,10 +14,21 @@
 //
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 
 namespace AES67::Ravenna {
+
+/// The hardware address of a named interface. Nothing when there is no such
+/// interface or it has none of its own.
+///
+/// On macOS 27 getifaddrs() gives an ordinary process 02:00:00:00:00:00 for
+/// every interface. The I/O Registry still holds the real one and asks for no
+/// permission, so that is where it comes from then. What has no hardware
+/// behind it, such as a bridge, is in neither.
+std::optional<std::array<uint8_t, 6>> hardwareAddressOf(const std::string& interfaceName);
 
 /// The hardware address of a named interface, written the way IS-04 writes
 /// one: six lower-case hex pairs joined by hyphens, as its own schema

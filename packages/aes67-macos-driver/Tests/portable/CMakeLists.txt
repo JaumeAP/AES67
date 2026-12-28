@@ -50,6 +50,7 @@ add_portable_test(TestSelectWait)
 add_portable_test(TestPTPSlave)
 add_portable_test(TestPTPLoopback)
 add_portable_test(TestPTPPeerObserver)
+add_portable_test(TestOwnClockIdentity)
 # The oracles: what other implementations send and accept.
 add_portable_test(TestDaemonSAPInterop support/DaemonSap.cpp)
 add_portable_test(TestDaemonRTSPInterop support/DaemonRtsp.cpp)

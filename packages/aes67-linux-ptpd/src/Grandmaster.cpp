@@ -2,8 +2,10 @@
 
 #include "Profiles/PtpIntervals.h"
 
+#include <array>
 #include <chrono>
 #include <cstdio>
+#include <random>
 #include <thread>
 
 namespace AES67::LinuxPtpd {
@@ -29,6 +31,15 @@ std::chrono::nanoseconds intervalFrom(int8_t logSeconds) {
     return std::chrono::nanoseconds(ptpLogIntervalToNanoseconds(logSeconds));
 }
 
+/// For an interface whose address is all zero, as a loopback's is: every host
+/// has that one, so no identity can be made from it. This lasts for one run.
+PTPClockIdentity randomClockIdentity() {
+    std::random_device random;
+    std::array<uint8_t, 16> octets{};
+    for (uint8_t& octet : octets) octet = static_cast<uint8_t>(random());
+    return PTPClockIdentity::fromHostId(octets);
+}
+
 }  // namespace
 
 bool Grandmaster::start(std::string& error) {
@@ -50,7 +61,9 @@ bool Grandmaster::start(std::string& error) {
         return false;
     }
 
-    port_.clockIdentity = PTPClockIdentity::fromMAC(sockets_.mac().data());
+    port_.clockIdentity = isOwnMAC(sockets_.mac().data())
+                              ? PTPClockIdentity::fromMAC(sockets_.mac().data())
+                              : randomClockIdentity();
     port_.portNumber = 1;
     port_.domainNumber = profile_->settings.domainNumber;
     port_.majorSdoId = profile_->settings.majorSdoId;

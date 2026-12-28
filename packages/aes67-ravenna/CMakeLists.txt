@@ -72,6 +72,10 @@ add_library(aes67_ravenna
 )
 target_include_directories(aes67_ravenna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(aes67_ravenna PUBLIC aes67_core)
+if(APPLE)
+    # NetworkInterfaces.cpp reads an interface's address from the I/O Registry.
+    target_link_libraries(aes67_ravenna PUBLIC "-framework IOKit" "-framework CoreFoundation")
+endif()
 target_compile_options(aes67_ravenna PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 
 # The tool and the tests are what the package builds on its own. Another
@@ -110,7 +114,7 @@ if(AES67_RAVENNA_TOOLS_AND_TESTS)
             # code, so this package keeps its dependency count at zero.
             foreach(suite RtspMessages DnsSd SessionCatalogue Json ConnectionApi ReceiverRouting
                      ChannelMappingApi NmosRoot NodeApi HTTPClient RavennaKitParity RegistryBrowser
-                     ListenSocket SocketDeadline HttpRequest)
+                     ListenSocket SocketDeadline HttpRequest NetworkInterfaces)
                 add_executable(Test${suite} Tests/Test${suite}.cpp)
                 target_link_libraries(Test${suite} PRIVATE aes67_ravenna doctest_headers)
                 add_test(NAME ${suite} COMMAND Test${suite})

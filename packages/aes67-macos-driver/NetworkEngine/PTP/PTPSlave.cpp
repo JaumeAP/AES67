@@ -18,8 +18,8 @@
 
 #include "PTPSlave.h"
 #include "Profiles/PtpIntervals.h"
+#include "NetworkEngine/PTP/OwnClockIdentity.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
-#include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
@@ -137,17 +137,13 @@ bool PTPSlave::start() {
     std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
 
     // Build our clock identity from the interface MAC
-    uint8_t mac[6] = {0};
-    if (getInterfaceMAC(mac)) {
-        selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
+    if (const auto identity = clockIdentityOfInterface(config_.interfaceName)) {
+        selfPortId_.clockIdentity = *identity;
     } else {
-        // Fallback: use random-ish identity
+        // Fallback: the one of this host
         errorsOut << "[PTPSlave] Warning: Could not get MAC for "
                   << config_.interfaceName << ", using fallback identity" << '\n';
-        auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-        for (int i = 0; i < 8; ++i) {
-            selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
-        }
+        selfPortId_.clockIdentity = clockIdentityOfHost();
     }
     selfPortId_.portNumber = config_.portNumber;
 
@@ -1453,10 +1449,6 @@ uint64_t PTPSlave::getSystemTimeNs() {
     clock_gettime(CLOCK_REALTIME, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
            static_cast<uint64_t>(ts.tv_nsec);
-}
-
-bool PTPSlave::getInterfaceMAC(uint8_t mac[6]) const {
-    return copyInterfaceMAC(config_.interfaceName, mac);
 }
 
 } // namespace AES67

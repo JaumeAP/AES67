@@ -271,9 +271,6 @@ private:
     // Get current system time in nanoseconds
     static uint64_t getSystemTimeNs();
 
-    // Get MAC address of the configured interface
-    bool getInterfaceMAC(uint8_t mac[6]) const;
-
     // Configuration
     PTPSlaveConfig config_;
 

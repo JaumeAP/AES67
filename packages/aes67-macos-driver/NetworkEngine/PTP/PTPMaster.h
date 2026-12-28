@@ -99,8 +99,6 @@ private:
     bool sendAnnounce();
     bool sendSyncAndFollowUp();
 
-    bool getInterfaceMAC(uint8_t mac[6]) const;
-
     PTPMasterConfig config_;
     PTPClockSource& clockSource_;
 

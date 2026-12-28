@@ -9,8 +9,8 @@
 
 #include "PTPMaster.h"
 
+#include "NetworkEngine/PTP/OwnClockIdentity.h"
 #include "NetworkEngine/PTP/PTPIntervals.h"
-#include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
@@ -107,15 +107,12 @@ PTPMaster::~PTPMaster() { stop(); }
 bool PTPMaster::start() {
     if (running_.load(std::memory_order_acquire)) return false;
 
-    uint8_t mac[6] = {0};
-    if (getInterfaceMAC(mac)) {
-        selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
+    if (const auto identity = clockIdentityOfInterface(config_.interfaceName)) {
+        selfPortId_.clockIdentity = *identity;
     } else {
         std::cerr << "[PTPMaster] Warning: could not get MAC for "
                   << config_.interfaceName << ", using fallback identity" << '\n';
-        auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-        for (int i = 0; i < 8; ++i)
-            selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
+        selfPortId_.clockIdentity = clockIdentityOfHost();
     }
     selfPortId_.portNumber = 1;
     grandmasterIdentity_ = selfPortId_.clockIdentity;
@@ -238,10 +235,6 @@ bool PTPMaster::createSockets() {
 void PTPMaster::closeSockets() {
     if (eventSocket_ >= 0) { close(eventSocket_); eventSocket_ = -1; }
     if (generalSocket_ >= 0) { close(generalSocket_); generalSocket_ = -1; }
-}
-
-bool PTPMaster::getInterfaceMAC(uint8_t mac[6]) const {
-    return copyInterfaceMAC(config_.interfaceName, mac);
 }
 
 // ============================================================================

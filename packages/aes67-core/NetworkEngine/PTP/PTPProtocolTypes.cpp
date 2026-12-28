@@ -1,7 +1,7 @@
 //
 // PTPProtocolTypes.cpp
 // AES67 core
-// The two members of PTPClockIdentity that are not one line, and the checks
+// The members of PTPClockIdentity that are not one line, and the checks
 // and the correctionField arithmetic every receiver shares.
 //
 // They were in the macOS driver's PTPSlave.cpp, which is where the type was
@@ -64,6 +64,33 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
     cid.id[6] = mac[4];
     cid.id[7] = mac[5];
     return cid;
+}
+
+PTPClockIdentity PTPClockIdentity::fromHostId(const std::array<uint8_t, 16>& hostId) {
+    // FNV-1a, 64 bits, and then the mixing step of SplitMix64, so that every
+    // octet of the host's reaches every octet of the identity.
+    uint64_t mixed = 0xCBF29CE484222325ULL;
+    for (const uint8_t octet : hostId) {
+        mixed ^= octet;
+        mixed *= 0x100000001B3ULL;
+    }
+    mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBULL;
+    mixed ^= mixed >> 31;
+
+    PTPClockIdentity cid;
+    for (size_t i = 0; i < cid.id.size(); ++i) {
+        cid.id[i] = static_cast<uint8_t>(mixed >> (8 * i));
+    }
+    constexpr uint8_t kGroup = 0x01;
+    constexpr uint8_t kLocallyAdministered = 0x02;
+    cid.id[0] = static_cast<uint8_t>((cid.id[0] & ~kGroup) | kLocallyAdministered);
+    return cid;
+}
+
+bool isOwnMAC(const uint8_t mac[6]) {
+    const bool restIsZero = (mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0;
+    return !(restIsZero && (mac[0] == 0x00 || mac[0] == 0x02));
 }
 
 PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
