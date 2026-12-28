@@ -52,8 +52,9 @@ table of masters that the macOS driver of this repository uses.
   time, up to an hour. One timestamp is enough to stay the master. If none comes
   it stops after ten Syncs as before, and the slaves have had two masters until
   its second Announce and then none for three announce intervals. The waits
-  start again at a minute when it has worked for longer than the last of them,
-  or when the link has been down and up.
+  start again at a minute when the next stop comes more than the last of them
+  after the Syncs first worked again, whether or not the box was master all that
+  time, or when the link has been down and up.
 - When the link comes back it joins the PTP group again, because a switch with
   IGMP snooping has forgotten it. A switch that keeps a new link blocked for a
   while (spanning tree without edge ports) may lose that too, and then nothing

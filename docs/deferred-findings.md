@@ -687,8 +687,15 @@ changes, and a reference that does nothing in place of a null pointer.
   reset the servo and command 0 ns/s also after a lock, so the learned frequency
   is lost and the clock runs at the crystal's own rate. It is announced as not
   locked meanwhile. Keep the last locked frequency and reset to that.
-- `ReferenceLoop.cpp` there sets the servo's gains in three places: one `retune()`.
-- `Grandmaster::followUpPendingSync` there should keep the sequence id in a local.
+- `packages/aes67-linux-ptpd/src/ReferenceLoop.cpp` sets the servo's gains in
+  three places, and `unlock` ignores the longest gap: one `retune()`.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: `followUpPendingSync` logs
+  `syncsWithoutFollowUp + 1` before it is counted; keep the sequence id in a
+  local and log after the call.
+- `packages/aes67-linux-ptpd/src/Grandmaster.h`: the comment of `worksSince`
+  says "when one last did", but it is set at the first stamp after failing.
+- `packages/aes67-linux-ptpd/Tests/TestGrandmaster.cpp` is at 1000 lines: move
+  `CapturedStderr` to `Tests/support/`, and let `now()` count from `upFor`.
 - The status file of `packages/aes67-linux-ptpd` finds out whether the state has
   changed by writing it as JSON on every turn of the loop, two thousand times a
   second, and comparing the text (`StatusFile::update`). What counts as state is
