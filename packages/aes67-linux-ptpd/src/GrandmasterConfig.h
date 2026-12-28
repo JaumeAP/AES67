@@ -18,6 +18,8 @@ namespace AES67::LinuxPtpd {
 
 struct GrandmasterConfig {
     std::string interfaceName = "eth0";
+    /// Which of Presets.h the profile, priority1 and the lock window are of.
+    std::string presetName = "default";
     /// The name of a profile in packages/aes67-profiles: "aes67",
     /// "aes67-tight" or "default1588". The five numbers it fixes are not
     /// repeated here. Not "gptp": it measures the peer delay, and this port
@@ -25,6 +27,8 @@ struct GrandmasterConfig {
     std::string profileName = "aes67";
     uint8_t priority1 = 128;
     uint8_t priority2 = 128;
+    /// Inside this the clock counts as being on the pulse.
+    int64_t lockWindowNs = 100;
     int16_t currentUtcOffset = 37;
     /// How long to wait for the time a Sync left. The NIC of most machines
     /// answers at once; the CM5's, over a slow bus, takes its time.

@@ -1,14 +1,10 @@
 //
 // main.cpp
 // AES67 Linux PTP daemon
-// A PTP grandmaster for a Raspberry Pi 5, or any Linux machine whose NIC
-// keeps a PTP hardware clock.
+// A PTP grandmaster for a Raspberry Pi Compute Module 5, or any Linux machine
+// whose NIC keeps a PTP hardware clock.
 //
-// Usage:
-//   aes67-ptpd [--interface eth0] [--profile aes67] [--priority1 128]
-//              [--priority2 128] [--utc-offset 37] [--phc /dev/ptp0]
-//              [--reference] [--reference-channel 0] [--reference-pin 0]
-//              [--allow-software-timestamps] [--verbose]
+// The options are in README.md, and in Options.cpp, which reads them.
 //
 // It needs CAP_NET_ADMIN to turn the NIC's timestamping on and CAP_NET_BIND_SERVICE
 // for ports 319 and 320. The systemd unit in systemd/ grants exactly those two
@@ -20,7 +16,10 @@
 #include "PhcClock.h"
 #include "PtpSockets.h"
 #include "ReferenceLoop.h"
+#include "StatusFile.h"
+#include "TruncationWatch.h"
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -28,15 +27,16 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace {
 
 std::atomic<bool> g_running{true};
-
-/// Inside this the clock counts as being on the pulse.
-constexpr int64_t kLockWindowNs = 100;
+std::atomic<bool> g_readPresetAgain{false};
 
 void handleSignal(int) { g_running.store(false, std::memory_order_release); }
+void handleHangup(int) { g_readPresetAgain.store(true, std::memory_order_release); }
 
 }  // namespace
 
@@ -64,11 +64,16 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
+    std::signal(SIGHUP, handleHangup);
     // A slave that goes away mid-send must not take the daemon with it.
     std::signal(SIGPIPE, SIG_IGN);
 
-    PhcClock clock;
+    // A file with a wrong name in it is no reason to leave a studio without a
+    // clock: the preset of the command line is in place already.
     std::string error;
+    if (!choosePreset(cli, error)) std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+
+    PhcClock clock;
     if (!clock.open(config.interfaceName, phcDevice, error)) {
         std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
         if (!allowSoftwareTimestamps) {
@@ -102,17 +107,55 @@ int main(int argc, char** argv) {
                          "cannot be stamped by the clock that stamps the packets\n");
             return 1;
         }
-        reference.emplace(pulse, kLockWindowNs, pulse.currentFrequency());
+        reference.emplace(pulse, config.lockWindowNs,pulse.currentFrequency());
         reference->restart(std::chrono::steady_clock::now(), pulse.mayBeArmed());
         std::printf("[ptpd] reference on channel %u of %s, free-running until it locks\n",
                     referenceChannel, clock.devicePath().c_str());
     }
 
     Grandmaster grandmaster(sockets, clock, config, reference ? &*reference : nullptr);
-    if (!grandmaster.start(std::chrono::steady_clock::now(), error) ||
-        !grandmaster.run(g_running, error)) {
+    if (!grandmaster.start(std::chrono::steady_clock::now(), error)) {
         std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
         return 1;
+    }
+    std::optional<StatusFile> statusFile;
+    if (!cli.statusFile.empty()) statusFile.emplace(cli.statusFile);
+    TruncationWatch truncation;
+    uint64_t truncated = 0;
+    auto nextTruncationCheck = std::chrono::steady_clock::now();
+
+    while (g_running.load(std::memory_order_acquire)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_readPresetAgain.exchange(false, std::memory_order_acq_rel) &&
+            (!choosePreset(cli, error) || !grandmaster.reconfigure(cli.config, now, error))) {
+            std::fprintf(stderr, "[ptpd] %s: nothing changed\n", error.c_str());
+        }
+        if (!grandmaster.tick(now, error)) {
+            std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+            return 1;
+        }
+        if (now >= nextTruncationCheck) {
+            nextTruncationCheck = now + std::chrono::seconds(1);
+            const uint64_t before = std::exchange(truncated, truncation.count());
+            if (before == 0 && truncated != 0 && sockets.hardwareTimestamps()) {
+                std::fprintf(stderr, "[ptpd] packets arrive cut short: on a Compute Module 5 "
+                                     "they are the requests of slaves that send PTP 2.1, which "
+                                     "get no answer (in linuxptp, set ptp_minor_version 0)\n");
+            }
+        }
+        if (statusFile) {
+            PortStatus status = grandmaster.status();
+            status.truncatedPackets = truncated;
+            statusFile->update(status, now);
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    if (statusFile) {
+        PortStatus status = grandmaster.status();
+        status.role = PortRole::Stopped;
+        status.inCharge.reset();
+        status.truncatedPackets = truncated;
+        statusFile->write(status, std::chrono::steady_clock::now());
     }
     std::printf("[ptpd] stopped\n");
     return 0;

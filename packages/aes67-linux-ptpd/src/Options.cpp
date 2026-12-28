@@ -1,22 +1,54 @@
 #include "Options.h"
 
+#include "Presets.h"
 #include "Shared/ToolOptions.h"
 
 #include <cstdio>
+#include <fstream>
+#include <iomanip>
 #include <string>
 
 namespace AES67::LinuxPtpd {
+namespace {
+
+void applyPreset(CommandLine& cli, const Preset& preset) {
+    cli.config.presetName = preset.name;
+    cli.config.profileName = cli.profileName.value_or(preset.profile->name);
+    cli.config.priority1 = cli.priority1.value_or(preset.priority1);
+    cli.config.lockWindowNs = cli.lockWindowNs.value_or(preset.lockWindowNs);
+}
+
+}  // namespace
+
+bool choosePreset(CommandLine& cli, std::string& error) {
+    std::string name;
+    if (!cli.presetFile.empty()) {
+        // No more of it than a name can be: it is somebody else's file.
+        std::ifstream(cli.presetFile) >> std::setw(32) >> name;
+    }
+    const Preset* preset = presetByName(name.empty() ? cli.presetName : name);
+    if (preset == nullptr) {
+        error = cli.presetFile + " names a preset that there is not";
+        return false;
+    }
+    applyPreset(cli, *preset);
+    return true;
+}
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: aes67-ptpd [--interface NAME] [--profile NAME]\n"
+                 "usage: aes67-ptpd [--interface NAME] [--preset NAME] [--preset-file PATH]\n"
+                 "                  [--profile NAME] [--lock-window NS]\n"
                  "                  [--priority1 N] [--priority2 N] [--utc-offset N]\n"
                  "                  [--phc /dev/ptpN] [--reference]\n"
                  "                  [--reference-channel N] [--reference-pin N]\n"
                  "                  [--tx-timeout-ms N]\n"
                  "                  [--ingress-latency NS] [--egress-latency NS]\n"
+                 "                  [--status-file PATH]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
+                 "presets:  default, conservative, tight, standby\n"
+                 "          (SIGHUP reads the preset file again)\n"
                  "profiles: aes67, aes67-tight, default1588\n"
                  "          (packages/aes67-profiles holds the numbers)\n");
 }
@@ -76,13 +108,30 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
             // given when the grandmaster starts and fails with the list in
             // hand; repeating it here would be a second copy to keep.
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
-            out.config.profileName = value;
+            out.profileName = value;
+        } else if (option == "--preset") {
+            if (!need(argc, argv, i)) return CommandLineResult::Bad;
+            if (presetByName(value) == nullptr) {
+                std::fprintf(stderr, "--preset: there is none called %s\n", value);
+                usage();
+                return CommandLineResult::Bad;
+            }
+            out.presetName = value;
+        } else if (option == "--preset-file") {
+            if (!need(argc, argv, i)) return CommandLineResult::Bad;
+            out.presetFile = value;
+        } else if (option == "--status-file") {
+            if (!need(argc, argv, i)) return CommandLineResult::Bad;
+            out.statusFile = value;
+        } else if (option == "--lock-window") {
+            if (!needInt(argc, argv, i, 10, 1000)) return CommandLineResult::Bad;
+            out.lockWindowNs = number;
         } else if (option == "--priority1") {
             // IEEE 1588 §8.2.1.3: one octet, and the first field of the BMCA
             // comparison. Lower wins, so a value that wrapped into this range
             // is a box that quietly took over the segment.
             if (!needInt(argc, argv, i, 0, 255)) return CommandLineResult::Bad;
-            out.config.priority1 = static_cast<uint8_t>(number);
+            out.priority1 = static_cast<uint8_t>(number);
         } else if (option == "--priority2") {
             if (!needInt(argc, argv, i, 0, 255)) return CommandLineResult::Bad;
             out.config.priority2 = static_cast<uint8_t>(number);
@@ -99,6 +148,7 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
             return CommandLineResult::Bad;
         }
     }
+    applyPreset(out, *presetByName(out.presetName));
     return CommandLineResult::Ok;
 }
 

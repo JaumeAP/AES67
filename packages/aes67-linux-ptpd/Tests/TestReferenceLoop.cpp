@@ -263,6 +263,24 @@ TEST_CASE("The frequency the last run left is kept, and forgotten when it is abs
     CHECK(absurd.locksWithin(90));
 }
 
+TEST_CASE("The lock window is changed under the lock, and is the new one") {
+    Bench bench;
+    REQUIRE(bench.locksWithin(60));
+    bench.run(60);
+    bench.loop.setLockWindow(50);
+    bench.run(60);
+    CHECK(bench.unlockedFor == 0);
+
+    // 150 ns of jitter is no lock at 50 ns, and is one at 1000.
+    bench.phc.jitterNs = 150;
+    bench.run(120);
+    CHECK(bench.unlockedFor > 10);
+    bench.loop.setLockWindow(1000);
+    CHECK(bench.locksWithin(60));
+    bench.run(60);
+    CHECK(bench.unlockedFor == 0);
+}
+
 TEST_CASE("A clock stopped without a carrier is looked for again") {
     Bench bench;
     REQUIRE(bench.locksWithin(60));

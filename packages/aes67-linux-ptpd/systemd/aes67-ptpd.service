@@ -3,10 +3,17 @@ Description=AES67 PTP grandmaster
 Documentation=https://github.com/JaumeAP/AES67
 After=network-online.target
 Wants=network-online.target
+# Without this systemd gives up after five quick failures, and an interface may
+# take longer than that to come up.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/aes67-ptpd --interface eth0 --profile aes67
+ExecStart=/usr/local/bin/aes67-ptpd --interface eth0 --preset-file /etc/aes67-ptpd/preset \
+    --status-file /run/aes67-ptpd/status.json
+RuntimeDirectory=aes67-ptpd
+# Reads the preset file again, without losing the lock.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 

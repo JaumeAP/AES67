@@ -20,6 +20,8 @@
 
 #include "Options.h"
 
+#include <cstdio>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -178,6 +180,75 @@ TEST_CASE("The Latencies Are Nanoseconds And Not Mixed Up") {
     CHECK(cli.config.egressLatencyNs == -7);
     CHECK(parse({"--ingress-latency", "1000001"}, cli) == CommandLineResult::Bad);
     CHECK(parse({"--egress-latency", "2us"}, cli) == CommandLineResult::Bad);
+}
+
+TEST_CASE("A Preset Is Four Numbers") {
+    struct Expected {
+        const char* name;
+        const char* profile;
+        int priority1;
+        int64_t window;
+    };
+    for (const Expected& e : {Expected{"default", "aes67", 128, 100},
+                              Expected{"conservative", "default1588", 128, 100},
+                              Expected{"tight", "aes67-tight", 128, 50},
+                              Expected{"standby", "aes67", 200, 100}}) {
+        CommandLine cli;
+        INFO(e.name);
+        REQUIRE(parse({"--preset", e.name}, cli) == CommandLineResult::Ok);
+        CHECK(cli.config.presetName == e.name);
+        CHECK(cli.config.profileName == e.profile);
+        CHECK(cli.config.priority1 == e.priority1);
+        CHECK(cli.config.lockWindowNs == e.window);
+    }
+    CommandLine cli;
+    CHECK(parse({"--preset", "Tight"}, cli) == CommandLineResult::Bad);
+    CHECK(parse({"--lock-window", "9"}, cli) == CommandLineResult::Bad);
+}
+
+TEST_CASE("What Is Given One By One Wins Over The Preset, Wherever It Stands") {
+    for (const bool first : {true, false}) {
+        CommandLine cli;
+        std::vector<std::string> words{"--priority1", "7", "--lock-window", "80"};
+        words.insert(first ? words.begin() : words.end(), {"--preset", "standby"});
+        REQUIRE(parse(words, cli) == CommandLineResult::Ok);
+        CHECK(cli.config.priority1 == 7);
+        CHECK(cli.config.lockWindowNs == 80);
+        CHECK(cli.config.profileName == "aes67");
+    }
+}
+
+TEST_CASE("The Preset File Is Read Every Time") {
+    const std::string path = "TestOptions-preset.tmp";
+    const auto write = [&](const char* text) { std::ofstream(path) << text; };
+    CommandLine cli;
+    std::string error;
+    REQUIRE(parse({"--preset", "standby", "--preset-file", path, "--lock-window", "80"}, cli) ==
+            CommandLineResult::Ok);
+
+    // None yet: the command line's.
+    std::remove(path.c_str());
+    REQUIRE(choosePreset(cli, error));
+    CHECK(cli.config.presetName == "standby");
+
+    write("tight\n");
+    REQUIRE(choosePreset(cli, error));
+    CHECK(cli.config.presetName == "tight");
+    CHECK(cli.config.profileName == "aes67-tight");
+    CHECK(cli.config.priority1 == 128);
+    CHECK(cli.config.lockWindowNs == 80);
+
+    for (const char* wrong : {"tighter\n", "gptp", "tight;reboot",
+                              "a very long line that is no preset but somebody's shopping list"}) {
+        write(wrong);
+        CHECK_FALSE(choosePreset(cli, error));
+        CHECK(cli.config.presetName == "tight");
+    }
+
+    write("");
+    REQUIRE(choosePreset(cli, error));
+    CHECK(cli.config.presetName == "standby");
+    std::remove(path.c_str());
 }
 
 TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {

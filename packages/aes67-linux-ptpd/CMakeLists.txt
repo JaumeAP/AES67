@@ -65,6 +65,8 @@ add_library(aes67_ptpd_port STATIC
     src/Grandmaster.cpp
     src/Options.cpp
     src/ReferenceLoop.cpp
+    src/StatusFile.cpp
+    src/TruncationWatch.cpp
     ${AES67_T41_PTP_DIR}/ptp/ptp-servo.cpp
 )
 target_link_libraries(aes67_ptpd_port PUBLIC aes67_ptp_wire)
@@ -129,7 +131,7 @@ if(BUILD_TESTS)
         # Linux-only: src/Options.cpp was split out of main.cpp precisely so
         # that the half which is only numbers builds and runs anywhere, the
         # same reason PtpWire.cpp is its own library.
-        foreach(suite PtpWire ReferenceMath Options ReferenceLoop Grandmaster)
+        foreach(suite PtpWire ReferenceMath Options ReferenceLoop Grandmaster StatusFile)
             add_executable(Test${suite} Tests/Test${suite}.cpp)
             target_link_libraries(Test${suite} PRIVATE aes67_ptpd_port doctest_headers)
             target_include_directories(Test${suite} PRIVATE Tests)

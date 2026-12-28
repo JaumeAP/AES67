@@ -2,8 +2,8 @@
 
 #include "Profiles/PtpIntervals.h"
 
+#include <algorithm>
 #include <cstdio>
-#include <thread>
 
 namespace AES67::LinuxPtpd {
 namespace {
@@ -63,6 +63,7 @@ const char* nameOf(PortRole role) {
         case PortRole::Listening: return "listening";
         case PortRole::Master: return "master";
         case PortRole::Passive: return "passive";
+        case PortRole::Stopped: return "stopped";
     }
     return "unknown";
 }
@@ -93,11 +94,24 @@ const PtpProfile* Grandmaster::usableProfile(const std::string& name, std::strin
     return profile;
 }
 
-bool Grandmaster::run(const std::atomic<bool>& running, std::string& error) {
-    while (running.load(std::memory_order_acquire)) {
-        if (!tick(Clock::now(), error)) return false;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
-    }
+bool Grandmaster::reconfigure(const GrandmasterConfig& config, TimePoint now,
+                              std::string& error) {
+    const PtpProfile* profile = usableProfile(config.profileName, error);
+    if (profile == nullptr) return false;
+    profile_ = profile;
+    config_.presetName = config.presetName;
+    config_.profileName = config.profileName;
+    config_.priority1 = config.priority1;
+    config_.lockWindowNs = config.lockWindowNs;
+    dataset_.priority1 = config.priority1;
+    if (reference_ != nullptr) reference_->setLockWindow(config.lockWindowNs);
+    // The slaves are told of the new rates before they have to live with them.
+    nextAnnounce_ = now;
+    nextSync_ = std::min(nextSync_, now + intervalFrom(profile_->settings.logSyncInterval));
+    std::printf("[ptpd] preset %s: profile %s, priority1 %u, lock window %lld ns\n",
+                config_.presetName.c_str(), profile_->name,
+                static_cast<unsigned>(config_.priority1),
+                static_cast<long long>(config_.lockWindowNs));
     return true;
 }
 
@@ -204,6 +218,24 @@ std::optional<PTPAnnounceData> Grandmaster::inCharge() const {
     if (role_ == PortRole::Master) return announceDataOf(port_, dataset_);
     if (role_ == PortRole::Passive) return better_;
     return std::nullopt;
+}
+
+PortStatus Grandmaster::status() const {
+    PortStatus status;
+    status.role = role_;
+    status.interfaceName = config_.interfaceName;
+    status.presetName = config_.presetName;
+    status.profileName = profile_->name;
+    status.domain = port_.domainNumber;
+    status.priority1 = dataset_.priority1;
+    status.clockClass = dataset_.clockClass;
+    status.clockName = clock_.name();
+    status.hardwareTimestamps = transport_.hardwareTimestamps();
+    status.clockIdentity = port_.clockIdentity;
+    status.inCharge = inCharge();
+    if (reference_ != nullptr) status.reference = reference_->status();
+    status.counters = counters_;
+    return status;
 }
 
 void Grandmaster::sendAnnounce() {

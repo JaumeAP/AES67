@@ -109,6 +109,9 @@ public:
     /// the clock is stopped. What it stamps then is one old time after another.
     void discard(TimePoint now);
 
+    /// A lock there is stays, and is held to the new window from now on.
+    void setLockWindow(int64_t ns) { tuning_.lockThresholdNs = ns; }
+
     const ReferenceStatus& status() const { return status_; }
 
 private:

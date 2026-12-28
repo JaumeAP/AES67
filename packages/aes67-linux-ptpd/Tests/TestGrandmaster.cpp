@@ -504,6 +504,93 @@ TEST_CASE("A standby takes over and gives back") {
     CHECK(bothMs <= 1002);
 }
 
+TEST_CASE("The preset changes while it runs, and the lock stays") {
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.run(60);
+    REQUIRE(bench.announcedClass() == 13);
+    const int steerings = bench.phc.steps;
+
+    GrandmasterConfig tight;
+    tight.presetName = "tight";
+    tight.profileName = "aes67-tight";
+    tight.lockWindowNs = 50;
+    const size_t change = bench.net.sent.size();
+    REQUIRE(bench.port.reconfigure(tight, bench.now(), bench.error));
+    bench.run(10);
+
+    size_t syncs = 0;
+    for (size_t i = 1; i < bench.net.sent.size(); ++i) {
+        const FakeTransport::Sent& message = bench.net.sent[i];
+        const bool after = i >= change;
+        if (message.is(PTPMessageType::Sync)) {
+            CHECK(message.header.logMessageInterval == (after ? -4 : -3));
+            syncs += after ? 1 : 0;
+        }
+        if (after && message.is(PTPMessageType::Announce)) CHECK(message.bytes[48] == 13);
+    }
+    CHECK(syncs >= 159);
+    CHECK(syncs <= 161);
+    CHECK(bench.loop.status().locked);
+    CHECK(bench.phc.steps == steerings);
+
+    // Not a number out of its sequence, for any type.
+    for (const PTPMessageType type : {PTPMessageType::Sync, PTPMessageType::Announce}) {
+        uint16_t next = 0;
+        for (const FakeTransport::Sent& message : bench.net.sent) {
+            if (message.is(type)) CHECK(message.header.sequenceId == next++);
+        }
+    }
+}
+
+TEST_CASE("The status is what is announced, or would be") {
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.run(60);
+    PortStatus status = bench.port.status();
+    CHECK(status.role == PortRole::Master);
+    CHECK(status.clockClass == 13);
+    CHECK(status.reference.locked);
+    CHECK(status.profileName == "aes67");
+    REQUIRE(status.inCharge);
+    CHECK(status.inCharge->grandmasterId() == status.clockIdentity);
+    CHECK(status.inCharge->dataset.clockClass == 13);
+    CHECK(status.counters.announces == bench.net.count(PTPMessageType::Announce));
+
+    bench.net.link = false;
+    bench.run(1);
+    status = bench.port.status();
+    CHECK(status.role == PortRole::NoLink);
+    CHECK_FALSE(status.inCharge);
+    CHECK(status.clockClass == 248);
+    CHECK(status.reference.state() == ClockSourceState::Waiting);
+}
+
+TEST_CASE("Turned into a standby it leaves the network to the other master") {
+    Bench bench;
+    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    OtherMaster other;
+    other.priority1 = 150;
+    other.over(bench, 5);
+    REQUIRE(bench.port.role() == PortRole::Master);
+
+    GrandmasterConfig standby;
+    standby.priority1 = 200;
+    REQUIRE(bench.port.reconfigure(standby, Bench::at(bench.net.nowMs), bench.error));
+    const size_t before = bench.net.sent.size();
+    other.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Passive);
+    CHECK(bench.net.sent.size() == before);
+
+    // A profile there is not changes nothing.
+    GrandmasterConfig wrong;
+    wrong.profileName = "none";
+    wrong.priority1 = 1;
+    CHECK_FALSE(bench.port.reconfigure(wrong, Bench::at(bench.net.nowMs), bench.error));
+    other.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Passive);
+}
+
 TEST_CASE("A profile of the peer delay is refused") {
     GrandmasterConfig config;
     config.profileName = "gptp";

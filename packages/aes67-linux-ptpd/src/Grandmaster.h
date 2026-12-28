@@ -15,6 +15,7 @@
 #pragma once
 
 #include "GrandmasterConfig.h"
+#include "PortStatus.h"
 #include "PtpTransport.h"
 #include "PtpWire.h"
 #include "ReferenceLoop.h"
@@ -23,7 +24,6 @@
 #include "NetworkEngine/PTP/PTPForeignMasterTable.h"
 #include "Profiles/PtpProfiles.h"
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -31,30 +31,9 @@
 
 namespace AES67::LinuxPtpd {
 
-enum class PortRole {
-    NoLink,     ///< the interface is down or has no carrier
-    Listening,  ///< finding out who else is there; nothing sent yet
-    Master,
-    Passive,  ///< a better master is in charge; nothing sent
-};
-
-const char* nameOf(PortRole role);
-
 class Grandmaster {
 public:
     using TimePoint = std::chrono::steady_clock::time_point;
-
-    /// Counters rather than rates: a rate hides a gap, and a gap is the thing
-    /// worth seeing.
-    struct Counters {
-        uint64_t announces = 0;
-        uint64_t syncs = 0;                 ///< with their Follow_Up
-        uint64_t syncsWithoutFollowUp = 0;  ///< no stamp came back for them
-        uint64_t delayResponses = 0;
-        uint64_t malformed = 0;
-        uint64_t unstampedRequests = 0;  ///< Delay_Req that cannot be answered
-        uint64_t peerDelayRequests = 0;  ///< of a mechanism this port does not do
-    };
 
     /// `reference` is optional: without one this announces a free-running
     /// clock, which is what the announced clockClass then says.
@@ -66,21 +45,22 @@ public:
     /// Fails when the profile name is not one of the shared table's.
     bool start(TimePoint now, std::string& error);
 
-    /// Runs until `running` goes false. One thread: at PTP rates there is
-    /// nothing to gain from two, and a single thread is one fewer thing that
-    /// can see a half-written dataset. False with `error` set when it cannot
-    /// go on.
-    bool run(const std::atomic<bool>& running, std::string& error);
-
-    /// What run() does over and over: everything that is due at `now`.
+    /// Everything that is due at `now`, to be called over and over. One
+    /// thread: at PTP rates there is nothing to gain from two, and a single
+    /// thread is one fewer thing that can see a half-written dataset. False
+    /// with `error` set when it cannot go on.
     bool tick(TimePoint now, std::string& error);
 
-    const Counters& counters() const { return counters_; }
-    PortRole role() const { return role_; }
+    /// Changes the preset while running: the profile, priority1 and the lock
+    /// window of `config`, and nothing else of it. The clock and its lock stay
+    /// as they are, and so do the sequence numbers. False, with nothing
+    /// changed, when there is no such profile.
+    bool reconfigure(const GrandmasterConfig& config, TimePoint now, std::string& error);
 
-    /// What is announced by the grandmaster in charge: this one, the better
-    /// one it gives way to, or nobody while there is no telling.
+    const PortCounters& counters() const { return counters_; }
+    PortRole role() const { return role_; }
     std::optional<PTPAnnounceData> inCharge() const;
+    PortStatus status() const;
 
 private:
     /// A Sync that has gone out and whose time of departure is awaited.
@@ -132,7 +112,7 @@ private:
 
     uint16_t announceSequence_ = 0;
     uint16_t syncSequence_ = 0;
-    Counters counters_{};
+    PortCounters counters_{};
 };
 
 }  // namespace AES67::LinuxPtpd

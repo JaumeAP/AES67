@@ -18,6 +18,8 @@
 
 #include "GrandmasterConfig.h"
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 namespace AES67::LinuxPtpd {
@@ -31,6 +33,17 @@ struct CommandLine {
     bool useReference = false;
     unsigned int referenceChannel = 0;
     unsigned int referencePin = 0;
+
+    std::string statusFile;  ///< StatusFile.h; none when empty
+
+    /// The preset to run with, and a file that may name another one.
+    std::string presetName = "default";
+    std::string presetFile;
+
+    /// What was given one by one, and wins over any preset.
+    std::optional<std::string> profileName;
+    std::optional<uint8_t> priority1;
+    std::optional<int64_t> lockWindowNs;
 };
 
 enum class CommandLineResult {
@@ -46,5 +59,10 @@ void usage();
 /// default. Anything it refuses is reported before it returns, naming the
 /// option rather than the function that could not read it.
 CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out);
+
+/// Puts the preset to use into `cli.config`: the one that the preset file
+/// names, or that of the command line when there is no file or nothing in it.
+/// False when the file names one there is not, and then nothing has changed.
+bool choosePreset(CommandLine& cli, std::string& error);
 
 }  // namespace AES67::LinuxPtpd
