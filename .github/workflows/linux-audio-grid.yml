@@ -1,0 +1,43 @@
+# Every packet time, period and pair of rates of the Linux audio service through
+# a clock that steps 200 ppm, in simulated time.
+#
+# Too long for every push, which tries a few of them (linux-audio.yml). Started
+# by hand, after a change of the resampler's loop, the margins or the rings.
+name: linux-audio-grid
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grid:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        packet: ['0.125', '0.25', '1', '4']
+        card: ['44.1', '48', '96']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+
+      - name: Build
+        run: |
+          cmake -S packages/aes67-linux-audio -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j --target TestAudiodStreams
+
+      # A name that matches nothing would pass.
+      - name: Grid
+        run: |
+          build/TestAudiodStreams -ns \
+            -tc="The whole grid with packets of ${{ matrix.packet }} ms on a card at ${{ matrix.card }} kHz" \
+            | tee grid.log
+          grep -Eq 'test cases: +1 +\| +1 passed' grid.log
