@@ -27,16 +27,14 @@ public:
     PtpSockets(const PtpSockets&) = delete;
     PtpSockets& operator=(const PtpSockets&) = delete;
 
-    /// Binds 319 and 320, joins the PTP group on `interfaceName` and asks the
-    /// NIC to timestamp PTP v2 events. `error` carries why on false.
+    /// Binds 319 and 320, joins the PTP group on `interfaceName` and asks for
+    /// the timestamps: the NIC's with `hardwareTimestamps`, the kernel's
+    /// without. `error` carries why on false.
     ///
-    /// Turning the NIC's stamping on needs CAP_NET_ADMIN; without it this
-    /// fails rather than falling back, because a master whose timestamps come
-    /// from the kernel instead of the wire is a master that lies about when it
-    /// sent. `allowSoftwareTimestamps` is the deliberate opt-out, for a board
-    /// whose driver offers nothing better.
-    bool open(const std::string& interfaceName, bool allowSoftwareTimestamps,
-              std::string& error);
+    /// It does what it is asked and never the other. They are the times of two
+    /// clocks, and only the caller knows which of them it announces. Turning
+    /// the NIC's stamping on needs CAP_NET_ADMIN.
+    bool open(const std::string& interfaceName, bool hardwareTimestamps, std::string& error);
     void close();
 
     int eventFd() const { return eventFd_; }
@@ -46,7 +44,7 @@ public:
     const std::array<uint8_t, 6>& mac() const override { return mac_; }
     bool hardwareTimestamps() const override { return hardwareTimestamps_; }
     bool linkUp() const override;
-    bool restartStamping(std::string& error) override;
+    bool rejoin(std::string& error) override;
     bool sendEvent(const uint8_t* data, size_t length, std::string& error) override;
     bool transmitTimestamp(uint16_t& sequenceId, uint64_t& transmitTimeNs) override;
     bool sendGeneral(const uint8_t* data, size_t length, std::string& error) override;
@@ -55,6 +53,7 @@ public:
 
 private:
     bool openOne(uint16_t port, int& fd, std::string& error);
+    bool setMembership(int fd, bool member) const;
     bool enableHardwareTimestamping(std::string& error) const;
     bool sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,
                 std::string& error);
@@ -66,7 +65,6 @@ private:
     int generalFd_ = -1;
     std::string interfaceName_;
     unsigned int interfaceIndex_ = 0;
-    uint32_t interfaceAddress_ = 0;  ///< network order
     std::array<uint8_t, 6> mac_{};
     bool hardwareTimestamps_ = false;
 };

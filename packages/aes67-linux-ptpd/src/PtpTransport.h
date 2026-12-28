@@ -29,9 +29,10 @@ public:
     /// Whether the interface is up and has a carrier.
     virtual bool linkUp() const = 0;
 
-    /// Asks for the timestamps again. For when the link comes back: a driver
-    /// may have forgotten them while the interface was down.
-    virtual bool restartStamping(std::string& error) = 0;
+    /// Joins the PTP group and asks for the timestamps, both once more. For
+    /// when the link comes back: a switch forgets who was in the group when a
+    /// cable is pulled out, and a driver may forget the timestamps.
+    virtual bool rejoin(std::string& error) = 0;
 
     /// Sends to the PTP group on port 319. When it left comes back later,
     /// through transmitTimestamp().

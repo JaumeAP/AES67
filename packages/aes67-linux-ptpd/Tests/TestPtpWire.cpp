@@ -153,11 +153,12 @@ TEST_CASE("The Announce carries the dataset a BMCA compares") {
     dataset.currentUtcOffset = 37;
 
     uint8_t message[kAnnounceSize];
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 5, 0,
-                          1000000000ULL) == kAnnounceSize);
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 5, 0) ==
+            kAnnounceSize);
 
     CHECK(read16(message + 2) == kAnnounceSize);
     CHECK(message[32] == kControlOther);
+    for (size_t i = 34; i < 44; ++i) CHECK(message[i] == 0);
     CHECK(static_cast<int16_t>(read16(message + 44)) == 37);
     CHECK(message[47] == 200);
     CHECK(message[48] == 248);
@@ -174,12 +175,12 @@ TEST_CASE("An unset UTC offset is announced as not valid") {
     dataset.currentUtcOffsetValid = false;
 
     uint8_t message[kAnnounceSize];
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0) ==
             kAnnounceSize);
     CHECK((read16(message + 6) & kFlagCurrentUtcOffsetValid) == 0);
 
     dataset.currentUtcOffsetValid = true;
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0) ==
             kAnnounceSize);
     CHECK((read16(message + 6) & kFlagCurrentUtcOffsetValid) == kFlagCurrentUtcOffsetValid);
 }
@@ -199,7 +200,7 @@ TEST_CASE("parseHeader reads back what the builders wrote") {
     AnnounceDataset dataset;
     dataset.clockIdentity = port.clockIdentity;
 
-    REQUIRE(buildAnnounce(message, sizeof(message), port, dataset, 9, 1, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), port, dataset, 9, 1) ==
             kAnnounceSize);
 
     PTPHeader header{};

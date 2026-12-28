@@ -7,7 +7,8 @@
 // a better master (IEEE 1588-2008 sec 9.3, with the comparison and the table
 // of masters that the rest of the repository uses) and comes back when that
 // one is gone. While another is in charge it sends nothing, and goes on
-// following its own reference: it does not follow the other master.
+// following its own reference: it does not follow the other master. A port
+// whose Syncs get no transmit timestamp stops being the master too.
 //
 // Platform-free: the network, the clock and the pulse are interfaces, and the
 // time it works by is handed to it.
@@ -41,9 +42,8 @@ public:
                 ReferenceLoop* reference = nullptr)
         : transport_(transport), clock_(clock), config_(config), reference_(reference) {}
 
-    /// Resolves the profile and builds the announce dataset from the clock.
-    /// Fails when the profile name is not one of the shared table's.
-    bool start(TimePoint now, std::string& error);
+    /// Builds the announce dataset from the clock and begins to listen.
+    void start(TimePoint now);
 
     /// Everything that is due at `now`, to be called over and over. One
     /// thread: at PTP rates there is nothing to gain from two, and a single
@@ -51,11 +51,9 @@ public:
     /// with `error` set when it cannot go on.
     bool tick(TimePoint now, std::string& error);
 
-    /// Changes the preset while running: the profile, priority1 and the lock
-    /// window of `config`, and nothing else of it. The clock and its lock stay
-    /// as they are, and so do the sequence numbers. False, with nothing
-    /// changed, when there is no such profile.
-    bool reconfigure(const GrandmasterConfig& config, TimePoint now, std::string& error);
+    /// Changes the preset while running. The clock and its lock stay as they
+    /// are, and so do the domain and the sequence numbers.
+    void reconfigure(const Preset& preset, TimePoint now);
 
     const PortCounters& counters() const { return counters_; }
     PortRole role() const { return role_; }
@@ -69,7 +67,7 @@ private:
         TimePoint sentAt;
     };
 
-    static const PtpProfile* usableProfile(const std::string& name, std::string& error);
+    const PtpProfileSettings& profile() const { return config_.preset.profile->settings; }
     void checkLink(TimePoint now);
     void discardAll(TimePoint now);
     void announceLockState();
@@ -82,6 +80,7 @@ private:
     void sendSync(TimePoint now);
     void sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs);
     bool followUpPendingSync(TimePoint now, std::string& error);
+    void stopWithoutStamps(TimePoint now);
     void followTheReference(TimePoint now);
     void reportStatus();
     void servicePort(PtpTransport::Channel channel, TimePoint now);
@@ -94,7 +93,6 @@ private:
     ReferenceLoop* reference_ = nullptr;
     bool announcedLocked_ = false;
 
-    const PtpProfile* profile_ = nullptr;
     PortContext port_{};
     AnnounceDataset dataset_{};
 
@@ -106,9 +104,11 @@ private:
     TimePoint listeningSince_{};
     PTPForeignMasterTable masters_;
     std::optional<PTPAnnounceData> better_;  ///< who is given way to, while Passive
-    bool stampingRefused_ = false;
+    bool rejoinRefused_ = false;
     std::optional<PendingSync> pendingSync_;
     bool clockChecked_ = false;
+    int unstampedInARow_ = 0;     ///< Syncs since the last one that got its stamp
+    bool stampsMissing_ = false;  ///< too many of them: see stopWithoutStamps()
 
     uint16_t announceSequence_ = 0;
     uint16_t syncSequence_ = 0;

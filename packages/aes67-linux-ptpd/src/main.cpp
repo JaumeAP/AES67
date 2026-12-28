@@ -68,31 +68,32 @@ int main(int argc, char** argv) {
     // A slave that goes away mid-send must not take the daemon with it.
     std::signal(SIGPIPE, SIG_IGN);
 
-    // A file with a wrong name in it is no reason to leave a studio without a
-    // clock: the preset of the command line is in place already.
+    // A file that is of no use is no reason to leave a studio without a clock:
+    // the preset of the command line is in place already.
     std::string error;
-    if (!choosePreset(cli, error)) std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+    if (!choosePreset(cli, error)) {
+        std::fprintf(stderr, "[ptpd] %s: running with preset %s\n", error.c_str(),
+                     config.preset.name);
+    }
 
+    // One clock is announced and stamps the packets: the NIC's, or the system's
+    // with the kernel's timestamps. Both of the NIC's halves, or neither.
     PhcClock clock;
-    if (!clock.open(config.interfaceName, phcDevice, error)) {
-        std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+    PtpSockets sockets;
+    if (!clock.open(config.interfaceName, phcDevice, error) ||
+        !sockets.open(config.interfaceName, true, error)) {
         if (!allowSoftwareTimestamps) {
-            std::fprintf(stderr,
-                         "[ptpd] refusing to announce a time this machine cannot "
-                         "stamp; pass --allow-software-timestamps to run anyway\n");
+            std::fprintf(stderr, "[ptpd] %s (--allow-software-timestamps runs without a "
+                                 "hardware clock)\n", error.c_str());
             return 1;
         }
-        std::fprintf(stderr, "[ptpd] carrying on with the system clock\n");
+        std::fprintf(stderr, "[ptpd] %s: carrying on with the system clock\n", error.c_str());
+        clock.close();
+        if (!sockets.open(config.interfaceName, false, error)) {
+            std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+            return 1;
+        }
     }
-
-    PtpSockets sockets;
-    if (!sockets.open(config.interfaceName, allowSoftwareTimestamps, error)) {
-        std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
-        return 1;
-    }
-    // Packets the kernel stamps are stamped with the system clock, and what is
-    // announced has to be the same one.
-    if (!sockets.hardwareTimestamps()) clock.close();
 
     // The reference is what turns a precise clock into a right one. Without
     // it every device on the network agrees with this one and the whole
@@ -107,17 +108,14 @@ int main(int argc, char** argv) {
                          "cannot be stamped by the clock that stamps the packets\n");
             return 1;
         }
-        reference.emplace(pulse, config.lockWindowNs,pulse.currentFrequency());
+        reference.emplace(pulse, config.preset.lockWindowNs, pulse.currentFrequency());
         reference->restart(std::chrono::steady_clock::now(), pulse.mayBeArmed());
         std::printf("[ptpd] reference on channel %u of %s, free-running until it locks\n",
                     referenceChannel, clock.devicePath().c_str());
     }
 
     Grandmaster grandmaster(sockets, clock, config, reference ? &*reference : nullptr);
-    if (!grandmaster.start(std::chrono::steady_clock::now(), error)) {
-        std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
-        return 1;
-    }
+    grandmaster.start(std::chrono::steady_clock::now());
     std::optional<StatusFile> statusFile;
     if (!cli.statusFile.empty()) statusFile.emplace(cli.statusFile);
     TruncationWatch truncation;
@@ -126,9 +124,12 @@ int main(int argc, char** argv) {
 
     while (g_running.load(std::memory_order_acquire)) {
         const auto now = std::chrono::steady_clock::now();
-        if (g_readPresetAgain.exchange(false, std::memory_order_acq_rel) &&
-            (!choosePreset(cli, error) || !grandmaster.reconfigure(cli.config, now, error))) {
-            std::fprintf(stderr, "[ptpd] %s: nothing changed\n", error.c_str());
+        if (g_readPresetAgain.exchange(false, std::memory_order_acq_rel)) {
+            if (choosePreset(cli, error)) {
+                grandmaster.reconfigure(cli.config.preset, now);
+            } else {
+                std::fprintf(stderr, "[ptpd] %s: nothing changed\n", error.c_str());
+            }
         }
         if (!grandmaster.tick(now, error)) {
             std::fprintf(stderr, "[ptpd] %s\n", error.c_str());

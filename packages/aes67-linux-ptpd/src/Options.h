@@ -41,7 +41,7 @@ struct CommandLine {
     std::string presetFile;
 
     /// What was given one by one, and wins over any preset.
-    std::optional<std::string> profileName;
+    const PtpProfile* profile = nullptr;
     std::optional<uint8_t> priority1;
     std::optional<int64_t> lockWindowNs;
 };
@@ -62,7 +62,8 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out);
 
 /// Puts the preset to use into `cli.config`: the one that the preset file
 /// names, or that of the command line when there is no file or nothing in it.
-/// False when the file names one there is not, and then nothing has changed.
+/// False when the file cannot be read, or names one there is not: nothing has
+/// changed then, because what it says may be that this is the standby.
 bool choosePreset(CommandLine& cli, std::string& error);
 
 }  // namespace AES67::LinuxPtpd

@@ -114,7 +114,7 @@ PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header) {
 
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      const AnnounceDataset& dataset, uint16_t sequenceId,
-                     int8_t logAnnounceInterval, uint64_t originTimeNs) {
+                     int8_t logAnnounceInterval) {
     if (out == nullptr || capacity < kAnnounceSize) return 0;
 
     // ptpTimescale stays clear. It says that the time sent is TAI, and this
@@ -129,8 +129,10 @@ size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
               kControlOther, logAnnounceInterval);
 
     // sec 13.5.2.1. The originTimestamp of an Announce is not used for
-    // synchronisation: zero, or the current time to within a second.
-    putTimestamp(out + 34, originTimeNs);
+    // synchronisation: zero, or the current time to within a second. The time
+    // is read from the clock, and on a Compute Module 5 that takes 2 ms and
+    // can lose the reference edge that is waiting there.
+    putTimestamp(out + 34, 0);
     put16(out + 44, static_cast<uint16_t>(dataset.currentUtcOffset));
     out[46] = 0;  // reserved
     out[47] = dataset.priority1;

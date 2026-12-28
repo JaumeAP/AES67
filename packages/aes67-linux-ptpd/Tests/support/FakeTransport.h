@@ -52,8 +52,8 @@ struct FakeTransport : PtpTransport {
     bool stamps = true;
     int64_t stampOffsetNs = 0;  ///< of another clock, when not zero
     bool link = true;
-    bool stampingWorks = true;
-    int stampingRestarts = 0;
+    bool rejoinWorks = true;
+    int rejoins = 0;
 
     explicit FakeTransport(FakeClock& clockIn) : clock(clockIn) {}
 
@@ -81,10 +81,10 @@ struct FakeTransport : PtpTransport {
     bool hardwareTimestamps() const override { return hardware; }
     bool linkUp() const override { return link; }
 
-    bool restartStamping(std::string& error) override {
-        ++stampingRestarts;
-        if (!stampingWorks) error = "stamping refused";
-        return stampingWorks;
+    bool rejoin(std::string& error) override {
+        ++rejoins;
+        if (!rejoinWorks) error = "refused";
+        return rejoinWorks;
     }
 
     bool sendEvent(const uint8_t* data, size_t length, std::string& error) override {
@@ -143,10 +143,6 @@ private:
     std::deque<Departed> departed_;
     std::deque<Arriving> arriving_;
 };
-
-inline uint16_t read16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
 
 /// The Timestamp at octet 34, which every message read here has there.
 inline uint64_t timestampOf(const std::vector<uint8_t>& message) {

@@ -1,31 +1,67 @@
 #include "Options.h"
 
-#include "Presets.h"
 #include "Shared/ToolOptions.h"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <cstdio>
-#include <fstream>
-#include <iomanip>
+#include <cstring>
 #include <string>
 
 namespace AES67::LinuxPtpd {
 namespace {
 
 void applyPreset(CommandLine& cli, const Preset& preset) {
-    cli.config.presetName = preset.name;
-    cli.config.profileName = cli.profileName.value_or(preset.profile->name);
-    cli.config.priority1 = cli.priority1.value_or(preset.priority1);
-    cli.config.lockWindowNs = cli.lockWindowNs.value_or(preset.lockWindowNs);
+    cli.config.preset = {preset.name, cli.profile != nullptr ? cli.profile : preset.profile,
+                         cli.priority1.value_or(preset.priority1),
+                         cli.lockWindowNs.value_or(preset.lockWindowNs)};
+}
+
+/// The first word of the preset file, or nothing if there is no such file or
+/// no word in it. False for a file that is there and cannot be read.
+bool readPresetName(const std::string& path, std::string& name, std::string& error) {
+    // Without waiting for the other end of a pipe: the clock would wait too.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return true;
+        error = path + ": " + std::strerror(errno);
+        return false;
+    }
+    // No more of it than a name can be: it is somebody else's file.
+    char text[64];
+    struct stat found {};
+    const bool isFile = ::fstat(fd, &found) == 0 && S_ISREG(found.st_mode);
+    const ssize_t length = isFile ? ::read(fd, text, sizeof(text)) : -1;
+    if (length < 0) error = path + ": " + (isFile ? std::strerror(errno) : "it is not a file");
+    ::close(fd);
+    if (length < 0) return false;
+
+    const std::string start(text, static_cast<size_t>(length));
+    const char* const space = " \t\r\n";
+    const size_t first = start.find_first_not_of(space);
+    if (first != std::string::npos) {
+        name = start.substr(first, start.find_first_of(space, first) - first);
+    }
+    return true;
+}
+
+/// The profiles this daemon can serve, by name.
+const PtpProfile* servedProfile(const char* name) {
+    const PtpProfile* profile = ptpProfileByName(name);
+    const char* const why = profile == nullptr ? "there is none of that name" : whyNotServed(*profile);
+    if (why == nullptr) return profile;
+    std::fprintf(stderr, "--profile %s: %s\n", name, why);
+    return nullptr;
 }
 
 }  // namespace
 
 bool choosePreset(CommandLine& cli, std::string& error) {
     std::string name;
-    if (!cli.presetFile.empty()) {
-        // No more of it than a name can be: it is somebody else's file.
-        std::ifstream(cli.presetFile) >> std::setw(32) >> name;
-    }
+    if (!cli.presetFile.empty() && !readPresetName(cli.presetFile, name, error)) return false;
     const Preset* preset = presetByName(name.empty() ? cli.presetName : name);
     if (preset == nullptr) {
         error = cli.presetFile + " names a preset that there is not";
@@ -47,19 +83,23 @@ void usage() {
                  "                  [--status-file PATH]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
-                 "presets:  default, conservative, tight, standby\n"
-                 "          (SIGHUP reads the preset file again)\n"
-                 "profiles: aes67, aes67-tight, default1588\n"
-                 "          (packages/aes67-profiles holds the numbers)\n");
+                 "presets, by name (SIGHUP reads the preset file again):\n");
+    for (const Preset& preset : kPresets) {
+        std::fprintf(stderr, "  %-13s profile %s, priority1 %u, lock window %lld ns\n", preset.name,
+                     preset.profile->name, static_cast<unsigned>(preset.priority1),
+                     static_cast<long long>(preset.lockWindowNs));
+    }
+    std::fprintf(stderr, "profiles (packages/aes67-profiles holds the numbers):\n");
+    for (const PtpProfile* profile : kPtpProfiles) {
+        if (whyNotServed(*profile) == nullptr) std::fprintf(stderr, "  %s\n", profile->name);
+    }
 }
 
 CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
     const char* value = nullptr;
     long long number = 0;
 
-    // Both print usage() on failure, so the seven call sites below do not
-    // have to: each used to paste it by hand next to its own return, which is
-    // fifteen places a change to what a refusal does would have to reach.
+    // Both print usage() on failure, so that no option below has to.
     auto need = [&](int count, char** words, int& i) {
         value = ToolOptions::value(count, words, i);
         if (value == nullptr) usage();
@@ -104,11 +144,12 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
             out.config.interfaceName = value;
         } else if (option == "--profile") {
-            // Which names are legal is the shared profile table's answer,
-            // given when the grandmaster starts and fails with the list in
-            // hand; repeating it here would be a second copy to keep.
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
-            out.profileName = value;
+            out.profile = servedProfile(value);
+            if (out.profile == nullptr) {
+                usage();
+                return CommandLineResult::Bad;
+            }
         } else if (option == "--preset") {
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
             if (presetByName(value) == nullptr) {

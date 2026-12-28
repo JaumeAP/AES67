@@ -44,7 +44,7 @@ struct Bench {
 
     /// Until the moment before it would send its first message.
     bool start() {
-        if (!port.start(at(net.nowMs), error)) return false;
+        port.start(at(net.nowMs));
         run(kListeningMs - 1);
         return running && net.sent.empty() && port.role() == PortRole::Listening;
     }
@@ -60,11 +60,13 @@ struct Bench {
 
 /// The same with a pulse on the clock's input.
 struct PulseBench {
+    explicit PulseBench(const GrandmasterConfig& config = {}) : port(net, clock, config, &loop) {}
+
     SimulatedPhc phc{1757203200123456789ULL};
     ReferenceLoop loop{phc, 100};
     FakeClock clock;
     FakeTransport net{clock};
-    Grandmaster port{net, clock, GrandmasterConfig{}, &loop};
+    Grandmaster port;
     std::string error;
 
     Grandmaster::TimePoint now() const { return phc.steadyNow(); }
@@ -117,7 +119,7 @@ struct OtherMaster {
         dataset.priority1 = priority1;
         dataset.clockClass = clockClass;
         std::vector<uint8_t> message(kAnnounceSize);
-        buildAnnounce(message.data(), message.size(), context, dataset, sequence++, logInterval, 0);
+        buildAnnounce(message.data(), message.size(), context, dataset, sequence++, logInterval);
         return message;
     }
 
@@ -172,9 +174,9 @@ TEST_CASE("A stamp that is too late is not the next Sync's") {
     Bench bench;
     bench.net.stampDelayMs = 230;  // longer than the 200 ms that are waited
     REQUIRE(bench.start());
-    bench.run(5000);
+    bench.run(1900);
     CHECK(bench.net.count(PTPMessageType::Follow_Up) == 0);
-    CHECK(bench.port.counters().syncsWithoutFollowUp >= 20);
+    CHECK(bench.port.counters().syncsWithoutFollowUp == 9);
 }
 
 TEST_CASE("Without a stamp there is no Follow_Up, and the slaves are still answered") {
@@ -185,9 +187,9 @@ TEST_CASE("Without a stamp there is no Follow_Up, and the slaves are still answe
     bench.net.deliver(Channel::Event, request(PTPMessageType::Delay_Req, 7));
     bench.run(2);
     CHECK(bench.net.count(PTPMessageType::Delay_Resp) == 1);
-    bench.run(3000);
+    bench.run(1500);
     CHECK(bench.net.count(PTPMessageType::Follow_Up) == 0);
-    CHECK(bench.net.count(PTPMessageType::Announce) == 4);
+    CHECK(bench.net.count(PTPMessageType::Announce) == 2);
 }
 
 TEST_CASE("A Delay_Resp says when the request arrived") {
@@ -280,14 +282,14 @@ TEST_CASE("Nothing is sent without a link, and all of it again with one") {
     bench.net.deliver(Channel::Event, request(PTPMessageType::Delay_Req, 1));
     bench.run(10000);
     CHECK(bench.net.sent.size() == before);
-    CHECK(bench.net.stampingRestarts == 0);
+    CHECK(bench.net.rejoins == 0);
 
     // The driver has forgotten the stamping, and is not ready at once.
     bench.net.link = true;
-    bench.net.stampingWorks = false;
+    bench.net.rejoinWorks = false;
     bench.run(1000);
     CHECK(bench.net.sent.size() == before);
-    bench.net.stampingWorks = true;
+    bench.net.rejoinWorks = true;
     const size_t syncs = bench.net.count(PTPMessageType::Sync);
     // It listens first, as it did when it started.
     bench.run(kListeningMs - 100);
@@ -300,7 +302,7 @@ TEST_CASE("Nothing is sent without a link, and all of it again with one") {
 
 TEST_CASE("A better master is given way to, and what it leaves is taken") {
     Bench bench;
-    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    bench.port.start(Bench::at(0));
     OtherMaster other;
     other.priority1 = 127;
     other.over(bench, 20);
@@ -334,7 +336,7 @@ TEST_CASE("A better master is given way to, and what it leaves is taken") {
 TEST_CASE("A worse master is not given way to") {
     for (const bool heardFirst : {true, false}) {
         Bench bench;
-        REQUIRE(bench.port.start(Bench::at(0), bench.error));
+        bench.port.start(Bench::at(0));
         OtherMaster other;
         other.priority1 = 129;
         if (!heardFirst) bench.run(5000);
@@ -347,13 +349,13 @@ TEST_CASE("A worse master is not given way to") {
 TEST_CASE("Of two alike the lower identity is the master") {
     // Ours is b8:27:eb:ff:fe:01:02:03 and theirs begins with 02.
     Bench bench;
-    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    bench.port.start(Bench::at(0));
     OtherMaster{}.over(bench, 5);
     CHECK(bench.port.role() == PortRole::Passive);
 
     Bench lower;
     lower.net.address = {0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
-    REQUIRE(lower.port.start(Bench::at(0), lower.error));
+    lower.port.start(Bench::at(0));
     OtherMaster{}.over(lower, 5);
     CHECK(lower.port.role() == PortRole::Master);
 }
@@ -402,7 +404,7 @@ TEST_CASE("A master of another domain, and our own Announce, are no competitors"
 
 TEST_CASE("A master that announces less often is waited for as long as it says") {
     Bench bench;
-    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    bench.port.start(Bench::at(0));
     OtherMaster slow;
     slow.priority1 = 1;
     slow.logInterval = 1;
@@ -434,7 +436,7 @@ TEST_CASE("The Sync of a master that gives way gets no Follow_Up") {
 TEST_CASE("The lock decides between two of the same priority") {
     // clockClass comes before the identity: 13 against 248.
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     OtherMaster other;
     for (int second = 0; second < 60; ++second) {
         bench.net.deliver(Channel::General, other.announce());
@@ -454,12 +456,12 @@ TEST_CASE("The lock decides between two of the same priority") {
 
 TEST_CASE("A standby takes over and gives back") {
     GrandmasterConfig standbyConfig;
-    standbyConfig.priority1 = 200;
+    standbyConfig.preset = *presetByName("standby");
     Bench main;
     Bench standby(standbyConfig);
     standby.net.address[5] = 0x04;
-    REQUIRE(main.port.start(Bench::at(0), main.error));
-    REQUIRE(standby.port.start(Bench::at(0), standby.error));
+    main.port.start(Bench::at(0));
+    standby.port.start(Bench::at(0));
 
     int bothMs = 0;
     int nobodyMs = 0;
@@ -495,28 +497,123 @@ TEST_CASE("A standby takes over and gives back") {
     CHECK(standby.port.role() == PortRole::Master);
     CHECK(nobodyMs <= 3001);
 
-    REQUIRE(main.port.start(Bench::at(main.net.nowMs), main.error));
+    main.port.start(Bench::at(main.net.nowMs));
     run(20000, true);
     CHECK(main.port.role() == PortRole::Master);
     CHECK(standby.port.role() == PortRole::Passive);
     CHECK(nobodyMs == 0);
     // Until its second Announce.
     CHECK(bothMs <= 1002);
+
+    // The first box sends, and the time its Syncs leave does not come back:
+    // 2 s until it stops, and three intervals until the standby starts. From
+    // then on there is one master, and it is the one that works.
+    main.net.stamps = false;
+    run(7000, true);
+    CHECK(nobodyMs <= 3001);
+    CHECK(standby.port.role() == PortRole::Master);
+    run(60000, true);
+    CHECK(bothMs == 0);
+    CHECK(nobodyMs == 0);
+    CHECK(standby.port.role() == PortRole::Master);
+}
+
+TEST_CASE("The reference is followed whatever becomes of the transmit timestamps") {
+    // In ms: at once, later than the next Sync is due, and never.
+    for (const int64_t delay : {int64_t{3}, int64_t{130}, int64_t{-1}}) {
+        PulseBench bench;
+        INFO("the stamp takes ms ", delay);
+        bench.net.stamps = delay >= 0;
+        bench.net.stampDelayMs = delay;
+        bench.port.start(bench.now());
+        bench.run(60);
+        CHECK(bench.loop.status().locked);
+        CHECK(bench.port.status().clockClass == 13);
+
+        bench.phc.pulse = false;
+        bench.run(10);
+        CHECK_FALSE(bench.loop.status().locked);
+        CHECK(bench.loop.status().secondsSinceEdge > 9);
+        CHECK(bench.port.status().clockClass == 248);
+    }
+}
+
+TEST_CASE("A lock ends on time while a transmit timestamp is awaited") {
+    // The clock is not to be touched then, and the age of the lock is no
+    // matter of the clock.
+    GrandmasterConfig patient;
+    patient.txTimeoutMs = 60000;
+    PulseBench bench{patient};
+    bench.port.start(bench.now());
+    bench.run(60);
+    REQUIRE(bench.loop.status().locked);
+    bench.net.stamps = false;
+    bench.run(5);
+    CHECK_FALSE(bench.loop.status().locked);
+    CHECK(bench.announcedClass() == 248);
+}
+
+TEST_CASE("Without transmit timestamps it is not the master for ever") {
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.run(5000);
+    REQUIRE(bench.port.role() == PortRole::Master);
+
+    // Ten Syncs, of 200 ms each.
+    bench.net.stamps = false;
+    bench.run(1900);
+    CHECK(bench.port.role() == PortRole::Master);
+    bench.run(300);
+    CHECK(bench.port.role() == PortRole::Listening);
+    const size_t before = bench.net.sent.size();
+    // Twice as long as at the start: whoever takes over waits as long as this
+    // port did, and is believed after its second Announce.
+    bench.run(2 * kListeningMs - 200);
+    CHECK(bench.net.sent.size() == before);
+
+    // Alone it tries again, and one stamp is enough.
+    bench.net.stamps = true;
+    bench.run(1000);
+    CHECK(bench.port.role() == PortRole::Master);
+    CHECK(bench.net.count(PTPMessageType::Follow_Up) > 0);
+    bench.run(20000);
+    CHECK(bench.port.role() == PortRole::Master);
+    OtherMaster worse;
+    worse.priority1 = 200;
+    worse.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Master);
+}
+
+TEST_CASE("Without transmit timestamps any master there is is better") {
+    Bench bench;
+    REQUIRE(bench.start());
+    OtherMaster worse;
+    worse.priority1 = 200;
+    bench.net.stamps = false;
+    worse.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Passive);
+    const size_t before = bench.net.sent.size();
+    worse.over(bench, 30);
+    CHECK(bench.net.sent.size() == before);
+
+    // With the link everything starts anew, stamps included.
+    bench.net.link = false;
+    bench.run(500);
+    bench.net.link = true;
+    bench.net.stamps = true;
+    worse.over(bench, 6);
+    CHECK(bench.port.role() == PortRole::Master);
 }
 
 TEST_CASE("The preset changes while it runs, and the lock stays") {
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     bench.run(60);
     REQUIRE(bench.announcedClass() == 13);
     const int steerings = bench.phc.steps;
 
-    GrandmasterConfig tight;
-    tight.presetName = "tight";
-    tight.profileName = "aes67-tight";
-    tight.lockWindowNs = 50;
     const size_t change = bench.net.sent.size();
-    REQUIRE(bench.port.reconfigure(tight, bench.now(), bench.error));
+    bench.port.reconfigure(*presetByName("tight"), bench.now());
     bench.run(10);
 
     size_t syncs = 0;
@@ -548,7 +645,7 @@ TEST_CASE("Whatever the state, no Announce says that the time is TAI") {
     // clear with class 13 (sec 7.6.2.4, Table 5). With 248 it could be either;
     // the time is the same one, so the flag is too.
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     const auto announced = [&bench](int clockClass, int timeSource) {
         const FakeTransport::Sent* announce = bench.net.last(PTPMessageType::Announce);
         REQUIRE(announce != nullptr);
@@ -578,7 +675,7 @@ TEST_CASE("Whatever the state, no Announce says that the time is TAI") {
 
 TEST_CASE("The status is what is announced, or would be") {
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     bench.run(60);
     PortStatus status = bench.port.status();
     CHECK(status.role == PortRole::Master);
@@ -601,35 +698,17 @@ TEST_CASE("The status is what is announced, or would be") {
 
 TEST_CASE("Turned into a standby it leaves the network to the other master") {
     Bench bench;
-    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    bench.port.start(Bench::at(0));
     OtherMaster other;
     other.priority1 = 150;
     other.over(bench, 5);
     REQUIRE(bench.port.role() == PortRole::Master);
 
-    GrandmasterConfig standby;
-    standby.priority1 = 200;
-    REQUIRE(bench.port.reconfigure(standby, Bench::at(bench.net.nowMs), bench.error));
+    bench.port.reconfigure(*presetByName("standby"), Bench::at(bench.net.nowMs));
     const size_t before = bench.net.sent.size();
     other.over(bench, 5);
     CHECK(bench.port.role() == PortRole::Passive);
     CHECK(bench.net.sent.size() == before);
-
-    // A profile there is not changes nothing.
-    GrandmasterConfig wrong;
-    wrong.profileName = "none";
-    wrong.priority1 = 1;
-    CHECK_FALSE(bench.port.reconfigure(wrong, Bench::at(bench.net.nowMs), bench.error));
-    other.over(bench, 5);
-    CHECK(bench.port.role() == PortRole::Passive);
-}
-
-TEST_CASE("A profile of the peer delay is refused") {
-    GrandmasterConfig config;
-    config.profileName = "gptp";
-    Bench bench(config);
-    CHECK_FALSE(bench.port.start(Bench::at(0), bench.error));
-    CHECK(bench.error.find("end-to-end") != std::string::npos);
 }
 
 TEST_CASE("Another clock behind the same interface is noticed when the link returns") {
@@ -648,7 +727,7 @@ TEST_CASE("A lock does not outlive the carrier") {
     // The clock in the PHY stands still without one, and its edges are the
     // same old time again and again.
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     bench.run(60);
     REQUIRE(bench.announcedClass() == 13);
 
@@ -672,7 +751,7 @@ TEST_CASE("A lock does not outlive the carrier") {
 
 TEST_CASE("A pulse the driver has forgotten is asked for when the link returns") {
     PulseBench bench;
-    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.port.start(bench.now());
     bench.run(60);
     bench.net.link = false;
     bench.phc.carrier = false;

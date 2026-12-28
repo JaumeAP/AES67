@@ -48,7 +48,7 @@ std::vector<uint8_t> announce(const PortContext& port, uint16_t sequenceId,
                               int8_t logAnnounceInterval = 0) {
     std::vector<uint8_t> buffer(kAnnounceSize);
     const size_t written = buildAnnounce(buffer.data(), buffer.size(), port, dataset(),
-                                         sequenceId, logAnnounceInterval, 0);
+                                         sequenceId, logAnnounceInterval);
     REQUIRE(written == kAnnounceSize);
     return buffer;
 }

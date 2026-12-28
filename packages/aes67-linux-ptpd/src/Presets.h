@@ -10,6 +10,7 @@
 //
 #pragma once
 
+#include "Profiles/PtpIntervals.h"
 #include "Profiles/PtpProfiles.h"
 
 #include <cstdint>
@@ -34,17 +35,33 @@ inline constexpr Preset kPresets[] = {
     {"standby", &kPtpAes67MediaProfile, 200, 100},
 };
 
-/// A preset can be changed while the port runs, and the port does not change
-/// domain while it does.
-constexpr bool presetsAreOfOneDomain() {
+/// Why this daemon cannot be a master of a profile, or nullptr if it can.
+constexpr const char* whyNotServed(const PtpProfile& profile) {
+    // Zero is what the shared conversion returns for an exponent outside the
+    // range 1588 allows, and to pace a send loop by it is to send as fast as
+    // the loop turns.
+    if (ptpLogIntervalToNanoseconds(profile.settings.logSyncInterval) == 0 ||
+        ptpLogIntervalToNanoseconds(profile.settings.logAnnounceInterval) == 0) {
+        return "it has an interval that this daemon cannot send at";
+    }
+    if (profile.settings.majorSdoId != 0) {
+        return "it measures the peer delay, and this port does the end-to-end one only";
+    }
+    return nullptr;
+}
+
+/// Every preset can be served, and all in one domain: the preset can change
+/// while the port runs, and the port stays in the domain it is in.
+constexpr bool presetsAreSound() {
     for (const Preset& preset : kPresets) {
+        if (whyNotServed(*preset.profile) != nullptr) return false;
         if (preset.profile->settings.domainNumber != kPresets[0].profile->settings.domainNumber) {
             return false;
         }
     }
     return true;
 }
-static_assert(presetsAreOfOneDomain());
+static_assert(presetsAreSound());
 
 /// By name, or nullptr.
 inline const Preset* presetByName(const std::string& name) {

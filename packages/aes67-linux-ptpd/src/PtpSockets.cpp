@@ -51,8 +51,28 @@ bool PtpSockets::linkUp() const {
     return (request.ifr_flags & IFF_UP) != 0 && (request.ifr_flags & IFF_RUNNING) != 0;
 }
 
-bool PtpSockets::restartStamping(std::string& error) {
+bool PtpSockets::rejoin(std::string& error) {
+    // The kernel says that this machine is in a group when the first of its
+    // sockets joins it on the interface, so both have to have left first. One
+    // that was no longer in it cannot leave, which is no failure.
+    for (const int fd : {eventFd_, generalFd_}) setMembership(fd, false);
+    for (const int fd : {eventFd_, generalFd_}) {
+        if (!setMembership(fd, true)) {
+            error = std::string("IP_ADD_MEMBERSHIP: ") + std::strerror(errno);
+            return false;
+        }
+    }
     return !hardwareTimestamps_ || enableHardwareTimestamping(error);
+}
+
+/// By the index of the interface: its address may change, and a membership
+/// that was asked for by address could not be found again.
+bool PtpSockets::setMembership(int fd, bool member) const {
+    struct ip_mreqn group {};
+    ::inet_pton(AF_INET, kPtpPrimaryGroup, &group.imr_multiaddr);
+    group.imr_ifindex = static_cast<int>(interfaceIndex_);
+    return ::setsockopt(fd, IPPROTO_IP, member ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &group,
+                        sizeof(group)) == 0;
 }
 
 bool PtpSockets::enableHardwareTimestamping(std::string& error) const {
@@ -111,11 +131,7 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
     }
 
     hearOwnMulticastOnly(fd);
-    struct ip_mreqn join {};
-    ::inet_pton(AF_INET, kPtpPrimaryGroup, &join.imr_multiaddr);
-    join.imr_address.s_addr = interfaceAddress_;
-    join.imr_ifindex = static_cast<int>(interfaceIndex_);
-    if (::setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) < 0) {
+    if (!setMembership(fd, true)) {
         error = std::string("IP_ADD_MEMBERSHIP: ") + std::strerror(errno);
         return false;
     }
@@ -124,8 +140,9 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
     // routing table prefers for a multicast address. By index and with no
     // address: a socket told one goes on using it after the interface has got
     // another, and the kernel then refuses to send.
-    join.imr_address.s_addr = htonl(INADDR_ANY);
-    if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &join, sizeof(join)) < 0) {
+    struct ip_mreqn output {};
+    output.imr_ifindex = static_cast<int>(interfaceIndex_);
+    if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &output, sizeof(output)) < 0) {
         error = std::string("IP_MULTICAST_IF: ") + std::strerror(errno);
         return false;
     }
@@ -157,8 +174,10 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
     return true;
 }
 
-bool PtpSockets::open(const std::string& interfaceName,
-                      bool allowSoftwareTimestamps, std::string& error) {
+bool PtpSockets::open(const std::string& interfaceName, bool hardwareTimestamps,
+                      std::string& error) {
+    close();
+    hardwareTimestamps_ = hardwareTimestamps;
     interfaceName_ = interfaceName;
     interfaceIndex_ = ::if_nametoindex(interfaceName.c_str());
     if (interfaceIndex_ == 0) {
@@ -166,8 +185,8 @@ bool PtpSockets::open(const std::string& interfaceName,
         return false;
     }
 
-    // The MAC is what the clock identity is made of, and the IPv4 address is
-    // what the multicast joins are anchored to. Both come from the same walk.
+    // The MAC is what the clock identity is made of, and without an IPv4
+    // address nothing can be sent. Both come from the same walk.
     struct ifaddrs* addresses = nullptr;
     if (::getifaddrs(&addresses) != 0) {
         error = std::string("getifaddrs(): ") + std::strerror(errno);
@@ -184,8 +203,6 @@ bool PtpSockets::open(const std::string& interfaceName,
                 haveMac = true;
             }
         } else if (entry->ifa_addr->sa_family == AF_INET) {
-            const auto* inet = reinterpret_cast<const struct sockaddr_in*>(entry->ifa_addr);
-            interfaceAddress_ = inet->sin_addr.s_addr;
             haveAddress = true;
         }
     }
@@ -200,12 +217,7 @@ bool PtpSockets::open(const std::string& interfaceName,
         return false;
     }
 
-    std::string timestampError;
-    hardwareTimestamps_ = enableHardwareTimestamping(timestampError);
-    if (!hardwareTimestamps_ && !allowSoftwareTimestamps) {
-        error = timestampError;
-        return false;
-    }
+    if (hardwareTimestamps_ && !enableHardwareTimestamping(error)) return false;
 
     if (!openOne(kEventPort, eventFd_, error)) return false;
     if (!openOne(kGeneralPort, generalFd_, error)) return false;
@@ -299,7 +311,9 @@ bool PtpSockets::readMessage(int fd, int flags, uint8_t* buffer, size_t capacity
     message.msg_controllen = sizeof(control);
 
     const ssize_t received = ::recvmsg(fd, &message, flags | MSG_DONTWAIT);
-    if (received <= 0) return false;
+    // An empty datagram is one: taken for none, it would leave what is behind
+    // it in the queue, and with a full queue the kernel drops the stamps too.
+    if (received < 0) return false;
     length = static_cast<size_t>(received);
 
     for (struct cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;

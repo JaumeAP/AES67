@@ -20,6 +20,9 @@
 
 #include "Options.h"
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -53,10 +56,10 @@ TEST_CASE("An Empty Command Line Is The Documented Default") {
     // 128 is IEEE 1588's own default for both priorities, and what the usage
     // text promises. A daemon started with no arguments must not be a more
     // eager grandmaster than one started with the defaults spelled out.
-    CHECK(cli.config.priority1 == 128);
+    CHECK(cli.config.preset.priority1 == 128);
     CHECK(cli.config.priority2 == 128);
     CHECK(cli.config.currentUtcOffset == 37);
-    CHECK(cli.config.profileName == "aes67");
+    CHECK(std::string(cli.config.preset.profile->name) == "aes67");
     CHECK(cli.config.interfaceName == "eth0");
     CHECK_FALSE(cli.config.verbose);
     CHECK_FALSE(cli.allowSoftwareTimestamps);
@@ -71,7 +74,7 @@ TEST_CASE("A Priority That Is Not A Number Does Not Become Zero") {
     // This is the whole reason the parsing moved out of main(): atoi answered
     // 0, 0 wins the BMCA outright, and nothing said anything.
     CHECK(parse({"--priority1", "onetwentyeight"}, cli) == CommandLineResult::Bad);
-    CHECK(cli.config.priority1 == 128);
+    CHECK(cli.config.preset.priority1 == 128);
 
     CHECK(parse({"--priority2", "high"}, cli) == CommandLineResult::Bad);
     CHECK(cli.config.priority2 == 128);
@@ -83,10 +86,10 @@ TEST_CASE("A Priority Outside One Octet Does Not Wrap Into One") {
     // 300 used to truncate to 44, which is a far better clock than the 128
     // that was meant, and wins against almost anything on the segment.
     CHECK(parse({"--priority1", "300"}, cli) == CommandLineResult::Bad);
-    CHECK(cli.config.priority1 == 128);
+    CHECK(cli.config.preset.priority1 == 128);
 
     CHECK(parse({"--priority1", "-1"}, cli) == CommandLineResult::Bad);
-    CHECK(cli.config.priority1 == 128);
+    CHECK(cli.config.preset.priority1 == 128);
 }
 
 TEST_CASE("The Two Ends Of The Octet Are Still Legal") {
@@ -95,7 +98,7 @@ TEST_CASE("The Two Ends Of The Octet Are Still Legal") {
     // 0 is a real answer -- "this clock wins, by configuration" -- and
     // refusing garbage must not have made it unreachable.
     REQUIRE(parse({"--priority1", "0", "--priority2", "255"}, cli) == CommandLineResult::Ok);
-    CHECK(cli.config.priority1 == 0);
+    CHECK(cli.config.preset.priority1 == 0);
     CHECK(cli.config.priority2 == 255);
 }
 
@@ -196,10 +199,10 @@ TEST_CASE("A Preset Is Four Numbers") {
         CommandLine cli;
         INFO(e.name);
         REQUIRE(parse({"--preset", e.name}, cli) == CommandLineResult::Ok);
-        CHECK(cli.config.presetName == e.name);
-        CHECK(cli.config.profileName == e.profile);
-        CHECK(cli.config.priority1 == e.priority1);
-        CHECK(cli.config.lockWindowNs == e.window);
+        CHECK(std::string(cli.config.preset.name) == e.name);
+        CHECK(std::string(cli.config.preset.profile->name) == e.profile);
+        CHECK(cli.config.preset.priority1 == e.priority1);
+        CHECK(cli.config.preset.lockWindowNs == e.window);
     }
     CommandLine cli;
     CHECK(parse({"--preset", "Tight"}, cli) == CommandLineResult::Bad);
@@ -212,9 +215,9 @@ TEST_CASE("What Is Given One By One Wins Over The Preset, Wherever It Stands") {
         std::vector<std::string> words{"--priority1", "7", "--lock-window", "80"};
         words.insert(first ? words.begin() : words.end(), {"--preset", "standby"});
         REQUIRE(parse(words, cli) == CommandLineResult::Ok);
-        CHECK(cli.config.priority1 == 7);
-        CHECK(cli.config.lockWindowNs == 80);
-        CHECK(cli.config.profileName == "aes67");
+        CHECK(cli.config.preset.priority1 == 7);
+        CHECK(cli.config.preset.lockWindowNs == 80);
+        CHECK(std::string(cli.config.preset.profile->name) == "aes67");
     }
 }
 
@@ -229,26 +232,78 @@ TEST_CASE("The Preset File Is Read Every Time") {
     // None yet: the command line's.
     std::remove(path.c_str());
     REQUIRE(choosePreset(cli, error));
-    CHECK(cli.config.presetName == "standby");
+    CHECK(std::string(cli.config.preset.name) == "standby");
 
     write("tight\n");
     REQUIRE(choosePreset(cli, error));
-    CHECK(cli.config.presetName == "tight");
-    CHECK(cli.config.profileName == "aes67-tight");
-    CHECK(cli.config.priority1 == 128);
-    CHECK(cli.config.lockWindowNs == 80);
+    CHECK(std::string(cli.config.preset.name) == "tight");
+    CHECK(std::string(cli.config.preset.profile->name) == "aes67-tight");
+    CHECK(cli.config.preset.priority1 == 128);
+    CHECK(cli.config.preset.lockWindowNs == 80);
 
     for (const char* wrong : {"tighter\n", "gptp", "tight;reboot",
                               "a very long line that is no preset but somebody's shopping list"}) {
         write(wrong);
         CHECK_FALSE(choosePreset(cli, error));
-        CHECK(cli.config.presetName == "tight");
+        CHECK(std::string(cli.config.preset.name) == "tight");
     }
 
-    write("");
-    REQUIRE(choosePreset(cli, error));
-    CHECK(cli.config.presetName == "standby");
+    for (const char* empty : {"", "\n"}) {
+        write("tight");
+        REQUIRE(choosePreset(cli, error));
+        write(empty);
+        REQUIRE(choosePreset(cli, error));
+        CHECK(std::string(cli.config.preset.name) == "standby");
+    }
     std::remove(path.c_str());
+}
+
+TEST_CASE("A Preset File That Cannot Be Read Is Not One That Is Missing") {
+    // A standby that took it for one would run with the priority of the first
+    // box, and take the network from it.
+    const std::string path = "TestOptions-unreadable.tmp";
+    std::ofstream(path) << "standby\n";
+    CommandLine cli;
+    std::string error;
+    REQUIRE(parse({"--preset-file", path}, cli) == CommandLineResult::Ok);
+    REQUIRE(choosePreset(cli, error));
+    REQUIRE(cli.config.preset.priority1 == 200);
+
+    const auto refused = [&](const char* what) {
+        INFO(what);
+        error.clear();
+        CHECK_FALSE(choosePreset(cli, error));
+        CHECK(error.find(path) != std::string::npos);
+        CHECK(cli.config.preset.priority1 == 200);
+    };
+    // Root reads any file, unless it has given that up as the service does.
+    if (::geteuid() != 0) {
+        REQUIRE(::chmod(path.c_str(), 0) == 0);
+        refused("no permission");
+    }
+    REQUIRE(std::remove(path.c_str()) == 0);
+    REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+    refused("a pipe that nobody writes to");
+    REQUIRE(std::remove(path.c_str()) == 0);
+    REQUIRE(::mkdir(path.c_str(), 0700) == 0);
+    refused("a folder");
+    REQUIRE(::rmdir(path.c_str()) == 0);
+    REQUIRE(::symlink(path.c_str(), path.c_str()) == 0);
+    refused("a link to itself");
+    REQUIRE(::unlink(path.c_str()) == 0);
+}
+
+TEST_CASE("A Profile Is Refused At The Command Line") {
+    CommandLine cli;
+    CHECK(parse({"--profile", "aes68"}, cli) == CommandLineResult::Bad);
+    // It measures the peer delay, and the port answers end-to-end only.
+    CHECK(parse({"--profile", "gptp"}, cli) == CommandLineResult::Bad);
+    CHECK(std::string(cli.config.preset.profile->name) == "aes67");
+
+    REQUIRE(parse({"--profile", "default1588", "--preset", "tight"}, cli) ==
+            CommandLineResult::Ok);
+    CHECK(std::string(cli.config.preset.profile->name) == "default1588");
+    CHECK(std::string(cli.config.preset.name) == "tight");
 }
 
 TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {
@@ -266,8 +321,8 @@ TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {
                    "--verbose"}, cli) == CommandLineResult::Ok);
 
     CHECK(cli.config.interfaceName == "eth1");
-    CHECK(cli.config.profileName == "aes67-tight");
-    CHECK(cli.config.priority1 == 10);
+    CHECK(std::string(cli.config.preset.profile->name) == "aes67-tight");
+    CHECK(cli.config.preset.priority1 == 10);
     CHECK(cli.config.priority2 == 20);
     CHECK(cli.config.currentUtcOffset == 37);
     CHECK(cli.phcDevice == "/dev/ptp0");
