@@ -125,9 +125,9 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
     -sanitize=address -sanitize=undefined \
     -o build/ManagerAppTests-san \
     Models/PrivilegedScript.swift Models/NmosResources.swift Models/SessionList.swift \
-    Uninstaller/UninstallPlan.swift \
+    Models/DriverVersion.swift Uninstaller/UninstallPlan.swift \
     Tests/PrivilegedScriptTests.swift Tests/NmosResourcesTests.swift \
-    Tests/SessionListTests.swift Tests/main.swift \
+    Tests/SessionListTests.swift Tests/DriverVersionTests.swift Tests/main.swift \
     || { echo "FAIL: sanitizer build" >&2; exit 1; }
   UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" build/ManagerAppTests-san \
     || { echo "FAIL: tests under sanitizers" >&2; exit 1; }
@@ -143,9 +143,9 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
     -profile-generate -profile-coverage-mapping \
     -o build/ManagerAppTests-cov \
     Models/PrivilegedScript.swift Models/NmosResources.swift Models/SessionList.swift \
-    Uninstaller/UninstallPlan.swift \
+    Models/DriverVersion.swift Uninstaller/UninstallPlan.swift \
     Tests/PrivilegedScriptTests.swift Tests/NmosResourcesTests.swift \
-    Tests/SessionListTests.swift Tests/main.swift \
+    Tests/SessionListTests.swift Tests/DriverVersionTests.swift Tests/main.swift \
     || { echo "FAIL: coverage build" >&2; exit 1; }
   ( cd build && LLVM_PROFILE_FILE=coverage.profraw ./ManagerAppTests-cov > /dev/null ) \
     || { echo "FAIL: tests under coverage" >&2; exit 1; }

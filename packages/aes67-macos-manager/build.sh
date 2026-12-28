@@ -42,6 +42,7 @@ swiftc -o AES67Manager \
   Models/MenuBarManager.swift \
   Models/NmosResources.swift \
   Models/SessionList.swift \
+  Models/DriverVersion.swift \
   Models/NmosController.swift \
   Models/NetworkInterfaces.swift \
   Views/NoticeView.swift \

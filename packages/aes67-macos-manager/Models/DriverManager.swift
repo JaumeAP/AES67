@@ -84,6 +84,11 @@ class DriverManager: ObservableObject {
     /// Whether this app carries a later driver than the one installed.
     @Published var isDriverUpdateAvailable: Bool = false
 
+    /// From the press of Install or Update until the last step of it is done.
+    /// launchd takes a while to let go of the daemon that is replaced, and a
+    /// second install in the middle of that would find it half gone.
+    @Published private(set) var isInstalling: Bool = false
+
     /// Whether the installed driver publishes its device to Core Audio.
     ///
     /// Two separate things: the bundle can sit in the HAL while the device it
@@ -130,30 +135,24 @@ class DriverManager: ObservableObject {
 
     // MARK: - Driver Status
 
-    func checkDriverStatus() {
+    /// Called at every refresh. The versions are read when the driver appears,
+    /// which it does for the first call too, and when `replaced` says that
+    /// there is another in its place.
+    func checkDriverStatus(replaced: Bool = false) {
         // Check if AES67Driver.driver exists in HAL plugins
+        let wasInstalled = isDriverInstalled
         isDriverInstalled = FileManager.default.fileExists(atPath: Self.driverInstallPath)
-        isDriverUpdateAvailable = isDriverInstalled && carriesLaterDriver
+        guard replaced || isDriverInstalled != wasInstalled else { return }
+        isDriverUpdateAvailable = isDriverInstalled && DriverVersion.isUpdate(
+            carried: embeddedDriverURL.flatMap { Self.driverVersion(at: $0.path) },
+            installed: Self.driverVersion(at: Self.driverInstallPath))
     }
 
-    /// One whose version cannot be read is taken for an earlier one.
-    private var carriesLaterDriver: Bool {
-        guard let embedded = embeddedDriverURL.flatMap({ Self.driverVersion(at: $0.path) }) else {
-            return false
-        }
-        guard let installed = Self.driverVersion(at: Self.driverInstallPath) else { return true }
-        return installed.compare(embedded, options: .numeric) == .orderedAscending
-    }
-
-    /// The version and the build of a driver bundle, as in "1.4.0 212". Read
-    /// from the file each time: Bundle keeps what it read first, and this one is
+    /// Read from the file: Bundle keeps what it read first, and this one is
     /// replaced while the app runs.
     private static func driverVersion(at path: String) -> String? {
         let plist = URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist")
-        guard let info = NSDictionary(contentsOf: plist),
-              let version = info["CFBundleShortVersionString"] as? String,
-              let build = info["CFBundleVersion"] as? String else { return nil }
-        return "\(version) \(build)"
+        return DriverVersion.text(of: NSDictionary(contentsOf: plist) as? [String: Any])
     }
 
     func checkDriverInstallation() {
@@ -277,9 +276,9 @@ class DriverManager: ObservableObject {
     private static let driverInstallPath = "/Library/Audio/Plug-Ins/HAL/\(driverName)"
 
     // The PTP daemon travels with the driver: one Install button puts both in
-    // place, one Uninstall button takes both away. coreaudiod cannot bind UDP
-    // 319/320, which is why that work lives in a separate process at all
-    // (Daemon/aes67ptpd.cpp).
+    // place, one Uninstall button takes both away. It is a process of its own
+    // so that one engine per host measures the network's clock, and goes on
+    // doing so when Core Audio restarts (Daemon/aes67ptpd.cpp).
     //
     // The daemon is not copied anywhere. It ships inside this app --
     // Contents/MacOS/aes67ptpd, with its launchd plist in
@@ -306,8 +305,8 @@ class DriverManager: ObservableObject {
     }
 
     /// Whether this build of the app carries the daemon and its plist where
-    /// SMAppService looks for them. Absent is not fatal: the driver runs on
-    /// the local clock without the daemon, exactly as it did before it existed.
+    /// SMAppService looks for them. Absent is not fatal: without the daemon the
+    /// driver measures the network's clock itself, inside Core Audio.
     private var carriesDaemon: Bool {
         guard let bundle = Bundle.main.bundleURL as URL? else { return false }
         let program = bundle.appendingPathComponent("Contents/MacOS/\(Self.daemonName)")
@@ -327,14 +326,15 @@ class DriverManager: ObservableObject {
     /// refuses its status when the protocol between the two has changed.
     ///
     /// `completion` is called on the main thread once that is done, however it
-    /// went: the driver runs without the daemon. What went wrong is said after
-    /// what `completion` does at once, as the alerts wait for the main queue.
+    /// went: the driver runs without the daemon, and picks it up whenever it
+    /// comes. What went wrong is said after what `completion` does at once, as
+    /// the alerts wait for the main queue.
     private func registerDaemon(completion: @escaping () -> Void) {
         guard carriesDaemon else { return completion() }
         guard #available(macOS 13.0, *) else {
             showAlert(title: "PTP Daemon Not Registered",
-                     message: "Registering a daemon needs macOS 13 or later. The driver will "
-                            + "run on the local clock.")
+                     message: "The driver is installed. Registering a daemon needs macOS 13 or "
+                            + "later. \(Self.withoutDaemon)")
             return completion()
         }
         let service = SMAppService.daemon(plistName: Self.daemonPlistName)
@@ -352,6 +352,13 @@ class DriverManager: ObservableObject {
         }
     }
 
+    /// What the driver does while no daemon answers (PTPDInterface in the
+    /// driver): its own measurement, and the clock of this Mac when it cannot
+    /// open the PTP ports.
+    private static let withoutDaemon =
+        "Without a PTP daemon the driver measures the network clock itself, and runs on the "
+        + "local clock if macOS does not let it use the PTP ports."
+
     /// `notRemoved` is why the daemon that was running is still registered, if
     /// it is. Registering is tried all the same, and both results are said.
     @available(macOS 13.0, *)
@@ -366,13 +373,14 @@ class DriverManager: ObservableObject {
             let registered = failure.map { "Registering the new one failed too: \($0.localizedDescription)" }
                 ?? "Registering the new one gave no error."
             showAlert(title: "PTP Daemon Not Updated",
-                     message: "The PTP daemon that was running could not be removed: "
-                            + "\(notRemoved.localizedDescription) \(registered) If the one that "
-                            + "runs is of another version, the driver will run on the local clock.")
+                     message: "The driver is installed. The PTP daemon that was running could "
+                            + "not be removed: \(notRemoved.localizedDescription) \(registered) "
+                            + "The driver goes on using the one that runs, unless that one is of a "
+                            + "version it does not understand. \(Self.withoutDaemon)")
         } else if let failure = failure {
             showAlert(title: "PTP Daemon Not Registered",
-                     message: "The driver will run on the local clock. "
-                            + "Registering the PTP daemon failed: \(failure.localizedDescription)")
+                     message: "The driver is installed. Registering the PTP daemon failed: "
+                            + "\(failure.localizedDescription) \(Self.withoutDaemon)")
         }
         if failure != nil { return }
 
@@ -386,7 +394,7 @@ class DriverManager: ObservableObject {
                      message: "macOS is holding the PTP daemon in "
                             + "System Settings > General > Login Items & Extensions, under "
                             + "\"Allow in the Background\". Turn it on there and the driver "
-                            + "will follow the network clock; until then it runs on the local one.",
+                            + "will use it within seconds. \(Self.withoutDaemon)",
                      openLoginItems: true)
         }
     }
@@ -410,6 +418,7 @@ class DriverManager: ObservableObject {
     /// position — this only triggers the side effect, checkDriverStatus()
     /// afterwards is what actually moves the switch.
     func setDriverInstalled(_ installed: Bool) {
+        guard !isInstalling else { return }
         if installed {
             installDriver()
         } else {
@@ -420,20 +429,30 @@ class DriverManager: ObservableObject {
     /// Installs this app's embedded driver into the HAL and restarts Core
     /// Audio, replacing whatever was there before.
     ///
-    /// The daemon goes first. The driver looks for it once, when Core Audio
-    /// starts it: one started before the daemon is replaced finds the old one,
-    /// or none, and stays without.
+    /// The daemon goes last, once the driver is in its place. The copy is what
+    /// asks for a password: when it is cancelled, or fails, the daemon is as it
+    /// was. Core Audio restarts in the same step as the copy, so there is one
+    /// password to give. It need not wait for the daemon: the driver measures
+    /// by itself until one that it understands answers, whenever that is.
     func installDriver() {
+        guard !isInstalling else { return }
         guard let source = embeddedDriverURL else {
             showAlert(title: "Driver Not Bundled",
                      message: "This build of AES67 Manager doesn't carry a driver to install — "
                              + "rebuild with AES67Driver.driver present before build.sh runs.")
             return
         }
-        registerDaemon { self.copyDriver(from: source) }
+        isInstalling = true
+        guard copyDriver(from: source) else {
+            isInstalling = false
+            return
+        }
+        setLaunchAtLogin(true)
+        registerDaemon { self.isInstalling = false }
     }
 
-    private func copyDriver(from source: URL) {
+    /// Whether the driver of this app is the installed one now.
+    private func copyDriver(from source: URL) -> Bool {
         // ditto, not cp -R: preserves the bundle's resource fork / extended
         // attributes, which cp -R can silently drop.
         let q = PrivilegedScript.shellQuoted
@@ -448,7 +467,7 @@ class DriverManager: ObservableObject {
             showAlert(title: "Install Failed",
                      message: "The install command could not be built. This is a defect, not "
                             + "something to retry.")
-            return
+            return false
         }
         let script = NSAppleScript(source: source)
         var error: NSDictionary?
@@ -457,15 +476,14 @@ class DriverManager: ObservableObject {
         if let error = error {
             showAlert(title: "Install Failed",
                      message: "Could not install the AES67 driver: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-        } else {
-            setLaunchAtLogin(true)
         }
 
         // Refresh either way: the switch should reflect what's actually
         // there, not what we asked for.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.checkDriverStatus()
+            self.checkDriverStatus(replaced: true)
         }
+        return error == nil
     }
 
     /// Removes the driver and unregisters the PTP daemon, and restarts Core

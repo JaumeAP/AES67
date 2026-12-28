@@ -11,6 +11,7 @@ runPrivilegedScriptTests()
 runUninstallPlanTests()
 runNmosResourcesTests()
 runSessionListTests()
+runDriverVersionTests()
 runNmosClockAndChannelMapTests()
 runFixedSinkTests()
 
