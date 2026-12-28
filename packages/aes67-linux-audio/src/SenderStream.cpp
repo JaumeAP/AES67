@@ -132,8 +132,8 @@ void SenderStream::tick(Clock::time_point now) {
     const ClockStatus clock = clock_.status();
     if (!transmitter_) {
         // A stamp that means nothing yet would be worse than none: what
-        // receives it lines it up with the others by it. A locked clock may
-        // have none to give for a moment.
+        // receives it lines it up with the others by it. A locked clock has
+        // none to give while it is in doubt whether a clock was set.
         if (clock.state != ClockState::Locked || now < nextStart_) return;
         if (!clock_.reference()()) return;
         nextStart_ = now + kStartEvery;
@@ -165,7 +165,7 @@ StreamStatus SenderStream::status() const {
                     " frames";
     if (!transmitter_) {
         status.state = error_.empty() ? "waiting" : "failed";
-        if (error_.empty()) status.error = "the clock is not locked";
+        if (error_.empty()) status.error = "no time from the clock yet: not locked, or in doubt";
         return status;
     }
     status.state = dead_ ? "failed" : "sending";
