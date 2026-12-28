@@ -165,7 +165,8 @@ FetchContent_MakeAvailable(aes67_resampler)
 target_link_libraries(my_program PRIVATE aes67_resampler)
 ```
 
-Build it as Release or RelWithDebInfo: the inner loops get `-O3` only there.
+It is built as Release where no build type is given; the inner loops get `-O3`
+in Release and RelWithDebInfo only.
 
 What the resampler does to a signal, by `Tests/TestResampler.cpp`:
 

@@ -63,7 +63,9 @@ endif()
 find_package(Threads REQUIRED)
 
 # The resampler and its rate loop, which other programs can take on their own.
-add_subdirectory(src/resampler)
+if(NOT TARGET aes67_resampler)
+    add_subdirectory(src/resampler)
+endif()
 
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.

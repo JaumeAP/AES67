@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(aes67_resampler LANGUAGES CXX)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
 # The resampler and the loop that steers it, as a library of its own: standard
 # C++ and nothing else, so that a program that only wants to go from one clock
 # to another does not build the network code. The package links it too.
