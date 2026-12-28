@@ -97,6 +97,26 @@ TEST_CASE("A Published Status Reaches The Reader") {
     server.stop();
 }
 
+TEST_CASE("Another version of the protocol comes with a later one of the driver") {
+    // The driver that each version of the protocol came with. A version added
+    // here is one that VERSION.txt has reached, and later than the last.
+    struct Pair {
+        uint32_t protocol;
+        std::array<int, 4> driver;  // major, minor, patch, build
+    };
+    constexpr std::array<Pair, 2> kPairs{{{1, {0, 1, 3, 1}}, {2, {0, 1, 3, 2}}}};
+    for (size_t i = 1; i < kPairs.size(); ++i) {
+        CHECK(kPairs[i].protocol == kPairs[i - 1].protocol + 1);
+        CHECK(kPairs[i].driver > kPairs[i - 1].driver);
+    }
+    CHECK(kPairs.back().protocol == kPTPServiceVersion);
+
+    std::array<int, 4> now{};
+    REQUIRE(std::sscanf(AES67_DRIVER_VERSION, "%d.%d.%d-build.%d",
+                        &now[0], &now[1], &now[2], &now[3]) == 4);
+    CHECK(now >= kPairs.back().driver);
+}
+
 TEST_CASE("A reader that has gone does not end the daemon") {
     const std::string path = TempSocketPath("gone");
     CHECK(TestSupport::inOwnProcess([&path] {

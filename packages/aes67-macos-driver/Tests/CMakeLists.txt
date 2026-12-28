@@ -700,6 +700,9 @@ target_link_libraries(TestPTPService PRIVATE
 )
 
 target_link_libraries(TestPTPService PRIVATE doctest_headers)
+# Whether the protocol's version came with a later one of the driver.
+target_compile_definitions(TestPTPService PRIVATE
+    AES67_DRIVER_VERSION="${VERSION_STRING}")
 target_compile_features(TestPTPService PRIVATE cxx_std_17)
 
 # The suites that make a StreamManager, with what the engine pulls in.
