@@ -84,7 +84,8 @@ inline SineFit fitSine(const std::vector<float>& signal, double frequency, doubl
     SineFit fit = fitSineNear(signal, frequency, rate);
     for (int again = 0; again < 2; ++again) {
         // Not a sine at all, or a broken one: what was found is no better.
-        if (!(std::abs(fit.frequency / frequency - 1.0) < 0.002)) break;
+        // Two loops at their limit and two cards 100 ppm off make 0.0022.
+        if (!(std::abs(fit.frequency / frequency - 1.0) < 0.003)) break;
         fit = fitSineNear(signal, fit.frequency, rate);
     }
     return fit;

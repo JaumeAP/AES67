@@ -389,6 +389,26 @@ TEST_CASE("On a card that turned out not to go with the packets a stream is sile
     }
 }
 
+TEST_CASE("A tone that two loops at their limit pull the same way is still measured as whole") {
+    // 1000 ppm each and 100 of either card.
+    for (const double tone : {1000.0, 1700.0}) {
+        for (const double ppm : {2200.0, -2200.0}) {
+            CAPTURE(tone);
+            CAPTURE(ppm);
+            std::vector<float> heard(4800);
+            for (size_t i = 0; i < heard.size(); ++i) {
+                heard[i] = sineAt(tone * (1.0 + ppm * 1e-6), 48000, static_cast<double>(i));
+            }
+            const SineFit whole = fitSine(heard, tone, kRate);
+            CHECK(whole.residual < -120.0);
+            CHECK(std::abs((whole.frequency / tone - 1.0) * 1e6 - ppm) < 0.1);
+            // And one sample less is not.
+            heard.erase(heard.begin() + 2400);
+            CHECK(fitSine(heard, tone, kRate).residual > -45.0);
+        }
+    }
+}
+
 TEST_CASE("There is room for a stream on every channel a card can have") {
     StreamSlots<int> slots;
     std::vector<int> streams(Settings::kMostChannels);
