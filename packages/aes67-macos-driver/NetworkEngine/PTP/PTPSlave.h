@@ -65,7 +65,7 @@ public:
     // sets no clock, so with a grandmaster on TAI it is locked and 37 s away.
     // What the offset is for is the grandmaster's time, which is this
     // machine's CLOCK_REALTIME less offset().lockedOffsetNs(). The figure that
-    // is good or bad is offset().deviationNs().
+    // is good or bad is offset().read().deviationNs.
     const PTPLockedOffset& offset() const { return offset_; }
     bool isLocked() const { return offset_.locked(); }
     /// To show, and not to tell a time with: it does not say if it is locked.

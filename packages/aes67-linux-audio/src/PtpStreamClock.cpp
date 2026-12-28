@@ -41,9 +41,9 @@ void PtpStreamClock::tick() {
     }
 
     const std::string grandmaster = asRefclkIdentity(slave_.getGrandmasterID());
-    const PTPLockedOffset& offset = slave_.offset();
-    if (const auto locked = offset.lockedOffsetNs()) {
-        status_ = {ClockState::Locked, grandmaster, locked, "", offset.deviationNs()};
+    const PTPLockedOffset::Reading reading = slave_.offset().read();
+    if (reading.locked) {
+        status_ = {ClockState::Locked, grandmaster, reading.offsetNs, "", reading.deviationNs};
         return;
     }
     if (status_.state == ClockState::Locked) status_.state = ClockState::Holdover;
@@ -56,8 +56,8 @@ void PtpStreamClock::tick() {
         status_.note = "no grandmaster heard";
         return;
     }
-    status_.offsetNs = offset.offsetNs();
-    status_.deviationNs = offset.deviationNs();
+    status_.offsetNs = reading.offsetNs;
+    status_.deviationNs = reading.deviationNs;
     status_.note = "following " + grandmaster + ", not locked yet";
 }
 

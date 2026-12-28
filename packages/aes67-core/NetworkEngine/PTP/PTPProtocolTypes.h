@@ -330,6 +330,7 @@ struct PTPMeasurement {
     std::optional<int64_t> offsetDeviationNs; // standard deviation of the measured ones around
                                       // it, or nothing while they are too few
     bool locked;                      // the offset is known: see PTPOffsetTracker
+    bool inDoubt;                     // locked, and a clock may just have been set: see there
     int64_t meanPathDelayNs;          // delay  = ((t2 - t1) + (t4 - t3)) / 2, at each Delay_Resp
     double frequencyDriftPpb;         // parts per billion drift estimate
     PTPClockIdentity grandmasterID;

@@ -298,7 +298,17 @@ TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
         return ptp.getDiagnostics().offsetStdDev.has_value();
     }, std::chrono::milliseconds(4000)));
     CHECK(ptp.getDiagnostics().offsetStdDev == 777.0);
-    CHECK(ptp.getState().offset.deviationNs() == 777);
+    CHECK(ptp.getState().offset.read().deviationNs == 777);
+    // Nor a lock that is lost, when it says that it is in doubt.
+    CHECK(ptp.getState().offset.lockedOffsetNs() == -4242);
+    status.offsetInDoubt = 1;
+    CHECK(waitFor([&] {
+        server->publish(status);
+        return ptp.getState().offset.read().inDoubt;
+    }, std::chrono::milliseconds(4000)));
+    CHECK_FALSE(ptp.getState().offset.lockedOffsetNs().has_value());
+    CHECK(ptp.getState().offset.locked());
+    CHECK(ptp.getDiagnostics().isLocked);
 
     // Daemon gone: the lock has to go with it, and the offset with the lock:
     // nothing measures it any more.

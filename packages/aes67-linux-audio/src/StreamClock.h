@@ -36,7 +36,8 @@ struct ClockStatus {
 class StreamClock {
 public:
     /// As RTPTransmitter::ReferenceClock: nanoseconds of PTP time, or nothing
-    /// while it is not locked, without blocking.
+    /// while it is not locked, without blocking. Nothing either while a locked
+    /// one is in doubt, which is over in a second or so and is no holdover.
     using Reference = std::function<std::optional<uint64_t>()>;
 
     virtual ~StreamClock() = default;

@@ -255,11 +255,10 @@ void PTPSlave::setMeasurementCallback(PTPMeasurementCallback cb) {
 }
 
 void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
-    const std::optional<int64_t> locked = offset_.lockedOffsetNs();
-    diag.isLocked = locked.has_value();
-    diag.offsetNs = locked.value_or(offset_.offsetNs());
-    diag.currentOffset = static_cast<double>(diag.offsetNs);
-    diag.offsetStdDev = offset_.deviationNs();
+    const PTPLockedOffset::Reading reading = offset_.read();
+    diag.isLocked = reading.locked;
+    diag.offsetNs = reading.offsetNs;
+    diag.offsetStdDev = reading.deviationNs;
     diag.frequencyOffset = frequencyDriftPpb_.load(std::memory_order_acquire) / 1000.0; // PPB to PPM
     diag.currentDomain = config_.domain;
 
@@ -1363,7 +1362,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
         offsets_.offsetNs() - pathDelayNs_.load(std::memory_order_acquire);
     const bool wasLocked = offset_.locked();
     const bool nowLocked = offsets_.locked();
-    offset_.publish(offset, offsets_.deviationNs(), nowLocked);
+    offset_.publish(offset, offsets_.deviationNs(), nowLocked, offsets_.inDoubt());
 
     updateDrift(sync.t2Ns);
 
@@ -1420,9 +1419,11 @@ void PTPSlave::updateDrift(int64_t nowNs) {
 void PTPSlave::reportMeasurement(bool valid) {
     PTPMeasurement m;
     // From the thread that publishes the offset: nothing moves in between.
-    m.offsetFromMasterNs = offset_.offsetNs();
-    m.offsetDeviationNs = offset_.deviationNs();
-    m.locked = offset_.locked();
+    const PTPLockedOffset::Reading reading = offset_.read();
+    m.offsetFromMasterNs = reading.offsetNs;
+    m.offsetDeviationNs = reading.deviationNs;
+    m.locked = reading.locked;
+    m.inDoubt = reading.inDoubt;
     m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {

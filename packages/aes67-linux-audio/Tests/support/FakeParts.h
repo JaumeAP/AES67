@@ -162,7 +162,7 @@ public:
     }
     Reference reference() override {
         return [this]() -> std::optional<uint64_t> {
-            if (status().state != ClockState::Locked) return std::nullopt;
+            if (status().state != ClockState::Locked || inDoubt) return std::nullopt;
             return static_cast<uint64_t>(systemNanoseconds());
         };
     }
@@ -170,6 +170,8 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         status_ = std::move(status);
     }
+
+    std::atomic<bool> inDoubt{false};  ///< locked, and no time to give
 
 private:
     mutable std::mutex mutex_;

@@ -28,6 +28,9 @@
 //     are a step only when there have been kLoseAfter of them. The same goes
 //     for early ones that the line's own error explains, which on a line
 //     without jitter are none.
+//   - From the third of those until it is settled the offset is in doubt. The
+//     lock stays, as nothing says yet that it is wrong, and whoever would act
+//     on a change of the offset waits.
 //
 // Freestanding: no clock, no lock, no allocation. One thread at a time.
 //
@@ -77,7 +80,7 @@ public:
     static constexpr int kStepAfter = 3;
 
     static_assert(kStepAfter >= 3, "with two points any jitter between them is the slope");
-    static_assert(kStepAfter < kLockAfter, "a filter that starts again is not locked");
+    static_assert(kStepAfter < kLockAfter, "three that agree are a step before they are a lock");
     static_assert(kStepAfter < kLoseAfter, "a step is found before the lock is lost for lack of one");
     static_assert(kWindow >= kStepAfter, "what starts it again has to fit in the line");
     static_assert(kQueueingNs > kToleranceNs, "what is within the tolerance is not left out");
@@ -112,8 +115,8 @@ public:
 
         line_ = elsewhere_;
         elsewhere_.clear();
-        // Never locked at once, not even with eight in it: whoever reads the
-        // offset has to see that it is another one.
+        // Never locked at once, not even with eight in it: another offset is
+        // another lock, and the one before is seen to go.
         agreed_ = std::min(static_cast<int>(line_.count()), kLockAfter - 1);
         disagreed_ = 0;
         return Outcome::Restarted;
@@ -123,6 +126,13 @@ public:
 
     /// The count is full once it is locked and stays so until the lock is lost.
     bool locked() const { return agreed_ >= kLockAfter; }
+
+    /// Locked, and the last kStepAfter or more agree with each other on another
+    /// offset: all held up, or a clock was set. Until it is known which, the
+    /// offset is not one to correct anything by.
+    bool inDoubt() const {
+        return locked() && elsewhere_.count() >= static_cast<size_t>(kStepAfter);
+    }
 
     /// The filtered offset at the last measurement that agreed; 0 before any.
     int64_t offsetNs() const { return line_.value(); }

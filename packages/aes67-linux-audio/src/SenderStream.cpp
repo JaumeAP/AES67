@@ -132,8 +132,10 @@ void SenderStream::tick(Clock::time_point now) {
     const ClockStatus clock = clock_.status();
     if (!transmitter_) {
         // A stamp that means nothing yet would be worse than none: what
-        // receives it lines it up with the others by it.
+        // receives it lines it up with the others by it. A locked clock may
+        // have none to give for a moment.
         if (clock.state != ClockState::Locked || now < nextStart_) return;
+        if (!clock_.reference()()) return;
         nextStart_ = now + kStartEvery;
         start(clock, now);
         return;

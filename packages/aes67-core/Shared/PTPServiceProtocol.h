@@ -57,7 +57,10 @@ struct PTPServiceStatus {
     // Whether offsetDeviationNs says anything: too few measurements have no
     // deviation, and 0 is that of the best clock there is.
     uint8_t deviationKnown = 0;
-    uint8_t reserved[3] = {0, 0, 0};
+    // Locked, but it is being found out whether one of the clocks was set: no
+    // time to correct anything by (PTPOffsetTracker::inDoubt).
+    uint8_t offsetInDoubt = 0;
+    uint8_t reserved[2] = {0, 0};
 
     int64_t offsetNs = 0;           // slave clock minus master clock, of any size
     int64_t offsetDeviationNs = 0;  // of the measured offsets around that one

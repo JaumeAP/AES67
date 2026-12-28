@@ -297,10 +297,10 @@ TEST_CASE("It locks to a master of any timescale, and gives that timescale") {
     CHECK(pair.here(pair.at) - static_cast<uint64_t>(pair.slave.getOffsetNs()) ==
           pair.there(pair.at));
     // How well it follows is another figure, and it is on the diagnostics.
-    CHECK(pair.slave.offset().deviationNs() == 0);
+    CHECK(pair.slave.offset().read().deviationNs == 0);
     CHECK(diagnosticsOf(pair.slave).offsetNs == ahead);
     pair.sync(20000);
-    const std::optional<int64_t> deviation = pair.slave.offset().deviationNs();
+    const std::optional<int64_t> deviation = pair.slave.offset().read().deviationNs;
     CHECK(deviation > 0);
     CHECK(deviation < 20000);
     CHECK(diagnosticsOf(pair.slave).offsetStdDev == static_cast<double>(deviation.value_or(-1)));
@@ -360,6 +360,28 @@ TEST_CASE("A clock that is set is left, and followed again from where it is") {
     CHECK(std::llabs(pair.slave.getMeanPathDelayNs() - pair.path) <= 20);
     // A step is no drift.
     CHECK(pair.slave.getFrequencyDriftPpb() == doctest::Approx(drift).epsilon(0.01));
+}
+
+TEST_CASE("While a step may be a queue it is locked and gives no offset to go by") {
+    Pair pair(-37 * kSecond);
+    std::vector<PTPMeasurement> taken;
+    pair.slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
+    pair.run(100);
+    REQUIRE(pair.slave.offset().lockedOffsetNs().has_value());
+    pair.ahead += 5000000;
+    taken.clear();
+    pair.run(7);
+    REQUIRE(taken.size() == 7);
+    for (size_t i = 0; i < taken.size(); ++i) {
+        CAPTURE(i);
+        CHECK(taken[i].locked);
+        CHECK(taken[i].inDoubt == (i >= 2));
+    }
+    CHECK(pair.slave.isLocked());
+    CHECK(diagnosticsOf(pair.slave).isLocked);
+    CHECK_FALSE(pair.slave.offset().lockedOffsetNs().has_value());
+    pair.run(2);
+    CHECK(std::llabs(pair.slave.offset().lockedOffsetNs().value_or(0) - pair.truth()) <= 20);
 }
 
 TEST_CASE("A jump of the offset too long for 64 bits is a step, and no drift") {

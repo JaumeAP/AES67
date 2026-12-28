@@ -169,6 +169,13 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
         CHECK(std::abs(aheadOfMaster(*locked) - offset) < 1000000);
         CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
 
+        // In doubt, there is none to correct a count by, and what only asks
+        // for the time is not thrown back on the local clock.
+        state.offset.publish(offset, std::nullopt, true, true);
+        CHECK(clock.isLocked());
+        CHECK_FALSE(clock.getLockedTime().has_value());
+        CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
+
         // Not locked, the offset means nothing and the local clock answers.
         state.offset.publish(offset, std::nullopt, false);
         CHECK_FALSE(clock.getLockedTime().has_value());

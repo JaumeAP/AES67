@@ -160,7 +160,13 @@ TEST_CASE("A sender waits for the clock, and then goes on without it") {
     }));
     CHECK(service.status().senders[0].packets == 0);
 
+    // Locked is not enough while it is not known whether a clock was set.
+    bench.clock->inDoubt = true;
     bench.clock->become({ClockState::Locked, kGrandmaster, 0, ""});
+    CHECK_FALSE(within(0.5, tick, [&] {
+        return stateOf(service.status().senders, "One") != "waiting";
+    }));
+    bench.clock->inDoubt = false;
     CHECK(within(5.0, tick, [&] { return service.status().senders[0].packets > 100; }));
 
     bench.clock->become({ClockState::Holdover, kGrandmaster, 0, "lost"});

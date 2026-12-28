@@ -204,10 +204,13 @@ TEST_CASE("A step that looks like a queue is told at the eighth") {
         CHECK(clocks.next(tracker) == Outcome::LeftOut);
         CHECK(tracker.locked());
         CHECK(tracker.offsetNs() == before);
+        // Two may be late by chance; three that agree may be a step.
+        CHECK(tracker.inDoubt() == (i >= 3));
     }
     // Eight of them agree already, and still it says once that it is not locked.
     CHECK(clocks.next(tracker) == Outcome::Restarted);
     CHECK_FALSE(tracker.locked());
+    CHECK_FALSE(tracker.inDoubt());
     CHECK(std::llabs(tracker.offsetNs() - clocks.truth()) <= 1);
     clocks.next(tracker);
     CHECK(tracker.locked());
@@ -219,7 +222,15 @@ TEST_CASE("Three late in a row are a step only while there is no lock to lose") 
     REQUIRE(untilLocked(locked, a) == 8);
     for (int i = 0; i < 3; ++i) CHECK(a.next(locked, 1500 * kUs) == Outcome::LeftOut);
     CHECK(locked.locked());
+    CHECK(locked.inDoubt());
     CHECK(a.next(locked) == Outcome::Agreed);
+    CHECK_FALSE(locked.inDoubt());
+    // Late by different amounts, they say nothing of a step.
+    for (const int64_t late : {2 * kMs, 5 * kMs, 8 * kMs, 3 * kMs, 6 * kMs}) {
+        CHECK(a.next(locked, late) == Outcome::LeftOut);
+        CHECK_FALSE(locked.inDoubt());
+    }
+    CHECK(locked.locked());
 
     PTPOffsetTracker starting;
     Clocks b{-37 * kSecond};

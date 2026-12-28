@@ -191,7 +191,7 @@ TEST_CASE("Sender Timestamps Count The Grandmaster's Own Timescale") {
     CHECK(waitFor([&] { return samplesOff() < 480; }, std::chrono::milliseconds(15000)));
     std::cout << "locked again " << std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now() - stepped).count()
-              << " ms after the step, deviation " << slave.offset().deviationNs().value_or(-1) << " ns\n";
+              << " ms after the step, deviation " << slave.offset().read().deviationNs.value_or(-1) << " ns\n";
     slave.stop();
     master.stop();
 }
