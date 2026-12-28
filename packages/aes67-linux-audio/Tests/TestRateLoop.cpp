@@ -83,9 +83,9 @@ TEST_CASE("Six hours at 100 ppm, either way, and RingGuard has nothing to do") {
                     << " ppm, ring " << six.least << " to " << six.most);
         CHECK(six.interruptions == 0);
         CHECK(std::abs(six.foundPpm - ppm) < 2.0);
-        // 20 ppm is a thirtieth of a cent. Two clocks exactly alike are the
+        // 10 ppm is a sixtieth of a cent. Two clocks exactly alike are the
         // worst for it: the packet and the period then keep their places.
-        CHECK(six.mostPpmOff < 20.0);
+        CHECK(six.mostPpmOff < 10.0);
         // One packet and 4 ms, and never more than a packet from it.
         CHECK(six.least >= 240 - 48);
         CHECK(six.most <= 240 + 48);
@@ -127,9 +127,10 @@ TEST_CASE("A clock that steps 100 ppm is followed without a corner in the pitch"
         highest = std::max(highest, level);
     }
     CHECK(std::abs(loop.driftPpm() - 100.0) < 1.0);
-    // The level goes no further than drift / (e * 0.02 rad/s), which is what a
-    // critically damped loop of that frequency lets it, and the filters' lag.
-    CHECK(highest - 1000.0 < 48000.0 * 100e-6 / (std::exp(1.0) * 0.02) * 1.15);
+    // The level goes no further than drift / (e * 0.012 rad/s), which is what a
+    // critically damped loop of that frequency lets it. It is less, because 48
+    // frames off it turns quick.
+    CHECK(highest - 1000.0 < 48000.0 * 100e-6 / (std::exp(1.0) * 0.012));
     CHECK(lowest > 1000.0 - 24.0);
     // A loop that turned quick at once would move by its 160 ppm for 1 ms in a
     // period, 30000 ppm a second.

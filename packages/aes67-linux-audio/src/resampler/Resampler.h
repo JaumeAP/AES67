@@ -49,7 +49,7 @@ private:
     double step_;
     std::shared_ptr<const FilterTable> table_;
     std::vector<std::vector<float>> history_;  ///< per channel, `held_` frames in use
-    std::vector<float> coefficients_;
+    std::vector<double> coefficients_;
     size_t held_;
     double position_{0.0};  ///< of the next output frame's first tap, in history_
 };

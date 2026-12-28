@@ -10,14 +10,17 @@ namespace AES67::LinuxAudio {
 namespace {
 
 /// Eight sums side by side, which is what lets the compiler use the vector
-/// unit: added up in one, floats have an order it may not change.
-float dot(const float* a, const float* b, size_t count) {
-    std::array<float, 8> sums{};
+/// unit: added up in one, they have an order it may not change. In doubles, as
+/// the rounding of floats would be louder than the last bit of 24.
+float dot(const double* a, const float* b, size_t count) {
+    std::array<double, 8> sums{};
     for (size_t i = 0; i < count; i += 8) {
-        for (size_t lane = 0; lane < 8; ++lane) sums[lane] += a[i + lane] * b[i + lane];
+        for (size_t lane = 0; lane < 8; ++lane) {
+            sums[lane] += a[i + lane] * static_cast<double>(b[i + lane]);
+        }
     }
-    return ((sums[0] + sums[1]) + (sums[2] + sums[3])) +
-           ((sums[4] + sums[5]) + (sums[6] + sums[7]));
+    return static_cast<float>(((sums[0] + sums[1]) + (sums[2] + sums[3])) +
+                              ((sums[4] + sums[5]) + (sums[6] + sums[7])));
 }
 
 }  // namespace

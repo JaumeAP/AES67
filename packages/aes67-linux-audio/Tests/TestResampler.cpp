@@ -63,7 +63,7 @@ TEST_CASE("A sine keeps its level and gains nothing, 100 ppm off either way") {
             MESSAGE(frequency << " Hz, " << correction * 1e6 << " ppm: THD+N " << fit.residual
                               << " dB, level " << decibels(fit.level / 0.5) << " dB");
             CHECK(std::abs(decibels(fit.level / 0.5)) < 0.001);
-            CHECK(fit.residual < -115.0);
+            CHECK(fit.residual < -148.0);
         }
     }
 }
@@ -72,7 +72,8 @@ TEST_CASE("The band is flat to 20 kHz") {
     for (const double frequency : {20.0, 100.0, 5000.0, 15000.0, 18000.0, 20000.0}) {
         const SineFit fit = through(frequency, 48000, 48000, 37e-6);
         MESSAGE(frequency << " Hz: " << decibels(fit.level / 0.5) << " dB, THD+N " << fit.residual);
-        CHECK(std::abs(decibels(fit.level / 0.5)) < 0.01);
+        CHECK(std::abs(decibels(fit.level / 0.5)) < 0.001);
+        CHECK(fit.residual < -148.0);
     }
 }
 
@@ -82,7 +83,7 @@ TEST_CASE("Between nominal rates, up and down") {
         const SineFit fit = through(1000.0, in, out, 50e-6);
         MESSAGE(in << " to " << out << ": THD+N " << fit.residual << " dB");
         CHECK(std::abs(decibels(fit.level / 0.5)) < 0.001);
-        CHECK(fit.residual < -110.0);
+        CHECK(fit.residual < -148.0);
     }
 }
 

@@ -12,12 +12,14 @@
 // without going past.
 //
 // Slow on purpose. Every movement of the ratio is a movement of the pitch, and
-// what is measured jumps by a packet or a card's period at a time: two filters
-// of a second each in front and a natural frequency of 0.02 rad/s leave a few
-// ppm of it. It starts five times quicker, to find the drift before the level
-// has gone far, and slows down as 2 / t.
+// what is measured jumps by a packet or a card's period at a time: four filters
+// of 3.3 seconds each in front and a natural frequency of 0.012 rad/s leave
+// very little of it. It starts eight times quicker, filters and all, to find
+// the drift before the level has gone far, and slows down as 2 / t.
 //
 #pragma once
+
+#include <array>
 
 namespace AES67::LinuxAudio {
 
@@ -49,8 +51,7 @@ private:
     double target_;
     double far_;
     double omega_;  ///< the natural frequency at the moment, in rad/s
-    double halfFiltered_{0.0};
-    double error_{0.0};
+    std::array<double, 4> stages_{};  ///< how far off the level is, filtered
     double drift_{0.0};
     double age_{0.0};
 };

@@ -147,7 +147,7 @@ right in small steps, about one a minute.
 A sound card has a crystal of its own, and no two agree. At 100 ppm apart, 48
 kHz gains or loses 4.8 samples a second, and sooner or later any buffer between
 them is full or empty. So every stream goes through a resampler whose ratio
-follows the difference: `src/resampler/Resampler` (a windowed sinc, 96 taps, in
+follows the difference: `src/resampler/Resampler` (a windowed sinc, 128 taps, in
 polyphase) steered by `src/resampler/RateLoop` (a slow proportional and
 integral loop on how much waits between the network and the card). One for each
 stream and not one for the card, because two senders may follow two clocks.
@@ -173,12 +173,10 @@ What the resampler does to a signal, by `Tests/TestResampler.cpp`:
 
 | | |
 |---|---|
-| THD+N, 1 kHz | -142 dB |
-| THD+N, 10 kHz | -140 dB |
-| THD+N, 20 kHz | -128 dB |
-| THD+N, 44.1 to 48 kHz and back | -136 dB or better |
+| THD+N, 20 Hz to 20 kHz | -150 dB, which is the rounding of the floats around it |
+| THD+N, 44.1 to 48 kHz and back | -150 dB |
 | Pass band to 20 kHz at 48 kHz | flat within 0.0001 dB |
-| THD+N, 1 kHz, with the loop at work on a clock 100 ppm off | -105 dB |
+| THD+N, 1 kHz, with the loop at work on a clock 100 ppm off | -150 dB |
 
 The loop finds a drift slowly and on purpose, as every change of the ratio is a
 change of pitch: most of it within twenty seconds of the start, the rest over
@@ -196,8 +194,8 @@ before it is heard. In frames, from card in to card out, for packets of 48:
 | Capture: a period, the rest of the card's buffer again in the ring, two packets | 864 | 2144 |
 | Network and receiver | about 48 | about 48 |
 | Playback: one packet and 4 ms in the ring, and the card's buffer | 1008 | 2288 |
-| Two resamplers | 96 | 96 |
-| Together, at 48 kHz | 42 ms | 95 ms |
+| Two resamplers | 128 | 128 |
+| Together, at 48 kHz | 43 ms | 96 ms |
 | Measured on snd-aloop | 46 ms | 100 ms |
 
 `"period": 64` brings the default down to a quarter for the card's share, for
