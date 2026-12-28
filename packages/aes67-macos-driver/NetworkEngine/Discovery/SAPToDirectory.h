@@ -11,6 +11,7 @@
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include <chrono>
+#include <string>
 
 namespace AES67 {
 
@@ -18,15 +19,16 @@ namespace AES67 {
 /// announcement it withdraws: see SAPSessionList::withdraw(). A packet that
 /// described nothing changes nothing.
 inline void offerAnnouncement(SessionDirectory& directory, const SAPAnnouncement& heard) {
+    const std::string identity =
+        SessionDirectory::identityOf(heard.origin, heard.multicastAddress, heard.port);
     if (heard.isDeletion) {
-        directory.forget(
-            SessionDirectory::identityOf(heard.origin, heard.multicastAddress, heard.port),
-            heard.sourceAddress);
+        directory.forget(identity, heard.sourceAddress);
         return;
     }
     if (heard.sessionDescription.empty()) return;
 
     DiscoveredSessionEntry entry;
+    entry.identity = identity;
     entry.sessionName = heard.sessionName;
     entry.sourceAddress = heard.sourceAddress;
     entry.multicastAddress = heard.multicastAddress;
