@@ -241,25 +241,6 @@ the session stays listed until its timeout of 300 seconds.
 **Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
 and compare it as an announcement's.
 
-## A session heard over SAP is listed with PTP domain 0
-
-**Where:** `parseSDPInfo` in `SAPListener.cpp`, which copies the name, the
-address and the port of a parsed description and not its domain.
-
-**What happens:** a session heard over SAP only is listed with domain 0 whatever
-its description says. One described over RTSP carries its real domain.
-
-**Suggested fix:** copy `ptpDomain` there, one line, and let
-`SessionDirectory::offer` take a domain of 0 from news, so that a session can go
-back to it.
-
-**To decide first:** it changes which sessions the macOS driver accepts. The
-Manager adds a listed session with the domain of the list, so one on another
-domain than 0 would then be refused by the two profiles that fix the domain at 0
-(`CompatibilityProfile::validate`), and, where the installation requires PTP
-lock, as long as that domain is not locked (`StreamManager`). Today both let it
-in. Sessions heard over RTSP are refused that way already.
-
 ## A session withdrawn over SAP stays in the directory
 
 **Where:** `SAPListener`, which takes a session off its own list on a deletion
@@ -548,6 +529,20 @@ Core Audio restarts.
 
 **Suggested fix:** fail the start when an interface is named and has no address.
 The attempt every five seconds does the rest.
+
+### An installation that requires a PTP lock never starts the clock it waits for
+
+**Where:** `StreamManager::canCarry` and `ensurePTPClockForDomain`
+(`packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`).
+
+**What happens:** the clock of a domain is started when a stream on that domain
+is accepted, and with "require PTP lock" a stream is accepted only when that
+clock is locked. Without another stream on the domain nothing starts it, so the
+refusal, "is not locked yet", does not end by waiting. It is so for domain 0
+and for any other.
+
+**Suggested fix:** start the clock of the domain that is asked for before
+refusing, and stop it when nothing has used it for a while.
 
 ### Smaller ones in PTP
 

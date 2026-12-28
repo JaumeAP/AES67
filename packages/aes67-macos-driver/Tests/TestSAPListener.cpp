@@ -503,6 +503,30 @@ TEST_CASE("The first audio media is what an announcement is listed under") {
     CHECK(announced.port == 5004);
 }
 
+TEST_CASE("An announcement is listed under the PTP domain that it states") {
+    const std::string clock = "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56";
+    const auto domainOf = [](const std::string& body) { return parse(buildSAP(body)).ptpDomain; };
+
+    // The two forms of RFC 7273.
+    CHECK(domainOf(kSDP + clock + ":5\r\n") == 5);
+    CHECK(domainOf(kSDP + clock + ":domain-nmbr=5\r\n") == 5);
+    // The media's clock is the stream's, before the session's (sec 4).
+    std::string both = kSDP + clock + ":5\r\n";
+    both.insert(both.find("m=audio"), clock + ":9\r\n");
+    CHECK(domainOf(both) == 5);
+    // No rtpmap: not one the parser takes, still one to list.
+    const std::string refused =
+        "v=0\r\ns=Odd\r\nc=IN IP4 239.1.1.1/32\r\nm=audio 5004 RTP/AVP 97\r\n";
+    CHECK(domainOf(refused + clock + ":5\r\n") == 5);
+
+    // Where none is stated it is 0, as it always was.
+    CHECK(domainOf(kSDP) == 0);
+    CHECK(domainOf(kSDP + clock + "\r\n") == 0);
+    CHECK(domainOf(kSDP + "a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n") == 0);
+    CHECK(domainOf(kSDP + "a=ts-refclk:localmac=00-1D-C1-12-34-56\r\n") == 0);
+    CHECK(domainOf(refused) == 0);
+}
+
 TEST_CASE("Listed address and port are real ones or absent") {
     const SAPAnnouncement odd =
         parse(buildSAP("v=0\r\ns=Odd\r\nc=IN IP4 IP4\r\nm=audio 70000 RTP/AVP 97\r\n"));

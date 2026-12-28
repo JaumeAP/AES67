@@ -18,6 +18,7 @@ struct PendingStreamInfo {
     let numChannels: UInt16
     let sampleRate: UInt32
     let encoding: String
+    let ptpDomain: Int
 }
 
 // MARK: - PTP Diagnostics
@@ -986,7 +987,8 @@ class DriverManager: ObservableObject {
                 port: port,
                 numChannels: numChannels,
                 sampleRate: sampleRate,
-                encoding: encoding
+                encoding: encoding,
+                ptpDomain: ptpDomain
             )
             showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
@@ -1042,6 +1044,7 @@ class DriverManager: ObservableObject {
             numChannels: pending.numChannels,
             sampleRate: pending.sampleRate,
             encoding: pending.encoding,
+            ptpDomain: pending.ptpDomain,
             bypassSampleRateCheck: true
         )
 

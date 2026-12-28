@@ -220,6 +220,10 @@ public:
     /// fields RFC 4566 sec 5.7 gives it, naming an address that can be one.
     static bool parseConnectionLine(const std::string& line, SDPSession& session);
 
+    /// Reads the clock an a=ts-refclk names into the PTP fields of `session`,
+    /// and leaves the domain as it was when none is stated.
+    static bool parsePTPRefClockAttribute(const std::string& value, SDPSession& session);
+
     //
     // Generate SDP string from session
     //
@@ -309,7 +313,6 @@ private:
     static bool parsePTimeAttribute(const std::string& value, SDPSession& session);
     static bool parseFrameCountAttribute(const std::string& value, SDPSession& session);
     static bool parseSourceFilterAttribute(const std::string& value, SDPSession& session);
-    static bool parsePTPRefClockAttribute(const std::string& value, SDPSession& session);
     static bool parseMediaClockAttribute(const std::string& value, SDPSession& session);
 
     // Generation helper functions

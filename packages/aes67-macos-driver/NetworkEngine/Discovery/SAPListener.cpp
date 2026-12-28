@@ -241,8 +241,8 @@ private:
 
 namespace {
 
-/// Pull the session name, connection address and media port out of an SDP
-/// body. Free function rather than a member: parseAnnouncement is static, and
+/// Pull the session name, connection address, media port and PTP domain out of
+/// an SDP body. Free function rather than a member: parseAnnouncement is static, and
 /// this is the only thing it needs.
 ///
 /// SDPParser's answer when it has one, so that what is listed is what would be
@@ -255,9 +255,11 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
         announcement.sessionName = session->sessionName;
         announcement.multicastAddress = session->connectionAddress;
         announcement.port = session->port;
+        announcement.ptpDomain = session->ptpDomain;
         return;
     }
 
+    SDPSession clock;  // of every a=ts-refclk so far: the last domain stated
     for (const std::string& line : SDPParser::streamLines(sdp)) {
         if (line.size() < 2 || line[1] != '=') continue;
         const std::string value = line.substr(2);
@@ -274,6 +276,9 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
             const auto fields = SDPFields::fieldsOf(value);
             announcement.port =
                 fields.size() > 1 ? SDPFields::mediaPort(fields[1]).value_or(0) : 0;
+        } else if (value.rfind("ts-refclk:", 0) == 0) {
+            (void)SDPParser::parsePTPRefClockAttribute(value, clock);
+            announcement.ptpDomain = clock.ptpDomain;
         }
     }
 }
