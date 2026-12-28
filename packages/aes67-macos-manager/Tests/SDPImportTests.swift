@@ -63,8 +63,10 @@ func runSDPImportTests() {
     // What the media states goes before what the session does.
     let own = try? SDPImport.parse(head + second)
     check(own?.multicastIP == "239.1.1.2" && own?.port == 5010, "the media's own address")
-    let ordered = "a=fmtp:97 channel-order=SMPTE2110.(6)\r\n"
-    check((try? SDPImport.parse(head + first + ordered))?.numChannels == 6, "channels of the order")
+    // SMPTE ST 2110-30 sec 6.2.2: 51 is the layout 5.1, and not a count.
+    let surround = "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/6\r\n"
+        + "a=fmtp:97 channel-order=SMPTE2110.(51)\r\n"
+    check((try? SDPImport.parse(head + surround))?.numChannels == 6, "a layout is not a count")
 
     // What is refused, and why.
     let media = "m=audio 5004 RTP/AVP 97\r\n"
@@ -82,6 +84,8 @@ func runSDPImportTests() {
           "no channels")
     check(refusal(head + media + "a=rtpmap:97 opus/48000/2\r\n") == .unsupportedEncoding("OPUS"),
           "an encoding that is not carried")
+    check(refusal(head + media) == .missingFormat, "a format that nothing says")
+    check(refusal(head + media + "a=rtpmap:97 L24/0/2\r\n") == .invalidSampleRate(0), "a rate of nothing")
     check(refusal(head + "m=audio 0 RTP/AVP 97\r\n") == .invalidPort(0), "a media that is not to be used")
 
     // A session of the list: as it is shown, and the rest by its description.

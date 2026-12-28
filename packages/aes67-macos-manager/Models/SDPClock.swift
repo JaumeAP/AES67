@@ -10,19 +10,18 @@
 import Foundation
 
 enum SDPClock {
-    /// The PTP domain of the audio stream of `sdp`, or 0 when it states
+    /// The PTP domain of the audio stream of `lines`, or 0 when it states
     /// none, which is the domain AES67 starts from.
     ///
     /// `a=ts-refclk` is the standard place and comes first. A media's own
     /// replaces the session's whole (RFC 7273 sec 4), so one that states no
     /// domain does not leave the session's standing. `a=clock-domain:PTPv2 <n>`
     /// is RAVENNA's, and answers when no reference clock does.
-    static func domain(in sdp: String) -> Int {
+    static func domain(in lines: SDPLines) -> Int {
         var referenceClock: Int?
         var clockDomain: Int?
         var mediaNamedClock = false
 
-        let lines = SDPLines(sdp)
         for (attributes, ofMedia) in [(lines.session, false), (lines.audio, true)] {
             for line in attributes where line.hasPrefix("a=") {
                 let attribute = line.dropFirst(2)

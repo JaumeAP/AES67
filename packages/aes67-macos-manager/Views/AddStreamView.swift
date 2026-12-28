@@ -95,7 +95,6 @@ struct AddStreamView: View {
     @State private var ttl = 32
     @State private var ptpDomain = 0
     @State private var showMismatchAlert = false
-    @State private var pendingAddition = false
 
     let sampleRates = [44100, 48000, 88200, 96000, 176400, 192000]
     let encodings = ["L16", "L24"]

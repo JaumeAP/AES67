@@ -16,7 +16,9 @@ enum SDPParseError: LocalizedError, Equatable {
     case emptyContent
     case noAudioMediaSection
     case malformedLine(String)
+    case missingFormat
     case unsupportedEncoding(String)
+    case invalidSampleRate(UInt32)
     case invalidPort(Int)
     case missingMulticastAddress
     case invalidMulticastAddress(String)
@@ -29,6 +31,10 @@ enum SDPParseError: LocalizedError, Equatable {
             return "No audio media section found (m=audio line)"
         case .malformedLine(let line):
             return "A line of the SDP cannot be read: \(line.prefix(120))"
+        case .missingFormat:
+            return "Nothing says the format of the audio (a=rtpmap line)"
+        case .invalidSampleRate(let rate):
+            return "Invalid sample rate: \(rate)"
         case .unsupportedEncoding(let encoding):
             return "Unsupported encoding: \(encoding.prefix(120))"
         case .invalidPort(let port):
@@ -56,8 +62,9 @@ struct ParsedSDPInfo {
 }
 
 enum SDPImport {
-    /// Reads the audio stream of `content`. What it does not state has the
-    /// default of ParsedSDPInfo.
+    /// Reads the audio stream of `content`. Where it is and its format have to
+    /// be stated, as the driver asks; the name, the TTL and the PTP domain
+    /// have the default of ParsedSDPInfo when they are not.
     static func parse(_ content: String, fallbackName: String? = nil) throws -> ParsedSDPInfo {
         guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SDPParseError.emptyContent
@@ -78,31 +85,22 @@ enum SDPImport {
             }
         }
 
-        if let format = lines.format {
-            guard format.isCarried else { throw SDPParseError.unsupportedEncoding(format.encoding) }
-            parsed.encoding = format.encoding
-            parsed.sampleRate = format.sampleRate
-            parsed.numChannels = format.channels
+        guard !lines.address.isEmpty else { throw SDPParseError.missingMulticastAddress }
+        guard isUsableAddress(lines.address) else {
+            throw SDPParseError.invalidMulticastAddress(lines.address)
         }
+        guard lines.port > 0 else { throw SDPParseError.invalidPort(0) }
+        guard let format = lines.format else { throw SDPParseError.missingFormat }
+        guard format.isCarried else { throw SDPParseError.unsupportedEncoding(format.encoding) }
+        guard format.sampleRate > 0 else { throw SDPParseError.invalidSampleRate(0) }
 
-        // The channel order may give the count too: channel-order=SMPTE2110.(8)
-        for line in lines.audio where line.hasPrefix("a=fmtp:") {
-            guard let order = line.range(of: #"channel-order\s*=\s*SMPTE2110\.\(\d+\)"#,
-                                         options: .regularExpression) else { continue }
-            let count = line[order].drop(while: { $0 != "(" }).dropFirst().dropLast()
-            if let channels = UInt16(count) { parsed.numChannels = channels }
-        }
-
-        parsed.ptpDomain = SDPClock.domain(in: content)
+        parsed.multicastIP = lines.address
         parsed.ttl = lines.ttl
         parsed.port = lines.port
-        parsed.multicastIP = lines.address
-
-        guard parsed.port > 0 else { throw SDPParseError.invalidPort(0) }
-        guard !parsed.multicastIP.isEmpty else { throw SDPParseError.missingMulticastAddress }
-        guard isUsableAddress(parsed.multicastIP) else {
-            throw SDPParseError.invalidMulticastAddress(parsed.multicastIP)
-        }
+        parsed.encoding = format.encoding
+        parsed.sampleRate = format.sampleRate
+        parsed.numChannels = format.channels
+        parsed.ptpDomain = SDPClock.domain(in: lines)
         return parsed
     }
 

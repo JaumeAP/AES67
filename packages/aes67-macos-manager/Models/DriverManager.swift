@@ -996,7 +996,8 @@ class DriverManager: ObservableObject {
         return .success
     }
 
-    /// The same for a description that was imported or dropped.
+    /// The same for what a description says: one that was imported or dropped,
+    /// or that of a session of the list.
     func addStream(_ parsed: ParsedSDPInfo) -> AddStreamResult {
         addStream(name: parsed.name, multicastIP: parsed.multicastIP, port: parsed.port,
                   numChannels: parsed.numChannels, sampleRate: parsed.sampleRate,
