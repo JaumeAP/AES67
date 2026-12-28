@@ -384,15 +384,18 @@ rules are in two places and a caller could change one halfway.
 constructor. `record` keeps the announced interval, which is the only one that
 changes.
 
-### ThreadSanitizer reports races on `std::cout` in PTPLoopback
+### ThreadSanitizer reports races on `std::cout` in three PTP suites
 
-**Where:** `Tests/TestPTPLoopback.cpp` and the log lines of `PTPSlave.cpp`, in
+**Where:** `TestPTPLoopback.cpp`, `TestPTPClock.cpp` and `TestPTPService.cpp`,
+and the log lines of `PTPSlave.cpp` and `PTPDInterface.cpp`, in
 `packages/aes67-macos-driver`.
 
 **What happens:** the test prints from its main thread while the slave's
 receive thread logs the master it follows, with `std::hex` and `std::dec`, and
-that it has locked. The stream's formatting state is shared and has no lock, so
-ThreadSanitizer reports three or four races, by how the threads fall. All are on
+that it has locked; and `PTPDInterface` starts and stops the slave, which logs
+that too, from the thread that looks for the daemon. The stream's formatting
+state is shared and has no lock, so ThreadSanitizer reports a few races in each,
+by how the threads fall. All are on
 `std::cout` and none on the engine's data; at worst a number is printed in the
 wrong base.
 
