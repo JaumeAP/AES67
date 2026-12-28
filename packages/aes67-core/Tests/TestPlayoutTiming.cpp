@@ -353,6 +353,22 @@ TEST_CASE("What waits for the first read is no more than the least room") {
     while (ring.level < 4096) REQUIRE(ring.write());
 }
 
+TEST_CASE("A reader that says what it wants gets that, however it reads") {
+    // 200 left after a read and 3000 at the most, from a ring of 8192.
+    GuardedRing ring{RingGuard(8192, {200, 3000})};
+    // Reads of 100 would have been taken for one that needs 2048 and no more.
+    for (const size_t frames : {100, 100, 100}) ring.read(frames);
+    CHECK(ring.fill() > 3000 - 48);
+    CHECK(ring.level <= 3000);
+
+    // Run dry, it is filled to what should be left and not to the middle.
+    RingGuard guard(8192, {200, 3000});
+    for (const size_t level : {560, 96, 592, 128, 464}) CHECK(guard.next(level, 48).silence == 0);
+    const RingGuard::Step step = guard.next(0, 48);
+    CHECK(step.underrun);
+    CHECK(step.silence == 200);
+}
+
 TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
     RingGuard guard(2048);
     size_t level = 0;

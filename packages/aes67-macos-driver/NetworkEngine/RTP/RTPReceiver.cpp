@@ -24,13 +24,15 @@ RTPReceiver::RTPReceiver(
     DeviceChannelBuffers& deviceChannels,
     size_t jitterBufferDepth,
     const std::string& networkInterface,
-    uint32_t playoutDelaySamples
+    uint32_t playoutDelaySamples,
+    RTP::RingLimits ringLimits
 )
     : sdp_(sdp)
     , mapping_(mapping)
     , deviceChannels_(deviceChannels)
     , jitterBuffer_(jitterBufferDepth > 0 ? jitterBufferDepth
                                           : LockFreeCircularJitterBuffer::DEFAULT_BUFFER_SIZE)
+    , ringLimits_(ringLimits)
     , networkInterface_(networkInterface)
 {
     // Samples per packet, derived the SAME way RTPTransmitter does — this
@@ -595,7 +597,7 @@ void RTPReceiver::prepareRings() {
 
     size_t capacity = 0;
     if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();
-    ringGuard_ = RTP::RingGuard(capacity);
+    ringGuard_ = RTP::RingGuard(capacity, ringLimits_);
     silence_.assign(capacity, 0.0f);
 }
 

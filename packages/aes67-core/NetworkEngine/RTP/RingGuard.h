@@ -38,6 +38,14 @@
 namespace AES67 {
 namespace RTP {
 
+/// What a reader wants of a ring, when it says so instead of being watched. All
+/// that is said below of finding out how much it reads is then left out.
+struct RingLimits {
+    size_t left{0};  ///< after a read, on average
+    size_t room{0};  ///< there may be at all; 0: not said
+    bool operator==(const RingLimits&) const = default;
+};
+
 class RingGuard {
 public:
     struct Step {
@@ -52,7 +60,8 @@ public:
     static constexpr size_t roomFor(size_t block) { return std::max(kLeastRoom, 2 * block); }
 
     /// `capacity` is how many frames the ring holds.
-    explicit RingGuard(size_t capacity = 0) : capacity_(capacity) {}
+    explicit RingGuard(size_t capacity = 0, RingLimits limits = {})
+        : capacity_(capacity), limits_(limits) {}
 
     /// Before writing `frames` to a ring that holds `level`.
     Step next(size_t level, size_t frames) {
@@ -75,8 +84,10 @@ public:
         // All of it once somebody reads and nobody knows yet how much at a
         // time. Not before: what waits for the first read is played late.
         const bool unknown = beingRead_ && largest_ == 0;
-        const size_t room = unknown ? capacity_ : std::min(capacity_, roomFor(largest_));
-        const size_t margin = (room - std::min(block_, room)) / 2;
+        const bool said = limits_.room > 0;
+        const size_t learned = unknown ? capacity_ : roomFor(largest_);
+        const size_t room = std::min(capacity_, said ? limits_.room : learned);
+        const size_t margin = said ? limits_.left : (room - std::min(block_, room)) / 2;
 
         if (dropping_) {
             dropping_ = level > margin && (dropped_ < margin || level + frames > room);
@@ -111,6 +122,7 @@ private:
     static constexpr size_t kLeastRoom = 2048;
 
     size_t capacity_;
+    RingLimits limits_;
     size_t expected_{0};  ///< the level if nobody has read since the last write
     bool beingRead_{false};
     size_t block_{0};     ///< the last whole read

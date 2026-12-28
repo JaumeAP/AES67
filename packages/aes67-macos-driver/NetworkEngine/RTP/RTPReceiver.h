@@ -41,13 +41,16 @@ public:
     /// @param deviceChannels Reference to device input ring buffers.
     /// @param jitterBufferDepth Jitter buffer slots (0=default 256, clamped [32,4096], rounded to power-of-2).
     /// @param networkInterface Interface name ("en0") or IP to bind multicast. Empty = INADDR_ANY.
+    /// @param ringLimits What the reader of the rings wants in them. Left out, RingGuard finds
+    ///        out by watching it.
     RTPReceiver(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         DeviceChannelBuffers& deviceChannels,
         size_t jitterBufferDepth = 0,
         const std::string& networkInterface = "",
-        uint32_t playoutDelaySamples = 0
+        uint32_t playoutDelaySamples = 0,
+        RTP::RingLimits ringLimits = {}
     );
 
     ~RTPReceiver();
@@ -202,6 +205,7 @@ private:
     // The rings this stream writes to and what keeps them off their ends. The
     // consume thread's alone while it runs.
     std::vector<size_t> writtenChannels_;
+    RTP::RingLimits ringLimits_;
     RTP::RingGuard ringGuard_;
     std::vector<float> silence_;
 
