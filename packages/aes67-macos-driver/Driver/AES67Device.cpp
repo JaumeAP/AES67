@@ -14,7 +14,7 @@
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
 #include "NetworkEngine/SinkFollow.h"
-#include "NetworkEngine/Discovery/AnnouncedBeside.h"
+#include "NetworkEngine/Discovery/FollowAnnounced.h"
 #include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
@@ -292,19 +292,15 @@ void AES67Device::Initialize() {
                 // what the Manager app offers to subscribe to.
                 offerAnnouncement(sessionDirectory_, a);
 
-                // A repeat keeps the entry and says nothing new to a stream.
-                if (a.isDeletion || a.isRepeat || !streamManager_) return;
-                auto parsed = SDPParser::parseString(a.sessionDescription);
-                if (!parsed) return;
-                if (!isFromItsOrigin(*parsed, a.sourceAddress)) {
-                    AES67_LOGF("AES67Device: SAP announcement from %s claims origin '%s' "
-                               "— ignored for sink-follow",
-                               a.sourceAddress.c_str(), parsed->originAddress.c_str());
-                    return;
+                if (streamManager_) {
+                    followAnnouncement(*streamManager_, a, listener->getDiscoveredStreams());
                 }
-                streamManager_->updateReceiveStreamsFromAnnouncement(
-                    *parsed, announcedBeside(a, listener->getDiscoveredStreams()));
             });
+        sapListener_->registerPeriodicCallback([this, listener = sapListener_.get()] {
+            if (streamManager_) {
+                followForSilentStreams(*streamManager_, listener->getDiscoveredStreams());
+            }
+        });
 
         // Joined on the interface the audio is on, the way RTPSocket joins:
         // INADDR_ANY leaves the choice to the routing table, which on a

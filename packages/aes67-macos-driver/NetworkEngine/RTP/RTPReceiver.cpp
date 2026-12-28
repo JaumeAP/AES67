@@ -18,6 +18,15 @@
 
 namespace AES67 {
 
+namespace {
+
+int64_t nowInNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
+
 RTPReceiver::RTPReceiver(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
@@ -167,6 +176,7 @@ bool RTPReceiver::start() {
     prepareRings();
 
     // Start receive thread (producer - adds packets to jitter buffer)
+    listeningSinceNs_ = nowInNs();
     running_ = true;
     receiveThread_ = std::thread([this]() {
         // Real cycle length is the stream's own packet time, not a guess.
@@ -223,6 +233,7 @@ void RTPReceiver::resetStatistics() {
     // written by nothing in this repository. It was left behind by every
     // reset until now, so a reset receiver went on reporting itself connected
     // and measuring from a packet no counter admitted to any more.
+    listeningSinceNs_ = nowInNs();   // or audio() would call it silent
     lastPacketTimeNs_.store(0, std::memory_order_release);
 
     // The jitter buffer and the two threads' positions in it are not
@@ -237,11 +248,7 @@ bool RTPReceiver::isConnected() const {
     // Consider disconnected if no packet in last 1 second
     int64_t lastNs = lastPacketTimeNs_.load(std::memory_order_acquire);
     if (lastNs == 0) return false;
-    auto now = std::chrono::steady_clock::now();
-    int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count();
-
-    return (nowNs - lastNs) < 1000000000LL; // 1 second in ns
+    return nowInNs() - lastNs < std::chrono::nanoseconds(kSinkHeardFor).count();
 }
 
 int64_t RTPReceiver::getTimeSinceLastPacket() const {
@@ -256,6 +263,18 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
         now.time_since_epoch()).count();
 
     return (nowNs - lastNs) / 1000000; // ns to ms
+}
+
+SinkAudio RTPReceiver::audio() const {
+    if (!running_) return {};
+    const auto at = [](const std::atomic<int64_t>& ns) {
+        return SinkAudio::TimePoint(std::chrono::duration_cast<SinkAudio::TimePoint::duration>(
+            std::chrono::nanoseconds(ns.load())));
+    };
+    // Before the clock is read: neither is later than now then.
+    const auto lastPacket = at(lastPacketTimeNs_);
+    const auto listeningSince = at(listeningSinceNs_);
+    return SinkAudio::at(std::chrono::steady_clock::now(), listeningSince, lastPacket);
 }
 
 bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
@@ -293,7 +312,7 @@ void RTPReceiver::receiveLoop() {
 
     while (running_) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - lastRejoin >= std::chrono::seconds(5)) {
+        if (now - lastRejoin >= kRejoinEvery) {
             rtpSocket_.rejoinMulticast();
             lastRejoin = now;
         }

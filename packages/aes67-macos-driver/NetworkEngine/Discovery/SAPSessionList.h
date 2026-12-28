@@ -34,8 +34,7 @@ namespace AES67 {
 ///     been silent about this one for too long (SAPSilence).
 ///
 /// What is new, and what is there now in place of another that is not, is news.
-/// A receiver goes to what is news when it is of the name it goes by, unless
-/// what it takes is still announced: see announcedBeside().
+/// Which of what is announced a receiver takes is for SinkFollower to say.
 ///
 /// Every case is in the table of TestSAPSessionList.cpp.
 class SAPSessionList {

@@ -24,6 +24,7 @@ using namespace AES67::LinuxAudio::Test;
 namespace {
 
 const auto kNow = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+const SinkAudio kHeard{SinkAudio::State::Arriving, {}};
 
 SDPSession announcedAs(const std::string& name, const std::string& group,
                        const std::string& origin = "192.0.2.1") {
@@ -70,36 +71,36 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     book.read(heard(announced));
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     std::optional<SDPSession> inUse;
-    CHECK_FALSE(source.poll(inUse, false, kNow));
+    CHECK_FALSE(source.poll(inUse, {}, kNow));
     CHECK(source.note().find("Studio A") != std::string::npos);
 
     announced.push_back(announcedAs("Studio A", "239.1.1.2"));
     book.read(heard(announced));
-    inUse = source.poll(inUse, false, kNow);
+    inUse = source.poll(inUse, {}, kNow);
     REQUIRE(inUse);
     CHECK(inUse->connectionAddress == "239.1.1.2");
     CHECK(source.note().empty());
-    CHECK_FALSE(source.poll(inUse, true, kNow));
+    CHECK_FALSE(source.poll(inUse, kHeard, kNow));
 
     // A changed description is another announcement: the listener keeps the old
     // one beside it until that has not been repeated for an hour or more.
     announced.push_back(announcedAs("Studio A", "239.1.1.3"));
     announced.back().sessionVersion = announced[1].sessionVersion + 1;
     book.read(heard(announced));
-    const auto moved = source.poll(inUse, true, kNow);
+    const auto moved = source.poll(inUse, kHeard, kNow);
     REQUIRE(moved);
     CHECK(moved->connectionAddress == "239.1.1.3");
-    CHECK_FALSE(source.poll(moved, true, kNow));
+    CHECK_FALSE(source.poll(moved, kHeard, kNow));
 
     // The same for a receiver that starts while both are listed.
-    const auto fresh = source.poll(std::nullopt, false, kNow);
+    const auto fresh = source.poll(std::nullopt, {}, kNow);
     REQUIRE(fresh);
     CHECK(fresh->connectionAddress == "239.1.1.3");
 
     // A device that begins its versions again is followed at once.
     announced.push_back(announcedAs("Studio A", "239.1.1.4"));
     book.read(heard(announced));
-    const auto again = source.poll(moved, true, kNow);
+    const auto again = source.poll(moved, kHeard, kNow);
     REQUIRE(again);
     CHECK(again->connectionAddress == "239.1.1.4");
 }
@@ -159,19 +160,19 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
     };
     for (int second = -120; second <= 0; second += 30) announce(gone, 1, second);
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
-    const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
+    const std::optional<SDPSession> inUse = source.poll(std::nullopt, {}, kNow);
     REQUIRE(inUse);
 
     SUBCASE("of the same host, and back when that one is given up") {
         for (const int second : {30, 60, 90}) {
             announce(now, 2, second);
-            CHECK_FALSE(source.poll(inUse, false, kNow));
+            CHECK_FALSE(source.poll(inUse, {}, kNow));
         }
         announce(now, 2, 120);
-        const auto moved = source.poll(inUse, false, kNow);
+        const auto moved = source.poll(inUse, {}, kNow);
         REQUIRE(moved);
         CHECK(moved->connectionAddress == "239.1.1.3");
-        const auto fresh = source.poll(std::nullopt, false, kNow);
+        const auto fresh = source.poll(std::nullopt, {}, kNow);
         REQUIRE(fresh);
         CHECK(fresh->connectionAddress == "239.1.1.3");
 
@@ -179,13 +180,13 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         for (const int second : {180, 210, 240}) {
             announce(gone, 1, second);
             CHECK(book.sessions().size() == 2);  // it is there again
-            CHECK_FALSE(source.poll(moved, false, kNow));
+            CHECK_FALSE(source.poll(moved, {}, kNow));
         }
         announce(gone, 1, 270);
-        const auto back = source.poll(moved, false, kNow);
+        const auto back = source.poll(moved, {}, kNow);
         REQUIRE(back);
         CHECK(back->connectionAddress == "239.1.1.2");
-        CHECK_FALSE(source.poll(back, false, kNow));
+        CHECK_FALSE(source.poll(back, {}, kNow));
     }
     SUBCASE("and not while both are announced") {
         for (const int period : {30, 300}) {
@@ -195,10 +196,10 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
             for (int second = 0; second < 10 * period; second += period) {
                 announce(now, 2, second + period / 2);
                 REQUIRE(book.sessions().size() == 2);
-                CHECK_FALSE(source.poll(inUse, false, kNow));
+                CHECK_FALSE(source.poll(inUse, {}, kNow));
                 announce(gone, 1, second + period);
                 REQUIRE(book.sessions().size() == 2);
-                CHECK_FALSE(source.poll(inUse, false, kNow));
+                CHECK_FALSE(source.poll(inUse, {}, kNow));
             }
         }
     }
@@ -230,7 +231,7 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
                 announce(now, 2, 21);
             }
             REQUIRE(book.sessions().size() == 2);
-            const auto moved = source.poll(inUse, true, kNow);
+            const auto moved = source.poll(inUse, kHeard, kNow);
             REQUIRE(moved);
             CHECK(moved->connectionAddress == "239.1.1.4");
         }
@@ -240,17 +241,19 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         gone.sessionID = now.sessionID = 0;
         announce(gone, 1, -30);
         announce(gone, 1, 0);
+        const auto first = source.poll(std::nullopt, {}, kNow);
+        REQUIRE(first);
         for (int second = 30; second <= 150; second += 30) {
             announce(now, 2, second);
             REQUIRE(book.sessions().size() == 1);  // the same one, changed
             CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
         }
-        const auto moved = source.poll(inUse, true, kNow);
+        const auto moved = source.poll(first, kHeard, kNow);
         REQUIRE(moved);
         for (int second = 180; second <= 240; second += 30) {
             announce(gone, 1, second);
             CHECK(book.sessions().size() == 2);  // or two, for all it knows
-            CHECK_FALSE(source.poll(moved, true, kNow));
+            CHECK_FALSE(source.poll(moved, kHeard, kNow));
         }
         announce(gone, 1, 270);
         REQUIRE(book.sessions().size() == 1);
@@ -258,14 +261,28 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
     }
     SUBCASE("at once, when it is withdrawn") {
         announce(now, 2, 10);
-        CHECK_FALSE(source.poll(inUse, true, kNow));
+        CHECK_FALSE(source.poll(inUse, kHeard, kNow));
         SAPAnnouncement goodbye = announcementOf(gone, 1, 11);
         goodbye.isDeletion = true;
         list.withdraw(goodbye);
         book.read(list.current(goodbye.lastSeen));
-        const auto moved = source.poll(inUse, true, kNow);
+        // Unless it goes on being heard.
+        CHECK_FALSE(source.poll(inUse, kHeard, kNow));
+        const auto moved = source.poll(inUse, {}, kNow);
         REQUIRE(moved);
         CHECK(moved->connectionAddress == "239.1.1.3");
+    }
+    SUBCASE("at once, when its packets have stopped") {
+        const SinkAudio stopped{SinkAudio::State::Silent, kNow + std::chrono::seconds(5)};
+        CHECK_FALSE(source.poll(inUse, stopped, kNow));
+        announce(now, 2, 10);
+        CHECK_FALSE(source.poll(inUse, kHeard, kNow));
+        const auto moved = source.poll(inUse, stopped, kNow);
+        REQUIRE(moved);
+        CHECK(moved->connectionAddress == "239.1.1.3");
+        // And not back, though nothing comes from there and both are announced.
+        announce(gone, 1, 30);
+        CHECK_FALSE(source.poll(moved, stopped, kNow));
     }
     SUBCASE("which, once withdrawn, leaves nothing until the old one is heard again") {
         // The old one was left without a deletion: its group may be silent.
@@ -288,14 +305,14 @@ TEST_CASE("A stranger with the same name is not followed, and is told of") {
     SessionBook book("127.0.0.1");
     book.read(heard({announcedAs("Studio A", "239.1.1.2")}));
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
-    const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
+    const std::optional<SDPSession> inUse = source.poll(std::nullopt, {}, kNow);
     REQUIRE(inUse);
     book.read(heard({announcedAs("Studio A", "239.6.6.6", "198.51.100.9")}));
-    CHECK_FALSE(source.poll(inUse, true, kNow));
+    CHECK_FALSE(source.poll(inUse, kHeard, kNow));
     CHECK(source.note().find("198.51.100.9") != std::string::npos);
     // An announcement that is over leaves what is received as it is.
     book.read({});
-    CHECK_FALSE(source.poll(inUse, true, kNow));
+    CHECK_FALSE(source.poll(inUse, kHeard, kNow));
 }
 
 TEST_CASE("An announcement counts only from the host it names as its origin") {
@@ -324,7 +341,7 @@ TEST_CASE("An announcement counts only from the host it names as its origin") {
 
     // And whoever waits for it is told, rather than that nobody announces it.
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
-    CHECK_FALSE(source.poll(std::nullopt, false, kNow));
+    CHECK_FALSE(source.poll(std::nullopt, {}, kNow));
     CHECK(source.note() == "\"Studio A\" is announced by 198.51.100.9 and names 192.0.2.1 as its "
                            "origin: only that host's own announcement counts");
     CHECK(book.whyMissing("Studio B") == "no session \"Studio B\" announced yet");
@@ -362,7 +379,7 @@ TEST_CASE("A file is read, read again while nothing arrives, and refused with th
     DescriptionSource source(DescribedBy::File, path, nullptr);
     std::optional<SDPSession> got;
     auto now = kNow;
-    const auto poll = [&] { got = source.poll(std::nullopt, false, now); };
+    const auto poll = [&] { got = source.poll(std::nullopt, {}, now); };
     write("not a description\n");
     CHECK(within(5.0, poll, [&] { return !source.note().empty(); }));
     CHECK_FALSE(got);
@@ -379,7 +396,7 @@ TEST_CASE("A file is read, read again while nothing arrives, and refused with th
     // The same again is no change, and a stream that is heard does not ask.
     const auto inUse = got;
     now += DescriptionSource::kRetryEvery;
-    CHECK_FALSE(within(0.3, [&] { got = source.poll(inUse, false, now); },
+    CHECK_FALSE(within(0.3, [&] { got = source.poll(inUse, {}, now); },
                        [&] { return got.has_value(); }));
     std::remove(path);
 }

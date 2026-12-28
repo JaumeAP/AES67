@@ -9,6 +9,7 @@
 #include "Profiles/CompatibilityProfile.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/ProfileAdapter.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "RTP/RTPReceiver.h"
@@ -307,9 +308,16 @@ public:
     // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
     //
     // `beside` is what else the host announces under that name now
-    // (announcedBeside()): a stream that takes one of those stays with it.
-    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                                const std::vector<SDPSession>& beside = {});
+    // (announcedBeside()). Whether a stream leaves its session for another one
+    // of these is decided by SinkFollower, from the packets it gets: for that
+    // this is called at every announcement, repeats included.
+    size_t updateReceiveStreamsFromAnnouncement(const AnnouncedSession& announced,
+                                                std::vector<AnnouncedSession> beside = {});
+
+    /// The origin addresses of the receive streams that listen and get nothing
+    /// now. Without those that could not be moved: that is tried again at the
+    /// next announcement, and not every time somebody asks here.
+    std::vector<std::string> hostsOfSilentStreams() const;
 
     /// Points one receive stream at what `wanted` describes. It stays the same
     /// stream: its id, its name, its whole channel mapping, the interface it
@@ -451,6 +459,10 @@ private:
         /// Why it was last not moved, logged once for the same reason. For the
         /// log only: the move is tried again at the next announcement.
         std::string refusedMove;
+        SinkFollower follower;
+        /// At the last announcement there was one to go to, and it was refused.
+        bool couldNotFollow{false};
+        SinkAudio audio() const { return receiver ? receiver->audio() : SinkAudio{}; }
     };
 
     /// Points `managed` at what `sdp` describes, as repointReceiveStream()

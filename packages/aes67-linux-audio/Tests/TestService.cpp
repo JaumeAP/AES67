@@ -596,6 +596,34 @@ TEST_CASE("What was heard over SAP is kept when an adapter is put back with its 
     CHECK(stateOf(service.status().receivers, "Back") == "waiting");
 }
 
+TEST_CASE("A receiver whose packets stopped goes to the session its sender announces since") {
+    if (noMulticast()) return;
+    Bench bench;
+    ReceiverSettings back = receiver("Back", "Restarted", {{0, 0}});
+    back.describedBy = DescribedBy::Session;
+    bench.settings.receivers = {back};
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    tick();
+    const auto announce = [](const std::string& group, uint64_t id) {
+        SDPSession session =
+            describeSender(sender("Restarted", group, {0}), "127.0.0.1", 0, kGrandmaster, 1);
+        session.sessionID = id;
+        const std::string header{"\x20\x00\x12", 3};  // RFC 2974 sec 6
+        sendToGroup(0xEFFFFFFF, 9875,
+                    header + static_cast<char>(id) + std::string{"\x7F\x00\x00\x01", 4} +
+                        SDPParser::generate(session));
+    };
+    const auto receivesFrom = [&](const std::string& group) {
+        return service.status().receivers[0].address.find(group) != std::string::npos;
+    };
+    announce("239.255.80.24", 71);
+    REQUIRE(within(3.0, tick, [&] { return receivesFrom("239.255.80.24"); }));
+    announce("239.255.80.25", 72);
+    CHECK_FALSE(within(3.0, tick, [&] { return receivesFrom("239.255.80.25"); }));
+    CHECK(within(6.0, tick, [&] { return receivesFrom("239.255.80.25"); }));
+}
+
 TEST_CASE("An adapter that is put back is another interface, whatever its address") {
     Bench bench;
     const auto one = sender("One", "239.255.80.19", {0});

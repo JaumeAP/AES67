@@ -759,9 +759,23 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
 }
 
 
-size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
-                                                           const std::vector<SDPSession>& beside) {
+std::vector<std::string> StreamManager::hostsOfSilentStreams() const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    std::vector<std::string> hosts;
+    for (const auto& [id, s] : streams_) {
+        const SinkAudio::State state = s.audio().state;
+        if (!s.isTransmit && !s.couldNotFollow &&
+            (state == SinkAudio::State::Silent || state == SinkAudio::State::Waiting)) {
+            hosts.push_back(s.sdp.originAddress);
+        }
+    }
+    return hosts;
+}
+
+size_t StreamManager::updateReceiveStreamsFromAnnouncement(const AnnouncedSession& announced,
+                                                           std::vector<AnnouncedSession> beside) {
     if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
+    beside.push_back(announced);
 
     // Matched and moved under one lock: a controller's patch in between would
     // be undone by what was decided before it.
@@ -781,9 +795,12 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
                            announced.sessionName.c_str(), announced.originAddress.c_str(),
                            s.sdp.sessionName.c_str(), s.sdp.originAddress.c_str());
             }
-            if (d == SinkFollowDecision::Follow && !isAmong(s.sdp, beside) &&
-                moveReceiver(pair.first, s, asFollowedBy(s.sdp, announced))) {
+            s.couldNotFollow = false;
+            for (const SDPSession& next : s.follower.next(s.sdp, beside, s.audio())) {
+                s.couldNotFollow = !moveReceiver(pair.first, s, next);
+                if (s.couldNotFollow) continue;
                 moved.push_back(s.info);
+                break;
             }
         }
     }
@@ -799,6 +816,7 @@ bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& w
     const auto it = streams_.find(id);
     if (it == streams_.end() || it->second.isTransmit) return false;
     if (!moveReceiver(id, it->second, wanted)) return false;
+    it->second.follower = SinkFollower::pointedByHand();
 
     const StreamInfo changed = it->second.info;
     lock.unlock();   // see addStream

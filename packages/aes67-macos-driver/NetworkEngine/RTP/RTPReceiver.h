@@ -8,6 +8,7 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
 #include "NetworkEngine/RTP/PlayoutSchedule.h"
@@ -84,6 +85,11 @@ public:
 
     // Get time since last packet (milliseconds)
     int64_t getTimeSinceLastPacket() const;
+
+    /// What its packets say about the session, for SinkFollower. Only those it
+    /// takes count: of the right payload type, and from a sender the source
+    /// filter lets in.
+    SinkAudio audio() const;
 
     //
     // Configuration
@@ -195,6 +201,13 @@ private:
     // Connection state
     std::atomic<bool> connected_{false};
     std::atomic<int64_t> lastPacketTimeNs_{0};
+    /// Since when a packet would have been counted: start(), or a reset of the
+    /// statistics, which forgets the last one.
+    std::atomic<int64_t> listeningSinceNs_{0};
+
+    /// How often the group is joined again. See receiveLoop().
+    static constexpr std::chrono::seconds kRejoinEvery{5};
+    static_assert(kSinkSilentAfter > kRejoinEvery);
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;

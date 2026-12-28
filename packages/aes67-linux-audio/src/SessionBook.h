@@ -11,6 +11,7 @@
 
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/SinkFollow.h"
 
 #include <chrono>
 #include <map>
@@ -44,7 +45,7 @@ public:
     /// when it came from the host it names as its origin.
     void read(const std::vector<SAPAnnouncement>& heard);
 
-    const std::vector<SDPSession>& sessions() const { return sessions_; }
+    const std::vector<AnnouncedSession>& sessions() const { return sessions_; }
 
     /// Why there is no session of this name.
     std::string whyMissing(const std::string& name) const;
@@ -62,7 +63,7 @@ private:
         std::string refusal;  ///< why there is none
     };
     std::map<std::string, Reading> read_;
-    std::vector<SDPSession> sessions_;
+    std::vector<AnnouncedSession> sessions_;
 
     /// Announced, and not taken.
     struct Refused {

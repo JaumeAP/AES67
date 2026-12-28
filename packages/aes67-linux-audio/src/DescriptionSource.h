@@ -8,6 +8,7 @@
 #pragma once
 
 #include "Driver/SDPParser.h"
+#include "NetworkEngine/SinkFollow.h"
 #include "SessionBook.h"
 #include "Settings.h"
 
@@ -30,16 +31,18 @@ public:
     DescriptionSource(DescribedBy kind, std::string source, const SessionBook* book);
 
     /// A description to change to, or nothing while the one in use stands.
-    /// `inUse` is that one, if there is one, and `heard` whether its packets
-    /// arrive: a file or a URL is only read again while they do not.
-    std::optional<SDPSession> poll(const std::optional<SDPSession>& inUse, bool heard,
+    /// `inUse` is that one, if there is one, and `audio` what its packets say: a
+    /// file or a URL is only read again while none arrive, and a session's name
+    /// may be that of several (SinkFollower).
+    std::optional<SDPSession> poll(const std::optional<SDPSession>& inUse, const SinkAudio& audio,
                                    Clock::time_point now);
 
     /// Why there is nothing, or nothing new.
     const std::string& note() const { return note_; }
 
 private:
-    std::optional<SDPSession> fromAnnounced(const std::optional<SDPSession>& inUse);
+    std::optional<SDPSession> fromAnnounced(const std::optional<SDPSession>& inUse,
+                                            const SinkAudio& audio);
     std::optional<SDPSession> fromFetch(const std::optional<SDPSession>& inUse, bool heard,
                                         Clock::time_point now);
 
@@ -52,6 +55,7 @@ private:
     DescribedBy kind_;
     std::string source_;
     const SessionBook* book_;
+    SinkFollower follower_;
     std::string note_;
     Clock::time_point nextFetch_{};
     std::future<Fetched> fetching_;

@@ -9,8 +9,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
-#include "NetworkEngine/Discovery/AnnouncedBeside.h"
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
+#include "NetworkEngine/Discovery/FollowAnnounced.h"
 #include "NetworkEngine/Discovery/SAPSessionList.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/StreamManager.h"
@@ -332,8 +332,9 @@ TEST_CASE("Sinks Of One Source Have All Moved When The First Is Reported") {
 namespace {
 
 /// One host that announces sessions called "Mix", the n-th at 239.69.6.<n>, and
-/// sinks that follow them as the driver has them do: what is news of what SAP
-/// brings moves them. When that is, is in TestSAPSessionList.
+/// sinks that follow them as the driver has them do. What is announced, and until
+/// when, is in TestSAPSessionList. None of them listens, so there are no packets
+/// to judge by: with them, it is in TestSinkFollow and TestSinkRepointNetwork.
 class MixPlant {
 public:
     MixPlant() { fixture_.manager.setAutoSave(false); }
@@ -354,8 +355,9 @@ public:
     }
 
     void announce(int session, int second) {
-        const SAPAnnouncement heard = packet(session, second, false);
-        if (list_.take(heard)) act(heard);
+        SAPAnnouncement heard = packet(session, second, false);
+        heard.isRepeat = !list_.take(heard);
+        act(heard);
     }
 
     void withdraw(int session, int second) {
@@ -383,11 +385,8 @@ private:
     }
 
     void act(const SAPAnnouncement& told) {
-        if (told.isDeletion) return;
-        const auto parsed = SDPParser::parseString(told.sessionDescription);
-        REQUIRE(parsed);
-        fixture_.manager.updateReceiveStreamsFromAnnouncement(
-            *parsed, announcedBeside(told, list_.current(now_)));
+        followAnnouncement(fixture_.manager, told, list_.current(now_));
+        CHECK(followForSilentStreams(fixture_.manager, list_.current(now_)) == 0);
     }
 
     ManagerFixture fixture_;
@@ -430,14 +429,35 @@ TEST_CASE("A Sink Stays With Its Session While That Is Announced, And Then Goes 
     }
 }
 
-TEST_CASE("A Sink That Takes Nothing That Is Announced Goes To The First Of Its Name") {
-    // Saved before its sender was restarted under another id.
+TEST_CASE("Sinks That Do Not Listen Yet Are Not Taken By The First Session Heard") {
+    // When the driver starts: each one's own may be announced a moment later.
     MixPlant plant;
-    plant.addSink(9);
-    plant.announce(1, 0);
-    CHECK(plant.sinks() == Sinks{1});
-    plant.announce(2, 1);
-    CHECK(plant.sinks() == Sinks{1});
+    for (const int session : {1, 2, 3}) plant.addSink(session);
+    for (int second = 0; second < 600; second += 30) {
+        for (const int session : {2, 3, 1}) {
+            plant.announce(session, second + session);
+            CHECK(plant.sinks() == Sinks{1, 2, 3});
+        }
+    }
+    plant.withdraw(3, 600);
+    CHECK(plant.sinks()[2] != 3);
+}
+
+TEST_CASE("Only The Host A Session Names As Its Origin Moves A Sink") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession session = createTestSDP("Mix", 5004, 2, 48000);
+    session.originAddress = "192.168.1.50";
+    session.sessionID = 7;
+    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
+    session.connectionAddress = "239.69.6.9";
+    SAPAnnouncement heard;
+    heard.sessionDescription = SDPParser::generate(session);
+    heard.sessionName = "Mix";
+    heard.sourceAddress = "192.168.1.66";
+    CHECK(followAnnouncement(fixture.manager, heard, {heard}) == 0);
+    heard.sourceAddress = "192.168.1.50";
+    CHECK(followAnnouncement(fixture.manager, heard, {heard}) == 1);
 }
 
 TEST_CASE("A Gap In What This Host Hears Moves No Sink") {

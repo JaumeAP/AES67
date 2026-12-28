@@ -1,7 +1,6 @@
 #include "DescriptionSource.h"
 
 #include "NetworkEngine/Discovery/SDPFetcher.h"
-#include "NetworkEngine/SinkFollow.h"
 
 #include <utility>
 
@@ -11,41 +10,31 @@ DescriptionSource::DescriptionSource(DescribedBy kind, std::string source, const
     : kind_(kind), source_(std::move(source)), book_(book) {}
 
 std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession>& inUse,
-                                                  bool heard, Clock::time_point now) {
-    return kind_ == DescribedBy::Session ? fromAnnounced(inUse) : fromFetch(inUse, heard, now);
+                                                  const SinkAudio& audio, Clock::time_point now) {
+    if (kind_ == DescribedBy::Session) return fromAnnounced(inUse, audio);
+    return fromFetch(inUse, audio.state == SinkAudio::State::Arriving, now);
 }
 
-std::optional<SDPSession> DescriptionSource::fromAnnounced(
-    const std::optional<SDPSession>& inUse) {
+std::optional<SDPSession> DescriptionSource::fromAnnounced(const std::optional<SDPSession>& inUse,
+                                                           const SinkAudio& audio) {
     note_.clear();
-    // The rules the driver's own receive streams follow by. What is in use may
-    // not be the first of its name that is announced.
-    if (inUse && isAmong(*inUse, book_->sessions())) return std::nullopt;
-    const SDPSession* next = nullptr;
-    for (const SDPSession& session : book_->sessions()) {
-        if (!inUse) {
+    if (!inUse) {
+        for (const SDPSession& session : book_->sessions()) {
             if (session.sessionName == source_) return session;
-            continue;
         }
-        switch (evaluateSinkFollow(*inUse, session)) {
-            case SinkFollowDecision::Follow: {
-                // The session itself, changed, before another one of its name.
-                const bool isItself = session.sessionID != 0 && sameOrigin(*inUse, session);
-                if (next == nullptr || isItself) next = &session;
-                break;
-            }
-            case SinkFollowDecision::Unchanged:
-                break;
-            case SinkFollowDecision::OtherOrigin:
-                note_ = "a session of this name is announced by " + session.originAddress +
-                        " as well, which is not where this one came from";
-                break;
-            case SinkFollowDecision::NotBound:
-                break;
+        note_ = book_->whyMissing(source_);
+        return std::nullopt;
+    }
+    // The rules the driver's own receive streams follow by.
+    const std::vector<SDPSession> next = follower_.next(*inUse, book_->sessions(), audio);
+    if (!next.empty()) return next.front();
+    if (isAmong(*inUse, book_->sessions())) return std::nullopt;
+    for (const SDPSession& session : book_->sessions()) {
+        if (evaluateSinkFollow(*inUse, session) == SinkFollowDecision::OtherOrigin) {
+            note_ = "a session of this name is announced by " + session.originAddress +
+                    " as well, which is not where this one came from";
         }
     }
-    if (next != nullptr) return asFollowedBy(*inUse, *next);
-    if (!inUse) note_ = book_->whyMissing(source_);
     return std::nullopt;
 }
 

@@ -230,6 +230,208 @@ TEST_CASE("Only A Made-Up Name Lets A Nameless Session In") {
     CHECK(evaluateSinkFollow(stored, announced) == SFD::NotBound);
 }
 
+namespace {
+
+using State = SinkAudio::State;
+
+SinkAudio::TimePoint at(int second) {
+    return SinkAudio::TimePoint{} + std::chrono::seconds(1000 + second);
+}
+
+/// The n-th session called "Mix" of one host, last announced at that second.
+AnnouncedSession mix(int session, int second = 0) {
+    SDPSession made = createTestSDP("Mix", 5004, 2, 48000);
+    made.sessionID = static_cast<uint64_t>(100 + session);
+    made.connectionAddress = "239.69.6." + std::to_string(session);
+    return {made, at(second)};
+}
+
+SinkAudio silentSince(int second) { return {State::Silent, at(second)}; }
+
+/// Where the sink goes first, "" when it stays.
+std::string goes(SinkFollower& follower, const SDPSession& stored,
+                 const std::vector<AnnouncedSession>& announced, const SinkAudio& audio) {
+    const std::vector<SDPSession> next = follower.next(stored, announced, audio);
+    return next.empty() ? "" : next.front().connectionAddress;
+}
+
+const std::vector<State> kStates{State::NotListening, State::Waiting, State::Arriving,
+                                 State::Silent};
+
+} // namespace
+
+TEST_CASE("What The Packets Say") {
+    const int limit = static_cast<int>(kSinkSilentAfter.count());
+    CHECK(SinkAudio::at(at(100), std::nullopt, std::nullopt).state == State::NotListening);
+    // Packets of the last time it listened say nothing about now.
+    CHECK(SinkAudio::at(at(100), std::nullopt, at(100)).state == State::NotListening);
+    CHECK(SinkAudio::at(at(100), at(99), at(10)).state == State::Waiting);
+
+    CHECK(SinkAudio::at(at(limit - 1), at(0), std::nullopt).state == State::Waiting);
+    CHECK(SinkAudio::at(at(limit), at(0), std::nullopt).state == State::Silent);
+    CHECK(SinkAudio::at(at(limit), at(0), std::nullopt).silentSince == at(0));
+
+    CHECK(SinkAudio::at(at(50), at(0), at(50)).state == State::Arriving);
+    CHECK(SinkAudio::at(at(50) + kSinkHeardFor, at(0), at(50)).state == State::Waiting);
+    CHECK(SinkAudio::at(at(50 + limit - 1), at(0), at(50)).state == State::Waiting);
+    CHECK(SinkAudio::at(at(50 + limit), at(0), at(50)).state == State::Silent);
+    CHECK(SinkAudio::at(at(50 + limit), at(0), at(50)).silentSince == at(50));
+}
+
+TEST_CASE("A Sink That Hears Its Own Session Does Not Go To Another") {
+    for (const bool isListed : {true, false}) {
+        CAPTURE(isListed);
+        for (const State state : {State::Waiting, State::Arriving}) {
+            SinkFollower follower;
+            std::vector<AnnouncedSession> announced{mix(2, 10)};
+            if (isListed) announced.push_back(mix(1, 5));
+            CHECK(goes(follower, mix(1), announced, {state, {}}).empty());
+        }
+    }
+}
+
+TEST_CASE("A Sink Whose Session Is Silent Goes To The Other One At Once") {
+    SinkFollower follower;
+    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 20)}, silentSince(10)) == "239.69.6.2");
+}
+
+TEST_CASE("Of Several The One Heard Last Is The First To Try") {
+    SinkFollower follower;
+    const auto next =
+        follower.next(mix(1), {mix(1, 0), mix(3, 40), mix(4, 20), mix(2, 30)}, silentSince(10));
+    REQUIRE(next.size() == 3);
+    CHECK(next[0].connectionAddress == "239.69.6.3");
+    CHECK(next[1].connectionAddress == "239.69.6.2");
+    CHECK(next[2].connectionAddress == "239.69.6.4");
+}
+
+TEST_CASE("Nothing Heard Since The Audio Stopped Is This Host's Silence") {
+    // A cable that was pulled out: neither packets nor announcements.
+    SinkFollower follower;
+    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 9)}, silentSince(10)).empty());
+    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 11)}, silentSince(10)) == "239.69.6.2");
+}
+
+TEST_CASE("Two Silent Sessions Do Not Pass A Sink To And Fro") {
+    SinkFollower follower;
+    REQUIRE(goes(follower, mix(1), {mix(1, 11), mix(2, 12)}, silentSince(10)) == "239.69.6.2");
+    CHECK(goes(follower, mix(2), {mix(1, 11), mix(2, 12)}, {State::Waiting, {}}).empty());
+    for (int second = 30; second < 300; second += 30) {
+        CAPTURE(second);
+        CHECK(goes(follower, mix(2), {mix(1, second), mix(2, second)}, silentSince(13)).empty());
+    }
+    SUBCASE("until another one is announced") {
+        CHECK(goes(follower, mix(2), {mix(1, 300), mix(2, 300), mix(3, 301)}, silentSince(13)) ==
+              "239.69.6.3");
+        CHECK(goes(follower, mix(3), {mix(1, 330), mix(2, 330), mix(3, 330)}, silentSince(302))
+                  .empty());
+    }
+    SUBCASE("until the first one is another now") {
+        AnnouncedSession changed = mix(1, 301);
+        changed.port = 5010;
+        CHECK(goes(follower, mix(2), {changed, mix(2, 300)}, silentSince(13)) == "239.69.6.1");
+    }
+    SUBCASE("until the first one ended and is there again") {
+        CHECK(goes(follower, mix(2), {mix(2, 300)}, silentSince(13)).empty());
+        CHECK(goes(follower, mix(2), {mix(1, 330), mix(2, 330)}, silentSince(13)) == "239.69.6.1");
+    }
+    SUBCASE("until packets have come") {
+        CHECK(goes(follower, mix(2), {mix(1, 300), mix(2, 300)}, {State::Arriving, {}}).empty());
+        CHECK(goes(follower, mix(2), {mix(1, 330), mix(2, 330)}, silentSince(320)) ==
+              "239.69.6.1");
+    }
+}
+
+TEST_CASE("A Silent Sink Whose Session Is Not Announced Takes What Is") {
+    // Saved before its sender was restarted under another id, which was
+    // announced before the sink began to listen.
+    SinkFollower restored;
+    CHECK(goes(restored, mix(1), {mix(2, 5)}, {State::Waiting, {}}).empty());
+    CHECK(goes(restored, mix(1), {mix(2, 5)}, silentSince(10)) == "239.69.6.2");
+    // Also what it left.
+    SinkFollower follower;
+    REQUIRE(goes(follower, mix(1), {mix(1, 11), mix(2, 12)}, silentSince(10)) == "239.69.6.2");
+    CHECK(goes(follower, mix(2), {mix(1, 11)}, silentSince(20)) == "239.69.6.1");
+}
+
+TEST_CASE("A Sink Without Packets To Judge By Goes By The Announcements") {
+    for (const State state : {State::NotListening, State::Waiting}) {
+        SinkFollower follower;
+        // Its own may only not have been heard yet.
+        CHECK(goes(follower, mix(1), {mix(2, 1)}, {state, {}}).empty());
+        CHECK(goes(follower, mix(1), {mix(1, 2), mix(2, 1)}, {state, {}}).empty());
+        // It was, and ended. While its packets arrive that is not the end.
+        CHECK(goes(follower, mix(1), {mix(2, 1)}, {State::Arriving, {}}).empty());
+        CHECK(goes(follower, mix(1), {mix(2, 1)}, {state, {}}) == "239.69.6.2");
+    }
+}
+
+TEST_CASE("A Session That Changed Is Followed Whatever Arrives") {
+    AnnouncedSession changed = mix(1);
+    changed.connectionAddress = "239.69.6.9";
+    for (const State state : kStates) {
+        SinkFollower follower;
+        const auto next = follower.next(mix(1), {mix(2, 50), changed}, {state, {}});
+        REQUIRE(next.size() == 1);   // nor another one, when it cannot be
+        CHECK(next[0].connectionAddress == "239.69.6.9");
+    }
+}
+
+TEST_CASE("Packets For Two Sessions Of One Address Do Not Tell Which Is There") {
+    // Restarted with another id and rate on the group it had.
+    AnnouncedSession faster = mix(2);
+    faster.connectionAddress = mix(1).connectionAddress;
+    faster.sampleRate = 96000;
+    SinkFollower follower;
+    CHECK(follower.next(mix(1), {mix(1), faster}, {State::Arriving, {}}).empty());
+    CHECK(follower.next(mix(1), {faster}, {State::Arriving, {}}).size() == 1);
+}
+
+TEST_CASE("A Unicast Session Is Judged By Its Packets Like Any Other") {
+    AnnouncedSession own = mix(1, 0);
+    own.connectionAddress = "192.168.1.20";
+    AnnouncedSession other = mix(2, 20);
+    other.connectionAddress = "192.168.1.20";
+    other.port = 5010;
+    SinkFollower follower;
+    CHECK(follower.next(own, {own, other}, {State::Arriving, {}}).empty());
+    CHECK(follower.next(own, {other}, {State::Arriving, {}}).empty());
+    CHECK(follower.next(own, {own, other}, silentSince(10)).size() == 1);
+}
+
+TEST_CASE("A Sink Somebody Pointed At A Silent Session Stays There") {
+    SinkFollower follower = SinkFollower::pointedByHand();
+    CHECK(goes(follower, mix(1), {mix(1, 30), mix(2, 30)}, silentSince(10)).empty());
+    CHECK(goes(follower, mix(1), {mix(1, 60), mix(2, 60)}, silentSince(10)).empty());
+    CHECK(goes(follower, mix(1), {mix(1, 60), mix(2, 60), mix(3, 61)}, silentSince(10)) ==
+          "239.69.6.3");
+}
+
+TEST_CASE("The Source A Controller Chose Goes Along To The Other Session") {
+    SDPSession stored = mix(1);
+    stored.hearOnly("10.0.0.20");
+    stored.sourceChosen = true;
+    AnnouncedSession changed = mix(1);
+    changed.port = 5010;
+    for (const AnnouncedSession& other : {mix(2, 20), changed}) {
+        SinkFollower follower;
+        const auto next = follower.next(stored, {other}, silentSince(10));
+        REQUIRE(next.size() == 1);
+        CHECK(next[0].sourceAddress == "10.0.0.20");
+        CHECK(next[0].sourceChosen);
+    }
+}
+
+TEST_CASE("Sessions Of Another Name Or Host Are Nothing To A Silent Sink") {
+    AnnouncedSession named = mix(2, 20);
+    named.sessionName = "Other";
+    AnnouncedSession stranger = mix(3, 20);
+    stranger.originAddress = "192.168.1.66";
+    SinkFollower follower;
+    CHECK(follower.next(mix(1), {named, stranger}, silentSince(10)).empty());
+    CHECK(follower.next(mix(1), {}, silentSince(10)).empty());
+}
+
 TEST_CASE("A Sink Saved From The Second Leg Of A Pair Follows Its Source") {
     // Files from before the parser chose the first leg of a redundant pair
     // (RFC 7104) hold the second one's port and source, and no filter list.

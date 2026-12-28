@@ -1,7 +1,5 @@
 #include "SessionBook.h"
 
-#include "NetworkEngine/SinkFollow.h"
-
 namespace AES67::LinuxAudio {
 
 void SessionBook::tick(Clock::time_point now) {
@@ -38,7 +36,7 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
         if (!session) {
             refused_.push_back({one.sessionName, "cannot be used: " + refusal});
         } else if (isFromItsOrigin(*session, one.sourceAddress)) {
-            sessions_.push_back(*session);
+            sessions_.emplace_back(*session, one.lastSeen);
         } else {
             const std::string& origin = session->originAddress;
             refused_.push_back({session->sessionName,
