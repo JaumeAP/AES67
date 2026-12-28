@@ -6,7 +6,10 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(aes67_linux_audio VERSION 0.1.0 LANGUAGES CXX)
+# The driver's number, as one release carries both packages.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver/VERSION.txt" _release LIMIT_COUNT 1)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" _release "${_release}")
+project(aes67_linux_audio VERSION ${_release} LANGUAGES CXX)
 
 # Instrumentation, once for the whole tree: see aes67-linux-ptpd.
 #
