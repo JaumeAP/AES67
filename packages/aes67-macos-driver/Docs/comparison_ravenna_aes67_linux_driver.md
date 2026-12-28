@@ -45,8 +45,8 @@ since this comparison was written:
   session, add it as a stream, no retyping.
 
 The listener itself gained the two things it lacked: sessions now carry a
-`lastSeen` stamp and expire (`kSessionTimeout`, 300 s — their
-ten-missed-announcements rule at the usual 30 s interval), and SAP
+`lastSeen` stamp and expire (`SAPSessionTimeout`: ten announcement periods or
+one hour, whichever is the greater, RFC 2974 §4), and SAP
 **deletion** packets are honoured instead of silently discarded, so an
 announcer's explicit goodbye takes effect immediately rather than after
 the timeout. Repeats refresh the entry rather than being treated as new

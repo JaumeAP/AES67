@@ -88,13 +88,10 @@ struct DiscoveredSessionEntry {
 
 class SessionDirectory {
 public:
-    /// How long a session may go unrefreshed before it is dropped.
-    ///
-    /// The same 300 s SAPListener uses, and for the same reason: announcers
-    /// repeat on their own schedule, ten missed announcements is the rule the
-    /// AES67 Linux daemon applies, and a listener cannot know the interval.
-    /// An RTSP session is re-checked by its browser rather than announced, so
-    /// it ages out the same way when the browser stops seeing the service.
+    /// How long a session that nobody announces may go unrefreshed before it is
+    /// dropped: one known over RTSP only, which is asked again every
+    /// RTSPSessionDiscovery::kRefreshInterval for as long as its service is
+    /// registered. One heard over SAP has the time of SAPSessionTimeout.
     static constexpr std::chrono::seconds kSessionTimeout{300};
 
     /// How long the host that announces a session has to be silent before
@@ -139,7 +136,7 @@ public:
     /// An announcement from another host than the listed one, a repeat too, may
     /// do nothing, count as the listed host's, or take the whole entry: see the
     /// table of TestSessionDirectory.cpp. `now` is a parameter so the ageing
-    /// can be tested without waiting five minutes.
+    /// can be tested without waiting an hour.
     void offer(const DiscoveredSessionEntry& entry,
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 

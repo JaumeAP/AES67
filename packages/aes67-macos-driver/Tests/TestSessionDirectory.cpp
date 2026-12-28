@@ -139,7 +139,7 @@ TEST_CASE("Another host's announcement does not change what the origin's said") 
     CHECK(directory.sessions(begun).front().sourceAddress == "192.168.1.50");
     CHECK(directory.sessions(begun).front().sessionDescription == kSdp);
     // Nor does it keep a session alive that its sender no longer announces.
-    CHECK(directory.sessions(begun + std::chrono::seconds(301)).empty());
+    CHECK(directory.sessions(begun + std::chrono::seconds(3601)).empty());
 
     // Nor once the session was described over RTSP, at another address of its
     // sender's than the o= line names.
@@ -152,7 +152,7 @@ TEST_CASE("Another host's announcement does not change what the origin's said") 
     CHECK(directory.sessions(begun).front().sourceAddress == "192.168.2.50");
     directory.offer(entry(kSdp, DiscoverySource::SAP), begun);
     CHECK(directory.sessions(begun).front().sourceAddress == "192.168.1.50");
-    CHECK(directory.sessions(begun + std::chrono::seconds(301)).empty());
+    CHECK(directory.sessions(begun + std::chrono::seconds(3601)).empty());
 
     // Heard first, it stands until the origin itself is heard.
     directory.offer(copied);
@@ -289,10 +289,10 @@ TEST_CASE("Sessions whose senders chose no id are told apart by where they are")
         CHECK(directory.size() == 2);
     }
     SUBCASE("one that changes its group: the one it was goes in its time") {
-        for (int second = 30; second <= 330; second += 30) {
+        for (int second = 30; second <= 3630; second += 30) {
             directory.offer(withoutId("239.69.0.2", "192.168.1.50"), after(second));
         }
-        const auto listed = directory.sessions(after(330));
+        const auto listed = directory.sessions(after(3630));
         REQUIRE(listed.size() == 1);
         CHECK(listed.front().multicastAddress == "239.69.0.2");
     }
@@ -446,8 +446,9 @@ TEST_CASE("A repeat keeps a session and does not take its description back") {
 
     // Of a session that is not listed any more, or never was, it is all there
     // is to go by.
-    directory.offer(repeat, start + std::chrono::seconds(501));
-    CHECK(directory.sessions(start + std::chrono::seconds(501)).front().sessionDescription == kSdp);
+    directory.offer(repeat, start + std::chrono::seconds(3801));
+    CHECK(directory.sessions(start + std::chrono::seconds(3801)).front().sessionDescription ==
+          kSdp);
 }
 
 TEST_CASE("What has expired does not refuse who is heard now") {
@@ -456,19 +457,42 @@ TEST_CASE("What has expired does not refuse who is heard now") {
     elsewhere.sourceAddress = "192.168.1.51";
     SessionDirectory directory;
     directory.offer(entry(kSdp, DiscoverySource::SAP), start);
-    directory.offer(elsewhere, start + std::chrono::seconds(301));
-    const auto listed = directory.sessions(start + std::chrono::seconds(301));
+    directory.offer(elsewhere, start + std::chrono::seconds(3601));
+    const auto listed = directory.sessions(start + std::chrono::seconds(3601));
     REQUIRE(listed.size() == 1);
     CHECK(listed.front().sourceAddress == "192.168.1.51");
 }
 
 TEST_CASE("A session that stops being refreshed is swept") {
-    SessionDirectory directory;
     const auto start = std::chrono::steady_clock::now();
-    directory.offer(entry(kSdp, DiscoverySource::SAP), start);
-
-    CHECK(directory.sessions(start + std::chrono::seconds(299)).size() == 1);
-    CHECK(directory.sessions(start + std::chrono::seconds(301)).empty());
+    const auto listed = [start](const SessionDirectory& directory, int second) {
+        return directory.sessions(start + std::chrono::seconds(second)).size();
+    };
+    SUBCASE("heard over SAP, after the hour of RFC 2974 sec 4") {
+        SessionDirectory directory;
+        directory.offer(entry(kSdp, DiscoverySource::SAP), start);
+        CHECK(listed(directory, 3600) == 1);
+        CHECK(listed(directory, 3601) == 0);
+    }
+    SUBCASE("in a large plant, after ten times the period of sec 3.1") {
+        // 400 packets of 1000 bytes, 24 of them before the description: at
+        // 4000 bit/s a period is 800 s.
+        SessionDirectory directory;
+        DiscoveredSessionEntry one = entry(kSdp, DiscoverySource::SAP);
+        one.sessionDescription.resize(976, 'x');
+        for (int i = 0; i < 400; ++i) {
+            one.identity = "session " + std::to_string(i);
+            directory.offer(one, start);
+        }
+        CHECK(listed(directory, 8000) == 400);
+        CHECK(listed(directory, 8001) == 0);
+    }
+    SUBCASE("known over RTSP only, which nobody announces, after five minutes") {
+        SessionDirectory directory;
+        directory.offer(entry(kSdp, DiscoverySource::RTSP), start);
+        CHECK(listed(directory, 300) == 1);
+        CHECK(listed(directory, 301) == 0);
+    }
 }
 
 TEST_CASE("A plant of 250 sessions is listed whole") {
@@ -519,7 +543,7 @@ TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out"
     directory.offer(entry(kSdp, DiscoverySource::SAP, "Later"), start);
     DiscoveredSessionEntry late = entry(kSdp, DiscoverySource::SAP, "Late");
     late.identity = "late";
-    directory.offer(late, start + std::chrono::seconds(303));
+    directory.offer(late, start + std::chrono::seconds(4000));
     CHECK(directory.size() == 1);
 }
 
@@ -529,10 +553,10 @@ TEST_CASE("A refresh from either route keeps a session alive") {
     directory.offer(entry(kSdp, DiscoverySource::SAP), start);
     directory.offer(entry(kSdp, DiscoverySource::RTSP), start + std::chrono::seconds(200));
 
-    // Refreshed at 200 s, so at 450 s it is still inside the timeout the
+    // Refreshed at 200 s, so at 3800 s it is still inside the timeout the
     // second sighting started.
-    CHECK(directory.sessions(start + std::chrono::seconds(450)).size() == 1);
-    CHECK(directory.sessions(start + std::chrono::seconds(550)).empty());
+    CHECK(directory.sessions(start + std::chrono::seconds(3800)).size() == 1);
+    CHECK(directory.sessions(start + std::chrono::seconds(3801)).empty());
 }
 
 TEST_CASE("A discoverer that knows a session is gone can say so") {

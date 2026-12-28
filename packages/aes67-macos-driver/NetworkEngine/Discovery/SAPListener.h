@@ -27,13 +27,13 @@ struct SAPAnnouncement {
 
     /// When this session was last announced. A SAP announcer repeats
     /// itself indefinitely, so an entry that stops being refreshed means
-    /// the sender is gone — see SAPListener::kSessionTimeout.
+    /// the sender is gone — see SAPSessionTimeout.
     std::chrono::steady_clock::time_point lastSeen;
 
     /// True for a SAP deletion packet (RFC 2974 type bit set) — the
     /// announcer saying this session is finished. Never appears in
     /// getDiscoveredStreams(); the listener acts on it by removing the
-    /// matching session instead of waiting out kSessionTimeout.
+    /// matching session instead of waiting out its timeout.
     bool isDeletion{false};
 
     /// True in a callback for what the session's host said last, said again:
@@ -80,20 +80,6 @@ using SAPAnnouncementCallback = std::function<void(const SAPAnnouncement&)>;
 
 class SAPListener {
 public:
-    /// How long a session may go un-announced before it's dropped from
-    /// getDiscoveredStreams().
-    ///
-    /// RFC 2974 announcers repeat on an interval derived from the
-    /// announcement bandwidth, with 30 s the usual result in practice, and
-    /// the AES67 Linux daemon (see
-    /// Docs/comparison_ravenna_aes67_linux_driver.md) drops a remote
-    /// source after ten missed announcements. 300 s is that same rule at
-    /// the usual interval: tolerant of a few lost packets, but a list that
-    /// still reflects what is actually on the network. A listener can't
-    /// know the announcer's own interval, so this is a fixed timeout
-    /// rather than a computed one.
-    static constexpr std::chrono::seconds kSessionTimeout{300};
-
     SAPListener();
     ~SAPListener();
     

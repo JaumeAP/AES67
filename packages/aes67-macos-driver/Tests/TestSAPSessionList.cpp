@@ -86,8 +86,8 @@ TEST_CASE("A repeat is what the host said last, said again") {
     }
     SUBCASE("after its time was over") {
         CHECK(list.take(heard(0, 1, sdp(1))));
-        CHECK_FALSE(list.take(heard(300, 1, sdp(1))));
-        CHECK(list.take(heard(601, 1, sdp(1))));
+        CHECK_FALSE(list.take(heard(3600, 1, sdp(1))));
+        CHECK(list.take(heard(7201, 1, sdp(1))));
     }
     SUBCASE("another session of the same host changes nothing") {
         CHECK(list.take(heard(0, 1, sdp(1))));
@@ -131,11 +131,37 @@ TEST_CASE("With a session id of 0, going back is noticed when the change is over
     SAPSessionList list;
     CHECK(list.take(heard(0, 1, sdp(1, "0"))));
     CHECK(list.take(heard(30, 2, sdp(9, "0"))));
-    for (int second = 60; second <= 330; second += 30) {
+    for (int second = 60; second <= 3630; second += 30) {
         CHECK_FALSE(list.take(heard(second, 1, sdp(1, "0"))));
     }
-    CHECK(list.take(heard(360, 1, sdp(1, "0"))));
-    CHECK_FALSE(list.take(heard(390, 1, sdp(1, "0"))));
+    CHECK(list.take(heard(3660, 1, sdp(1, "0"))));
+    CHECK_FALSE(list.take(heard(3690, 1, sdp(1, "0"))));
+}
+
+TEST_CASE("A session is over after ten announcement periods or an hour, the greater") {
+    // RFC 2974 sec 4, with the period of sec 3.1: max(300; 8 * ads * size / 4000)
+    // seconds. A packet is 24 bytes of header and MIME type, and a description.
+    const auto timeoutOf = [](int sessions, size_t packetSize) {
+        SAPSessionTimeout timeout;
+        for (int i = 0; i < sessions; ++i) timeout.add(std::string(packetSize - 24, 'x'));
+        return timeout.value().count();
+    };
+    CHECK(timeoutOf(0, 500) == 3600);
+    CHECK(timeoutOf(1, 500) == 3600);
+    CHECK(timeoutOf(360, 500) == 3600);  // a period of 360 s
+    CHECK(timeoutOf(361, 500) == 3610);
+    CHECK(timeoutOf(1000, 500) == 10000);
+
+    SAPSessionList list;
+    std::string longOne = sdp(1) + "i=";
+    longOne.resize(976, 'x');
+    for (int host = 0; host < 400; ++host) {  // 400 packets of 1000 bytes: 800 s
+        const std::string from =
+            "10.0." + std::to_string(host / 250) + "." + std::to_string(host % 250);
+        CHECK(list.take(heard(0, 1, longOne, from)));
+    }
+    CHECK(list.current(kBegun + std::chrono::seconds(8000)).size() == 400);
+    CHECK(list.current(kBegun + std::chrono::seconds(8001)).empty());
 }
 
 TEST_CASE("Two sessions of one host that chose no id are both there") {
@@ -277,8 +303,8 @@ TEST_CASE("A new session has its place in a full list, and what is over has none
     }
     SUBCASE("a thousand that are over, in a list nobody reads") {
         for (int i = 0; i < 2 * kFull; ++i) list.take(from(i % kFull, sdp(1), 1, i / kFull));
-        CHECK(list.take(from(kNew, sdp(1), 1, 1000)));
-        CHECK_FALSE(list.take(from(kNew, sdp(1), 1, 1030)));
+        CHECK(list.take(from(kNew, sdp(1), 1, 4000)));
+        CHECK_FALSE(list.take(from(kNew, sdp(1), 1, 4030)));
         // As of then, nothing had expired: what is gone was dropped by take().
         CHECK(list.current(kBegun).size() == 1);
     }

@@ -72,7 +72,7 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     CHECK_FALSE(source.poll(inUse, true, kNow));
 
     // A changed description is another announcement: the listener keeps the old
-    // one beside it until that has not been repeated for five minutes.
+    // one beside it until that has not been repeated for an hour or more.
     announced.push_back(announcedAs("Studio A", "239.1.1.3"));
     announced.back().sessionVersion = announced[1].sessionVersion + 1;
     book.read(heard(announced));

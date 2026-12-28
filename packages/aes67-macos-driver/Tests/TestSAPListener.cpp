@@ -432,7 +432,7 @@ TEST_CASE("Copies from many hosts do not grow the list, nor push a live session 
         }));
     }
     // And all of them go when nobody repeats them.
-    CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(3)).empty());
+    CHECK(list.current(begun + SAPSessionTimeout::kLeast +std::chrono::seconds(3)).empty());
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {

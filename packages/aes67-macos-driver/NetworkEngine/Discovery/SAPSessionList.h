@@ -8,6 +8,7 @@
 #pragma once
 
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include <algorithm>
@@ -45,7 +46,7 @@ public:
             });
 
         if (heard.isDeletion) {
-            // An explicit goodbye: gone now, and not after kSessionTimeout.
+            // An explicit goodbye: gone now, and not after its timeout.
             if (existing != sessions_.end()) sessions_.erase(existing);
             return false;
         }
@@ -89,10 +90,11 @@ public:
 
 private:
     void dropExpired(std::chrono::steady_clock::time_point now) {
+        SAPSessionTimeout timeout;
+        for (const SAPAnnouncement& session : sessions_) timeout.add(session.sessionDescription);
         sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                        [&](const SAPAnnouncement& session) {
-                                           return now - session.lastSeen >
-                                                  SAPListener::kSessionTimeout;
+                                           return now - session.lastSeen > timeout.value();
                                        }),
                         sessions_.end());
     }

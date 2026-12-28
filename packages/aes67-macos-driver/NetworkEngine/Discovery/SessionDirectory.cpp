@@ -6,6 +6,7 @@
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include "Driver/SDPFields.h"
+#include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
@@ -157,9 +158,16 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
 }
 
 void SessionDirectory::dropExpired(std::chrono::steady_clock::time_point now) const {
+    SAPSessionTimeout announced;
+    for (const DiscoveredSessionEntry& entry : entries_) {
+        if (entry.heardBy(DiscoverySource::SAP)) announced.add(entry.sessionDescription);
+    }
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [now](const DiscoveredSessionEntry& entry) {
-                                      return now - entry.lastSeen > kSessionTimeout;
+                                  [&](const DiscoveredSessionEntry& entry) {
+                                      return now - entry.lastSeen >
+                                             (entry.heardBy(DiscoverySource::SAP)
+                                                  ? announced.value()
+                                                  : kSessionTimeout);
                                   }),
                    entries_.end());
 }

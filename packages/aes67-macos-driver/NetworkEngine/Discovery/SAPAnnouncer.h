@@ -33,8 +33,8 @@ public:
     using SessionProvider = std::function<std::vector<std::string>()>;
 
     // How often to repeat each announcement. 30 s is the usual RFC 2974
-    // result in practice and pairs with SAPListener::kSessionTimeout (300 s
-    // = ten missed repeats) at the far end.
+    // result in practice, far inside the hour a receiver waits for the next
+    // one at the least (SAPSessionTimeout).
     static constexpr std::chrono::seconds kAnnounceInterval{30};
 
     SAPAnnouncer();
