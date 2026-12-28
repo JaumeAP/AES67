@@ -18,14 +18,17 @@ DRIVER_BUNDLE="$BUILD_DIR/AES67Driver.driver"
 PTPD_BINARY="$BUILD_DIR/aes67ptpd"
 PTPD_PLIST="Resources/com.aes67driver.ptpd.plist"
 
-# Incremental build: only the compilation is skipped, when the binary is newer
-# than all Swift sources. What the app carries is put in it every time. The app
+# Incremental build: only the compilation is skipped, when no Swift source is
+# newer than the start of the last one that ended well. That start is the date
+# of a file of its own: the binary's is that of its signature, later than a
+# source that was saved while it was being compiled. What the app carries is put in it every time. The app
 # is in the source tree, where every build folder shares it, so a date cannot
 # tell whose driver it has. One that is not there is reported further down.
 BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
+STAMP=".AES67Manager.stamp"
 COMPILE=1
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] &&
-   [ -z "$(find . -name '*.swift' -newer "$BINARY" 2>/dev/null)" ]; then
+if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] && [ -f "$STAMP" ] &&
+   [ -z "$(find . -name '*.swift' -newer "$STAMP" 2>/dev/null)" ]; then
     COMPILE=0
     echo "AES67 Manager: Up to date, not compiled again"
 fi
@@ -36,6 +39,7 @@ mkdir -p AES67Manager.app/Contents/Resources
 
 if [ "$COMPILE" -eq 1 ]; then
     echo "Building AES67 Manager..."
+    touch "$STAMP.new"
 
     # Compile Swift files - include all Views and Models
     # Note: SDPProcessor.swift disabled - needs compatibility fixes
@@ -81,6 +85,7 @@ if [ "$COMPILE" -eq 1 ]; then
 
     # Move executable
     mv AES67Manager AES67Manager.app/Contents/MacOS/
+    mv "$STAMP.new" "$STAMP"
 fi
 
 # Copy Info.plist

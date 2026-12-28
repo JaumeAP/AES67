@@ -27,15 +27,6 @@ DRIVER=../aes67-macos-driver
 # fills.
 DRIVER_BUILD="${AES67_DRIVER_BUILD_DIR:-$DRIVER/build}"
 
-BINARY="AES67Controller.app/Contents/MacOS/AES67Controller"
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find . "$MANAGER/Models" "$MANAGER/Views" -name '*.swift' -newer "$BINARY" 2>/dev/null)
-    if [ -z "$CHANGED" ]; then
-        echo "AES67 Controller: Up to date"
-        exit 0
-    fi
-fi
-
 LIBS=(
   "$DRIVER_BUILD/libaes67_net.a"
   "$DRIVER_BUILD/aes67-ravenna/libaes67_ravenna.a"
@@ -50,7 +41,25 @@ for lib in "${LIBS[@]}"; do
   fi
 done
 
+# Skipped when no Swift source and none of those libraries is newer than the
+# start of the last build that ended well, and that build linked the libraries
+# of this same folder: a date does not tell those of one from those of another.
+# The start and the folder are in a file of their own, since the binary's date
+# is that of its signature, later than a source saved while it was compiled.
+BINARY="AES67Controller.app/Contents/MacOS/AES67Controller"
+STAMP=".AES67Controller.stamp"
+LINKED="$(cd "$DRIVER_BUILD" && pwd)"
+if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] && [ -f "$STAMP" ] && [ "$(< "$STAMP")" = "$LINKED" ]; then
+    CHANGED=$(find . "$MANAGER/Models" "$MANAGER/Views" "${LIBS[@]}" \
+                   \( -name '*.swift' -o -name '*.a' \) -newer "$STAMP" 2>/dev/null)
+    if [ -z "$CHANGED" ]; then
+        echo "AES67 Controller: Up to date"
+        exit 0
+    fi
+fi
+
 echo "Building AES67 Controller..."
+echo "$LINKED" > "$STAMP.new"
 
 swiftc -o AES67Controller \
   -target arm64-apple-macos13.0 \
@@ -97,5 +106,6 @@ done
 
 echo "Signing app..."
 codesign --force --sign - AES67Controller.app
+mv "$STAMP.new" "$STAMP"
 
 echo "Build complete: AES67Controller.app"

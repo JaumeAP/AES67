@@ -294,6 +294,16 @@ request. The RTSP client escapes its path; this one does not.
 - `SDPParser` reads the domain of `a=ts-refclk:ptp=IEEE1588-2008:` only. It takes
   `a=clock-domain:PTPv2 <n>` without a reference clock, which our own `SDPWriter`
   writes, and `IEEE1588-2019:<gmid>:<n>` as domain 0.
+- The first steps of the Manager (`QuickStartView.swift`) search for streams and
+  never find any: `discoveredStreams` is only ever emptied, so the list, its row
+  and `addDiscoveredStream` cannot be reached. Show the sessions that the driver
+  has heard, as `DiscoveredSessionsView` does, or take that tab out.
+- The TTL of a stream added in the Manager is lost at the next start:
+  `StreamConfig`, what `config.json` holds of each, has no field for it. It goes
+  with that file when the list comes from the driver.
+- `build-uninstaller.sh` compares its sources with the date of the binary, which
+  is that of its signature: a source saved while it was compiled counts as built
+  until the next change. `build.sh` compares with the start of the compilation.
 - The `generate*` helpers are declared in `SDPParser.h` though only
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that

@@ -19,44 +19,51 @@ fi
 
 CONTROLLER_APP=../aes67-macos-controller/AES67Controller.app
 
+# As in build.sh: only the compilation is skipped, by the date it last started,
+# and what the app carries is put in it every time.
 BINARY="AES67Install.app/Contents/MacOS/AES67Install"
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find Installer Uninstaller Models/PrivilegedScript.swift -name '*.swift' -newer "$BINARY" 2>/dev/null)
-    if [ -z "$CHANGED" ]; then
-        echo "AES67 Install: Up to date"
-        exit 0
-    fi
+STAMP=".AES67Install.stamp"
+COMPILE=1
+if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] && [ -f "$STAMP" ] &&
+   [ -z "$(find Installer Uninstaller Models/PrivilegedScript.swift -name '*.swift' -newer "$STAMP" 2>/dev/null)" ]; then
+    COMPILE=0
+    echo "AES67 Install: Up to date, not compiled again"
 fi
 
-echo "Building AES67 Install..."
-
-swiftc -o AES67Install \
-  -target arm64-apple-macos13.0 \
-  -warnings-as-errors \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
-  -framework SwiftUI \
-  -framework Foundation \
-  -framework AppKit \
-  Models/PrivilegedScript.swift \
-  Uninstaller/UninstallPlan.swift \
-  Installer/InstallPlan.swift \
-  Installer/InstallerView.swift \
-  Installer/AES67InstallApp.swift
-
-echo "Creating app bundle..."
 mkdir -p AES67Install.app/Contents/MacOS
 mkdir -p AES67Install.app/Contents/Resources
-mv AES67Install AES67Install.app/Contents/MacOS/
+
+if [ "$COMPILE" -eq 1 ]; then
+    echo "Building AES67 Install..."
+    touch "$STAMP.new"
+
+    swiftc -o AES67Install \
+      -target arm64-apple-macos13.0 \
+      -warnings-as-errors \
+      -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
+      -framework SwiftUI \
+      -framework Foundation \
+      -framework AppKit \
+      Models/PrivilegedScript.swift \
+      Uninstaller/UninstallPlan.swift \
+      Installer/InstallPlan.swift \
+      Installer/InstallerView.swift \
+      Installer/AES67InstallApp.swift
+
+    mv AES67Install AES67Install.app/Contents/MacOS/
+    mv "$STAMP.new" "$STAMP"
+fi
+
 cp Resources/InstallInfo.plist AES67Install.app/Contents/Info.plist
 cp Resources/AES67Install.icns AES67Install.app/Contents/Resources/
 
 # What it installs, carried inside it. Missing is a warning and not a failure:
 # the installer still builds, and says which tick will not be able to do
-# anything.
+# anything. The one of an earlier build does not stay in its place.
 for app in AES67Manager.app "$CONTROLLER_APP"; do
     name="$(basename "$app")"
+    rm -rf "AES67Install.app/Contents/Resources/$name"
     if [ -d "$app" ]; then
-        rm -rf "AES67Install.app/Contents/Resources/$name"
         ditto "$app" "AES67Install.app/Contents/Resources/$name"
     else
         echo "WARNING: $app not found — the installer will carry no $name."

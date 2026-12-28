@@ -48,8 +48,9 @@ if [ ! -d "$APP" ]; then
 fi
 
 # What the app carries decides what the Install button can install. This image
-# is the delivery, so one that lacks a piece, or has the driver of another
-# version than the one it is named by, is not made.
+# is the delivery, so when the installer lacks a piece, or has the driver of
+# another version or build than VERSION.txt says, it is not made. The
+# uninstaller beside it is only warned of below: the installer removes too.
 MANAGER="$APP/Contents/Resources/AES67Manager.app"
 DRIVER="$MANAGER/Contents/Resources/AES67Driver.driver"
 MISSING=0
@@ -63,9 +64,11 @@ for carried in "$MANAGER" "$APP/Contents/Resources/AES67Controller.app" "$DRIVER
 done
 [ "$MISSING" -eq 0 ] || exit 1
 
+WANTED="$(< "$DRIVER_PACKAGE/VERSION.txt")"
 CARRIED_VERSION="$(plutil -extract CFBundleShortVersionString raw "$DRIVER/Contents/Info.plist")"
-if [ -z "$VERSION" ] || [ "$CARRIED_VERSION" != "$VERSION" ]; then
-    echo "ERROR: the driver inside is version $CARRIED_VERSION and VERSION.txt says '$VERSION'." >&2
+CARRIED_VERSION="$CARRIED_VERSION-build.$(plutil -extract CFBundleVersion raw "$DRIVER/Contents/Info.plist")"
+if [ -z "$VERSION" ] || [ "$CARRIED_VERSION" != "$WANTED" ]; then
+    echo "ERROR: the driver inside is $CARRIED_VERSION and VERSION.txt says '$WANTED'." >&2
     exit 1
 fi
 
