@@ -25,6 +25,9 @@ struct GrandmasterConfig {
     uint8_t priority1 = 128;
     uint8_t priority2 = 128;
     int16_t currentUtcOffset = 37;
+    /// How long to wait for the time a Sync left. The NIC of most machines
+    /// answers at once; the CM5's, over a slow bus, takes its time.
+    int txTimeoutMs = 200;
     bool verbose = false;
 };
 

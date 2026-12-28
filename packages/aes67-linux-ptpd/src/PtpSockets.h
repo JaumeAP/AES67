@@ -11,16 +11,18 @@
 //
 #pragma once
 
+#include "PtpTransport.h"
+
 #include <array>
 #include <cstdint>
 #include <string>
 
 namespace AES67::LinuxPtpd {
 
-class PtpSockets {
+class PtpSockets : public PtpTransport {
 public:
     PtpSockets() = default;
-    ~PtpSockets();
+    ~PtpSockets() override;
 
     PtpSockets(const PtpSockets&) = delete;
     PtpSockets& operator=(const PtpSockets&) = delete;
@@ -37,37 +39,27 @@ public:
               std::string& error);
     void close();
 
-    /// The interface's MAC, which is what the clock identity is built from.
-    const std::array<uint8_t, 6>& mac() const { return mac_; }
-
     int eventFd() const { return eventFd_; }
     int generalFd() const { return generalFd_; }
 
-    /// True when the NIC is doing the stamping. False means the timestamps
-    /// come from the kernel, and everything that reads them should say so.
-    bool hardwareTimestamps() const { return hardwareTimestamps_; }
-
-    /// Sends to the PTP group on port 319 and waits briefly for the transmit
-    /// timestamp to come back on the error queue. `txTimeNs` is left at zero
-    /// when it does not arrive in time, which the caller must treat as a
-    /// Sync it cannot follow up.
-    bool sendEvent(const uint8_t* data, size_t length, uint64_t& txTimeNs,
-                   std::string& error);
-
-    /// Sends to the group on port 320. General messages carry their time
-    /// inside them, so there is nothing to stamp.
-    bool sendGeneral(const uint8_t* data, size_t length, std::string& error);
-
-    /// One datagram, if one is waiting. `receiveTimeNs` is the hardware
-    /// receive timestamp, or the kernel's if that is what is in use. Returns
-    /// false when nothing was read, which is the ordinary case.
-    bool receive(int fd, uint8_t* buffer, size_t capacity, size_t& length,
-                 uint64_t& receiveTimeNs);
+    // PtpTransport.
+    const std::array<uint8_t, 6>& mac() const override { return mac_; }
+    bool hardwareTimestamps() const override { return hardwareTimestamps_; }
+    bool sendEvent(const uint8_t* data, size_t length, std::string& error) override;
+    bool transmitTimestamp(uint16_t& sequenceId, uint64_t& transmitTimeNs) override;
+    bool sendGeneral(const uint8_t* data, size_t length, std::string& error) override;
+    bool receive(Channel channel, uint8_t* buffer, size_t capacity, size_t& length,
+                 uint64_t& receiveTimeNs) override;
 
 private:
     bool openOne(uint16_t port, int& fd, std::string& error);
     bool enableHardwareTimestamping(const std::string& interfaceName,
                                     std::string& error);
+    bool sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,
+                std::string& error);
+    /// One datagram or one stamp, with its time if the clock in use gave one.
+    bool readMessage(int fd, int flags, uint8_t* buffer, size_t capacity, size_t& length,
+                     uint64_t& timeNs) const;
 
     int eventFd_ = -1;
     int generalFd_ = -1;

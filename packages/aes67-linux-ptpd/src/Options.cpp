@@ -13,6 +13,7 @@ void usage() {
                  "                  [--priority1 N] [--priority2 N] [--utc-offset N]\n"
                  "                  [--phc /dev/ptpN] [--reference]\n"
                  "                  [--reference-channel N] [--reference-pin N]\n"
+                 "                  [--tx-timeout-ms N]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
                  "profiles: aes67, aes67-tight, default1588, gptp\n"
@@ -26,13 +27,13 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
     // Both print usage() on failure, so the seven call sites below do not
     // have to: each used to paste it by hand next to its own return, which is
     // fifteen places a change to what a refusal does would have to reach.
-    auto need = [&](int argc, char** argv, int& i) {
-        value = ToolOptions::value(argc, argv, i);
+    auto need = [&](int count, char** words, int& i) {
+        value = ToolOptions::value(count, words, i);
         if (value == nullptr) usage();
         return value != nullptr;
     };
-    auto needInt = [&](int argc, char** argv, int& i, long long lo, long long hi) {
-        const bool ok = ToolOptions::integerOption(argc, argv, i, lo, hi, number);
+    auto needInt = [&](int count, char** words, int& i, long long lo, long long hi) {
+        const bool ok = ToolOptions::integerOption(count, words, i, lo, hi, number);
         if (!ok) usage();
         return ok;
     };
@@ -57,6 +58,9 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
             if (!needInt(argc, argv, i, 0, 4294967295LL)) return CommandLineResult::Bad;
             out.useReference = true;
             out.referencePin = static_cast<unsigned int>(number);
+        } else if (option == "--tx-timeout-ms") {
+            if (!needInt(argc, argv, i, 1, 1000)) return CommandLineResult::Bad;
+            out.config.txTimeoutMs = static_cast<int>(number);
         } else if (option == "--interface") {
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
             out.config.interfaceName = value;

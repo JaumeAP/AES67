@@ -62,6 +62,7 @@ target_compile_options(aes67_ptp_wire PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 # rewritten: it is platform-free on purpose, and a second PI loop against a
 # one-per-second reference is a second thing to get wrong.
 add_library(aes67_ptpd_port STATIC
+    src/Grandmaster.cpp
     src/Options.cpp
     src/ReferenceLoop.cpp
     ${AES67_T41_PTP_DIR}/ptp/ptp-servo.cpp
@@ -80,7 +81,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(aes67-ptpd
         src/main.cpp
         src/ExternalReference.cpp
-        src/Grandmaster.cpp
         src/PtpSockets.cpp
     )
     target_link_libraries(aes67-ptpd PRIVATE aes67_ptpd_port aes67_phc_clock)
@@ -129,7 +129,7 @@ if(BUILD_TESTS)
         # Linux-only: src/Options.cpp was split out of main.cpp precisely so
         # that the half which is only numbers builds and runs anywhere, the
         # same reason PtpWire.cpp is its own library.
-        foreach(suite PtpWire ReferenceMath Options ReferenceLoop)
+        foreach(suite PtpWire ReferenceMath Options ReferenceLoop Grandmaster)
             add_executable(Test${suite} Tests/Test${suite}.cpp)
             target_link_libraries(Test${suite} PRIVATE aes67_ptpd_port doctest_headers)
             target_include_directories(Test${suite} PRIVATE Tests)

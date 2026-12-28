@@ -11,7 +11,6 @@
 #include <linux/sockios.h>
 #include <net/if.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -22,25 +21,16 @@
 namespace AES67::LinuxPtpd {
 namespace {
 
-/// How long to wait for the NIC to hand back a transmit timestamp. The stamp
-/// is taken as the frame leaves and posted to the error queue right after, so
-/// this is generous by two orders of magnitude; it exists so a driver that
-/// never posts one cannot stall the send loop.
-constexpr int kTxTimestampWaitMs = 20;
-
 uint64_t toNanoseconds(const struct timespec& ts) {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
            static_cast<uint64_t>(ts.tv_nsec);
 }
 
-/// The hardware stamp is ts[2]; ts[0] is the software one. A driver that took
-/// no hardware stamp leaves ts[2] zero, and this returns the software stamp
-/// rather than a zero that would read as 1970.
-uint64_t timestampFrom(const struct scm_timestamping& stamping) {
-    if (stamping.ts[2].tv_sec != 0 || stamping.ts[2].tv_nsec != 0) {
-        return toNanoseconds(stamping.ts[2]);
-    }
-    return toNanoseconds(stamping.ts[0]);
+/// The hardware stamp is ts[2]; ts[0] is the software one. Never one for the
+/// other: they are the times of two clocks, and a packet the NIC did not stamp
+/// has no time of its clock.
+uint64_t timestampFrom(const struct scm_timestamping& stamping, bool hardware) {
+    return toNanoseconds(stamping.ts[hardware ? 2 : 0]);
 }
 
 }  // namespace
@@ -77,6 +67,11 @@ bool PtpSockets::enableHardwareTimestamping(const std::string& interfaceName,
         error = "SIOCSHWTSTAMP on " + interfaceName + ": " +
                 std::strerror(savedErrno) +
                 (savedErrno == EPERM ? " (needs CAP_NET_ADMIN)" : "");
+        return false;
+    }
+    // The driver writes back what it will really do.
+    if (config.tx_type == HWTSTAMP_TX_OFF || config.rx_filter == HWTSTAMP_FILTER_NONE) {
+        error = interfaceName + " does not stamp PTP events in both directions";
         return false;
     }
     return true;
@@ -202,13 +197,15 @@ bool PtpSockets::open(const std::string& interfaceName,
     if (!openOne(kGeneralPort, generalFd_, error)) return false;
 
     // Ask for both directions on the event socket. The general socket needs
-    // none: its messages carry the time rather than being timed.
-    int stampingFlags = SOF_TIMESTAMPING_RX_SOFTWARE | SOF_TIMESTAMPING_TX_SOFTWARE |
-                        SOF_TIMESTAMPING_SOFTWARE | SOF_TIMESTAMPING_OPT_TSONLY;
-    if (hardwareTimestamps_) {
-        stampingFlags |= SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_TX_HARDWARE |
-                         SOF_TIMESTAMPING_RAW_HARDWARE;
-    }
+    // none: its messages carry the time rather than being timed. Without
+    // OPT_TSONLY a stamp brings back the packet it is of, which is how a late
+    // one is told from the one that is awaited.
+    const int stampingFlags =
+        hardwareTimestamps_
+            ? SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_TX_HARDWARE |
+                  SOF_TIMESTAMPING_RAW_HARDWARE
+            : SOF_TIMESTAMPING_RX_SOFTWARE | SOF_TIMESTAMPING_TX_SOFTWARE |
+                  SOF_TIMESTAMPING_SOFTWARE;
     if (::setsockopt(eventFd_, SOL_SOCKET, SO_TIMESTAMPING, &stampingFlags,
                      sizeof(stampingFlags)) < 0) {
         error = std::string("SO_TIMESTAMPING: ") + std::strerror(errno);
@@ -218,81 +215,62 @@ bool PtpSockets::open(const std::string& interfaceName,
     return true;
 }
 
-bool PtpSockets::sendEvent(const uint8_t* data, size_t length, uint64_t& txTimeNs,
-                           std::string& error) {
-    txTimeNs = 0;
-    if (eventFd_ < 0) {
-        error = "event socket is not open";
+bool PtpSockets::sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,
+                        std::string& error) {
+    if (fd < 0) {
+        error = "the sockets are not open";
         return false;
     }
 
     struct sockaddr_in destination {};
     destination.sin_family = AF_INET;
-    destination.sin_port = htons(kEventPort);
+    destination.sin_port = htons(port);
     ::inet_pton(AF_INET, kPtpPrimaryGroup, &destination.sin_addr);
 
-    if (::sendto(eventFd_, data, length, 0,
-                 reinterpret_cast<struct sockaddr*>(&destination),
+    if (::sendto(fd, data, length, 0, reinterpret_cast<struct sockaddr*>(&destination),
                  sizeof(destination)) < 0) {
-        error = std::string("sendto(319): ") + std::strerror(errno);
+        error = "sendto(" + std::to_string(port) + "): " + std::strerror(errno);
         return false;
     }
-
-    // The stamp comes back on the error queue, not on the socket.
-    struct pollfd waiting {};
-    waiting.fd = eventFd_;
-    waiting.events = POLLERR;
-    if (::poll(&waiting, 1, kTxTimestampWaitMs) <= 0) return true;
-
-    uint8_t discard[kMaxMessageSize];
-    uint8_t control[512];
-    struct iovec vector {};
-    vector.iov_base = discard;
-    vector.iov_len = sizeof(discard);
-
-    struct msghdr message {};
-    message.msg_iov = &vector;
-    message.msg_iovlen = 1;
-    message.msg_control = control;
-    message.msg_controllen = sizeof(control);
-
-    if (::recvmsg(eventFd_, &message, MSG_ERRQUEUE) < 0) return true;
-
-    for (struct cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
-         header = CMSG_NXTHDR(&message, header)) {
-        if (header->cmsg_level == SOL_SOCKET && header->cmsg_type == SO_TIMESTAMPING) {
-            struct scm_timestamping stamping {};
-            std::memcpy(&stamping, CMSG_DATA(header), sizeof(stamping));
-            txTimeNs = timestampFrom(stamping);
-        }
-    }
     return true;
+}
+
+bool PtpSockets::sendEvent(const uint8_t* data, size_t length, std::string& error) {
+    return sendTo(eventFd_, kEventPort, data, length, error);
 }
 
 bool PtpSockets::sendGeneral(const uint8_t* data, size_t length, std::string& error) {
-    if (generalFd_ < 0) {
-        error = "general socket is not open";
-        return false;
-    }
-
-    struct sockaddr_in destination {};
-    destination.sin_family = AF_INET;
-    destination.sin_port = htons(kGeneralPort);
-    ::inet_pton(AF_INET, kPtpPrimaryGroup, &destination.sin_addr);
-
-    if (::sendto(generalFd_, data, length, 0,
-                 reinterpret_cast<struct sockaddr*>(&destination),
-                 sizeof(destination)) < 0) {
-        error = std::string("sendto(320): ") + std::strerror(errno);
-        return false;
-    }
-    return true;
+    return sendTo(generalFd_, kGeneralPort, data, length, error);
 }
 
-bool PtpSockets::receive(int fd, uint8_t* buffer, size_t capacity, size_t& length,
+bool PtpSockets::transmitTimestamp(uint16_t& sequenceId, uint64_t& transmitTimeNs) {
+    uint8_t packet[kMaxMessageSize];
+    size_t length = 0;
+    while (readMessage(eventFd_, MSG_ERRQUEUE, packet, sizeof(packet), length, transmitTimeNs)) {
+        // The packet as it left, whatever headers it went out with. Sync is
+        // the only event message this daemon sends, and it is the end of it.
+        PTPHeader header{};
+        if (transmitTimeNs == 0 || length < kSyncSize ||
+            !parseHeader(packet + length - kSyncSize, kSyncSize, header) ||
+            header.getMessageType() != PTPMessageType::Sync) {
+            continue;
+        }
+        sequenceId = header.sequenceId;
+        return true;
+    }
+    return false;
+}
+
+bool PtpSockets::receive(Channel channel, uint8_t* buffer, size_t capacity, size_t& length,
                          uint64_t& receiveTimeNs) {
+    return readMessage(channel == Channel::Event ? eventFd_ : generalFd_, 0, buffer, capacity,
+                       length, receiveTimeNs);
+}
+
+bool PtpSockets::readMessage(int fd, int flags, uint8_t* buffer, size_t capacity, size_t& length,
+                             uint64_t& timeNs) const {
     length = 0;
-    receiveTimeNs = 0;
+    timeNs = 0;
     if (fd < 0) return false;
 
     uint8_t control[512];
@@ -306,7 +284,7 @@ bool PtpSockets::receive(int fd, uint8_t* buffer, size_t capacity, size_t& lengt
     message.msg_control = control;
     message.msg_controllen = sizeof(control);
 
-    const ssize_t received = ::recvmsg(fd, &message, MSG_DONTWAIT);
+    const ssize_t received = ::recvmsg(fd, &message, flags | MSG_DONTWAIT);
     if (received <= 0) return false;
     length = static_cast<size_t>(received);
 
@@ -315,7 +293,7 @@ bool PtpSockets::receive(int fd, uint8_t* buffer, size_t capacity, size_t& lengt
         if (header->cmsg_level == SOL_SOCKET && header->cmsg_type == SO_TIMESTAMPING) {
             struct scm_timestamping stamping {};
             std::memcpy(&stamping, CMSG_DATA(header), sizeof(stamping));
-            receiveTimeNs = timestampFrom(stamping);
+            timeNs = timestampFrom(stamping, hardwareTimestamps_);
         }
     }
     return true;

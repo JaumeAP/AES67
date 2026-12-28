@@ -85,6 +85,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
         return 1;
     }
+    // Packets the kernel stamps are stamped with the system clock, and what is
+    // announced has to be the same one.
+    if (!sockets.hardwareTimestamps()) clock.close();
 
     // The reference is what turns a precise clock into a right one. Without
     // it every device on the network agrees with this one and the whole
@@ -106,12 +109,11 @@ int main(int argc, char** argv) {
     }
 
     Grandmaster grandmaster(sockets, clock, config, reference ? &*reference : nullptr);
-    if (!grandmaster.start(error)) {
+    if (!grandmaster.start(std::chrono::steady_clock::now(), error) ||
+        !grandmaster.run(g_running, error)) {
         std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
         return 1;
     }
-
-    grandmaster.run(g_running);
     std::printf("[ptpd] stopped\n");
     return 0;
 }

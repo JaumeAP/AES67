@@ -159,6 +159,15 @@ TEST_CASE("Naming A Reference Channel Turns The Reference On") {
     CHECK(pin.referencePin == 2);
 }
 
+TEST_CASE("The Wait For A Transmit Timestamp Has Bounds") {
+    CommandLine cli;
+    CHECK(cli.config.txTimeoutMs == 200);
+    REQUIRE(parse({"--tx-timeout-ms", "50"}, cli) == CommandLineResult::Ok);
+    CHECK(cli.config.txTimeoutMs == 50);
+    CHECK(parse({"--tx-timeout-ms", "0"}, cli) == CommandLineResult::Bad);
+    CHECK(parse({"--tx-timeout-ms", "1001"}, cli) == CommandLineResult::Bad);
+}
+
 TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {
     CommandLine cli;
 

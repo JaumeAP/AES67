@@ -2,7 +2,6 @@
 
 #include "Profiles/PtpIntervals.h"
 
-#include <chrono>
 #include <cstdio>
 #include <thread>
 
@@ -29,9 +28,19 @@ std::chrono::nanoseconds intervalFrom(int8_t logSeconds) {
     return std::chrono::nanoseconds(ptpLogIntervalToNanoseconds(logSeconds));
 }
 
+/// The next deadline of something that happens every `period`. A machine that
+/// was stopped (a suspend, a long stall) would otherwise send a burst catching
+/// up on every message it missed.
+void advance(Clock::time_point& deadline, std::chrono::nanoseconds period, Clock::time_point now) {
+    deadline += period;
+    if (deadline < now) deadline = now + period;
+}
+
+unsigned long long printable(uint64_t count) { return static_cast<unsigned long long>(count); }
+
 }  // namespace
 
-bool Grandmaster::start(std::string& error) {
+bool Grandmaster::start(TimePoint now, std::string& error) {
     profile_ = ptpProfileByName(config_.profileName.c_str());
     if (profile_ == nullptr) {
         error = "no profile called " + config_.profileName +
@@ -50,7 +59,7 @@ bool Grandmaster::start(std::string& error) {
         return false;
     }
 
-    port_.clockIdentity = PTPClockIdentity::fromMAC(sockets_.mac().data());
+    port_.clockIdentity = PTPClockIdentity::fromMAC(transport_.mac().data());
     port_.portNumber = 1;
     port_.domainNumber = profile_->settings.domainNumber;
     port_.majorSdoId = profile_->settings.majorSdoId;
@@ -67,6 +76,10 @@ bool Grandmaster::start(std::string& error) {
     // it from somewhere it can trust.
     dataset_.currentUtcOffsetValid = false;
 
+    nextAnnounce_ = now;
+    nextSync_ = now;
+    nextStatus_ = now + std::chrono::seconds(1);
+
     std::printf("[ptpd] %s on %s: domain %u, sync log %d, announce log %d, "
                 "delayreq log %d, clock %s, %s timestamps\n",
                 profile_->name, config_.interfaceName.c_str(),
@@ -75,65 +88,126 @@ bool Grandmaster::start(std::string& error) {
                 static_cast<int>(profile_->settings.logAnnounceInterval),
                 static_cast<int>(profile_->settings.logMinDelayReqInterval),
                 clock_.name().c_str(),
-                sockets_.hardwareTimestamps() ? "hardware" : "software");
+                transport_.hardwareTimestamps() ? "hardware" : "software");
     return true;
 }
 
 void Grandmaster::sendAnnounce() {
+    // The originTimestamp is zero, which sec 13.5.2.1 allows. The other choice
+    // is to read the clock, and on a Compute Module 5 that takes 2 ms and can
+    // lose the reference edge that is waiting there.
     uint8_t message[kAnnounceSize];
     const size_t length =
         buildAnnounce(message, sizeof(message), port_, dataset_, announceSequence_++,
-                      profile_->settings.logAnnounceInterval, clock_.currentTimeNs());
+                      profile_->settings.logAnnounceInterval, 0);
 
     std::string error;
-    if (!sockets_.sendGeneral(message, length, error)) {
+    if (!transport_.sendGeneral(message, length, error)) {
         std::fprintf(stderr, "[ptpd] announce: %s\n", error.c_str());
         return;
     }
-    ++announcesSent_;
+    ++counters_.announces;
 }
 
-void Grandmaster::sendSyncPair() {
+void Grandmaster::sendSync(TimePoint now) {
     const uint16_t sequence = syncSequence_++;
-
     uint8_t sync[kSyncSize];
-    const size_t syncLength =
+    const size_t length =
         buildSync(sync, sizeof(sync), port_, sequence, profile_->settings.logSyncInterval);
 
     std::string error;
-    uint64_t transmitTimeNs = 0;
-    if (!sockets_.sendEvent(sync, syncLength, transmitTimeNs, error)) {
+    if (!transport_.sendEvent(sync, length, error)) {
         std::fprintf(stderr, "[ptpd] sync: %s\n", error.c_str());
         return;
     }
+    pendingSync_ = PendingSync{sequence, now};
+}
 
-    if (transmitTimeNs == 0) {
-        // No stamp came back. Sending a Follow_Up carrying a time we did not
-        // measure would be worse than sending none: the slave would correct
-        // itself against a number that is not when the Sync left.
-        ++droppedFollowUps_;
-        if (config_.verbose) {
-            std::fprintf(stderr,
-                         "[ptpd] sync %u went out with no transmit timestamp; "
-                         "no Follow_Up sent (%llu so far)\n",
-                         static_cast<unsigned>(sequence),
-                         static_cast<unsigned long long>(droppedFollowUps_));
+void Grandmaster::sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs) {
+    uint8_t followUp[kFollowUpSize];
+    const size_t length =
+        buildFollowUp(followUp, sizeof(followUp), port_, sequenceId,
+                      profile_->settings.logSyncInterval, transmitTimeNs);
+    std::string error;
+    if (!transport_.sendGeneral(followUp, length, error)) {
+        std::fprintf(stderr, "[ptpd] follow_up: %s\n", error.c_str());
+        return;
+    }
+    ++counters_.syncs;
+}
+
+/// Sends the Follow_Up of the last Sync once its stamp is back. The next Sync
+/// waits for that: a slave that gets them in another order pairs neither.
+bool Grandmaster::followUpPendingSync(TimePoint now, std::string& error) {
+    if (!pendingSync_) return true;
+
+    uint16_t sequenceId = 0;
+    uint64_t transmitTimeNs = 0;
+    while (transport_.transmitTimestamp(sequenceId, transmitTimeNs)) {
+        // The stamp of a Sync that was given up on, come late.
+        if (sequenceId != pendingSync_->sequenceId) continue;
+        pendingSync_.reset();
+        if (!clockChecked_ && !clockStampsPackets(transmitTimeNs, error)) return false;
+        clockChecked_ = true;
+        sendFollowUp(sequenceId, transmitTimeNs);
+        return true;
+    }
+
+    if (now - pendingSync_->sentAt < std::chrono::milliseconds(config_.txTimeoutMs)) return true;
+
+    // No stamp came back. Sending a Follow_Up carrying a time we did not
+    // measure would be worse than sending none: the slave would correct
+    // itself against a number that is not when the Sync left.
+    ++counters_.syncsWithoutFollowUp;
+    if (config_.verbose) {
+        std::fprintf(stderr,
+                     "[ptpd] sync %u went out with no transmit timestamp; "
+                     "no Follow_Up sent (%llu so far)\n",
+                     static_cast<unsigned>(pendingSync_->sequenceId),
+                     printable(counters_.syncsWithoutFollowUp));
+    }
+    pendingSync_.reset();
+    return true;
+}
+
+/// Whether the packets are really stamped by the clock that is announced and
+/// steered. The kernel said so when it was opened; this asks the first stamp.
+/// Two clocks of one interface start at different times and are seconds apart
+/// or years; the stamp and the reading that follows it, less than one.
+bool Grandmaster::clockStampsPackets(uint64_t transmitTimeNs, std::string& error) const {
+    if (!transport_.hardwareTimestamps()) return true;
+    const uint64_t clockNs = clock_.currentTimeNs();
+    const uint64_t apart =
+        clockNs > transmitTimeNs ? clockNs - transmitTimeNs : transmitTimeNs - clockNs;
+    if (apart < 1000000000ULL) return true;
+    error = "a packet was stamped " + std::to_string(transmitTimeNs / 1000000000ULL) +
+            " s when " + clock_.name() + " said " + std::to_string(clockNs / 1000000000ULL) +
+            " s: that is not the clock that stamps the packets";
+    return false;
+}
+
+void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs) {
+    if (receiveTimeNs == 0 && !transport_.hardwareTimestamps()) {
+        // Kernel stamps start a moment after they are asked for, and they are
+        // of this same clock.
+        receiveTimeNs = clock_.currentTimeNs();
+    }
+    if (receiveTimeNs == 0) {
+        // Nothing can stand in for the NIC's own: a time nobody measured would
+        // end up in the slave's path delay.
+        if (counters_.unstampedRequests++ == 0) {
+            const unsigned minorVersion = header.versionPTP >> 4;
+            std::fprintf(stderr, "[ptpd] a Delay_Req of PTP 2.%u from %s has no timestamp and "
+                         "gets no answer%s\n",
+                         minorVersion,
+                         header.sourcePortIdentity.clockIdentity.toString().c_str(),
+                         minorVersion != 0 ? ": this NIC stamps PTP 2.0 only (in linuxptp, set "
+                                             "ptp_minor_version 0)"
+                                           : "");
         }
         return;
     }
 
-    uint8_t followUp[kFollowUpSize];
-    const size_t followUpLength =
-        buildFollowUp(followUp, sizeof(followUp), port_, sequence,
-                      profile_->settings.logSyncInterval, transmitTimeNs);
-    if (!sockets_.sendGeneral(followUp, followUpLength, error)) {
-        std::fprintf(stderr, "[ptpd] follow_up: %s\n", error.c_str());
-        return;
-    }
-    ++syncsSent_;
-}
-
-void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs) {
     uint8_t response[kDelayRespSize];
     const size_t length =
         buildDelayResp(response, sizeof(response), port_, header.sourcePortIdentity,
@@ -141,19 +215,19 @@ void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs
                        receiveTimeNs, header.correctionField);
 
     std::string error;
-    if (!sockets_.sendGeneral(response, length, error)) {
+    if (!transport_.sendGeneral(response, length, error)) {
         std::fprintf(stderr, "[ptpd] delay_resp: %s\n", error.c_str());
         return;
     }
-    ++delayResponsesSent_;
+    ++counters_.delayResponses;
 }
 
-void Grandmaster::servicePort(int fd) {
+void Grandmaster::servicePort(PtpTransport::Channel channel) {
     uint8_t buffer[kMaxMessageSize];
     size_t length = 0;
     uint64_t receiveTimeNs = 0;
 
-    while (sockets_.receive(fd, buffer, sizeof(buffer), length, receiveTimeNs)) {
+    while (transport_.receive(channel, buffer, sizeof(buffer), length, receiveTimeNs)) {
         PTPHeader header{};
         if (!parseHeader(buffer, length, header)) continue;
         if (!isForPort(header, port_)) continue;
@@ -162,25 +236,30 @@ void Grandmaster::servicePort(int fd) {
         // that is not one: nothing in it can be answered.
         const PTPMessageCheck check = ptpCheckMessage(buffer, length);
         if (check == PTPMessageCheck::Malformed) {
-            ++malformedMessages_;
+            ++counters_.malformed;
             if (config_.verbose) {
                 std::fprintf(stderr,
                              "[ptpd] malformed message, type 0x%x, from %s, dropped"
                              " (%llu so far)\n",
                              static_cast<unsigned>(header.getMessageType()),
                              header.sourcePortIdentity.clockIdentity.toString().c_str(),
-                             static_cast<unsigned long long>(malformedMessages_));
+                             printable(counters_.malformed));
             }
         }
         if (check != PTPMessageCheck::Ok) continue;
 
         switch (header.getMessageType()) {
             case PTPMessageType::Delay_Req:
-                // t2 is when the request arrived. A zero here means the NIC
-                // gave us nothing, and answering with the software time would
-                // put an unmeasured number in the slave's path delay.
-                if (receiveTimeNs == 0) receiveTimeNs = clock_.currentTimeNs();
                 handleDelayReq(header, receiveTimeNs);
+                break;
+
+            case PTPMessageType::Pdelay_Req:
+                if (counters_.peerDelayRequests++ == 0) {
+                    std::fprintf(stderr,
+                                 "[ptpd] %s measures the peer delay; this port answers "
+                                 "end-to-end delay requests only\n",
+                                 header.sourcePortIdentity.clockIdentity.toString().c_str());
+                }
                 break;
 
             case PTPMessageType::Announce:
@@ -202,10 +281,12 @@ void Grandmaster::servicePort(int fd) {
     }
 }
 
-void Grandmaster::followTheReference() {
+void Grandmaster::followTheReference(TimePoint now) {
     if (reference_ == nullptr) return;
 
-    reference_->service(Clock::now());
+    // Not while a stamp is awaited: on a Compute Module 5 it comes over the
+    // same slow bus that moving the clock takes.
+    if (!pendingSync_) reference_->service(now);
     const ReferenceStatus& status = reference_->status();
     if (status.locked == announcedLocked_) return;
 
@@ -234,64 +315,52 @@ void Grandmaster::reportStatus() {
     const ReferenceStatus reference =
         reference_ != nullptr ? reference_->status() : ReferenceStatus{};
 
-    std::printf("[ptpd] %s  clockClass %u  announce %llu  sync %llu  delay_resp %llu"
+    std::printf("[ptpd] %-8s  clockClass %u  announce %llu  sync %llu  delay_resp %llu"
                 "  no-followup %llu  %s",
                 nameOf(reference.state()),
                 static_cast<unsigned>(dataset_.clockClass),
-                static_cast<unsigned long long>(announcesSent_),
-                static_cast<unsigned long long>(syncsSent_),
-                static_cast<unsigned long long>(delayResponsesSent_),
-                static_cast<unsigned long long>(droppedFollowUps_),
-                sockets_.hardwareTimestamps() ? "hw" : "sw");
+                printable(counters_.announces), printable(counters_.syncs),
+                printable(counters_.delayResponses), printable(counters_.syncsWithoutFollowUp),
+                transport_.hardwareTimestamps() ? "hw" : "sw");
 
     if (reference.available) {
         std::printf("  offset %+lld ns  drift %+.1f ns/s  edges %llu (%llu dropped,"
                     " last %.1f s ago)",
                     static_cast<long long>(reference.offsetNs), reference.driftNsps,
-                    static_cast<unsigned long long>(reference.edges),
-                    static_cast<unsigned long long>(reference.rejected),
+                    printable(reference.edges), printable(reference.rejected),
                     reference.secondsSinceEdge);
     }
     std::printf("\n");
 }
 
-void Grandmaster::run(const std::atomic<bool>& running) {
-    const auto announcePeriod = intervalFrom(profile_->settings.logAnnounceInterval);
-    const auto syncPeriod = intervalFrom(profile_->settings.logSyncInterval);
+bool Grandmaster::tick(TimePoint now, std::string& error) {
+    followTheReference(now);
+    servicePort(PtpTransport::Channel::Event);
+    servicePort(PtpTransport::Channel::General);
+    if (!followUpPendingSync(now, error)) return false;
 
-    auto nextAnnounce = Clock::now();
-    auto nextSync = Clock::now();
-    auto nextStatus = Clock::now() + std::chrono::seconds(1);
+    if (now >= nextAnnounce_) {
+        sendAnnounce();
+        advance(nextAnnounce_, intervalFrom(profile_->settings.logAnnounceInterval), now);
+    }
+    if (now >= nextSync_ && !pendingSync_) {
+        sendSync(now);
+        advance(nextSync_, intervalFrom(profile_->settings.logSyncInterval), now);
+    }
 
+    if (now >= nextStatus_) {
+        reportStatus();
+        advance(nextStatus_, std::chrono::seconds(1), now);
+    }
+    return true;
+}
+
+bool Grandmaster::run(const std::atomic<bool>& running, std::string& error) {
     while (running.load(std::memory_order_acquire)) {
-        const auto now = Clock::now();
-
-        if (now >= nextAnnounce) {
-            sendAnnounce();
-            nextAnnounce += announcePeriod;
-            // A machine that was stopped (a suspend, a long stall) would
-            // otherwise send a burst catching up on every message it missed.
-            if (nextAnnounce < now) nextAnnounce = now + announcePeriod;
-        }
-
-        if (now >= nextSync) {
-            sendSyncPair();
-            nextSync += syncPeriod;
-            if (nextSync < now) nextSync = now + syncPeriod;
-        }
-
-        followTheReference();
-        servicePort(sockets_.eventFd());
-        servicePort(sockets_.generalFd());
-
-        if (now >= nextStatus) {
-            reportStatus();
-            nextStatus += std::chrono::seconds(1);
-            if (nextStatus < now) nextStatus = now + std::chrono::seconds(1);
-        }
-
+        if (!tick(Clock::now(), error)) return false;
         std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
+    return true;
 }
 
 }  // namespace AES67::LinuxPtpd
