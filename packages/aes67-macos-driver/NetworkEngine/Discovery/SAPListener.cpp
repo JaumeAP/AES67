@@ -285,10 +285,11 @@ void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
 // announcements and deletions alike). The host has to be asked for because the
 // rest is in the packet, for anybody to copy: a copy took the place of the
 // real announcement. When the sender supplied no hash, falls back to the
-// session name, and for a session with no name of its own (RFC 4566 §5.3) to
-// its o= line, which names it globally whatever its version (§5.2). One that
-// has neither never matches, so an unnamed session can't be confused with
-// another unnamed one.
+// session name together with the o= line, which names a session globally
+// whatever its version (RFC 4566 §5.2). Where an id of 0 makes that line name
+// none, the name tells, and for a session with no name of its own (§5.3) the
+// line as it is. One that has neither never matches, so an unnamed session
+// can't be confused with another unnamed one.
 bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
     if (a.sourceAddress != b.sourceAddress) return false;
     if (a.msgIdHash != 0 && b.msgIdHash != 0) {
@@ -296,6 +297,7 @@ bool SAPListener::sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b
                a.originatingSource == b.originatingSource;
     }
     if (a.sessionName != b.sessionName) return false;
+    if (a.origin.hasSessionId() && b.origin.hasSessionId()) return a.origin == b.origin;
     if (SDPFields::isMeaningfulSessionName(a.sessionName)) return true;
 
     return !a.origin.isEmpty() && a.origin == b.origin;

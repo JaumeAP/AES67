@@ -41,15 +41,14 @@ class SAPSessionList {
 public:
     /// Backstop against a flood of one-shot sessions, whoever they claim to
     /// come from. Expiry is the real mechanism. As many as the directory takes:
-    /// a live session pushed out of here is news at its next announcement, and
-    /// a stream then tries again a move that could not be made.
+    /// a live session pushed out of here is news at its next announcement.
     static constexpr size_t kMost = SessionDirectory::kMost;
 
     /// Files an announcement; a deletion is for withdraw(). Gives whether it is
     /// news. A repeat, which announcers send indefinitely, is not.
     bool take(const SAPAnnouncement& heard) {
         assert(!heard.isDeletion);
-        // Here too and not only on reading: the driver never reads the list.
+        // Reading leaves out what is over and removes nothing.
         dropExpired(heard.lastSeen);
         const bool isInstead = giveUpSilent(heard);
         withdrawn_.erase(std::remove_if(withdrawn_.begin(), withdrawn_.end(),
@@ -94,7 +93,7 @@ public:
     ///   - what ended, as it was announced and marked as a deletion, for whoever
     ///     keeps a list by SessionDirectory::identityOf(): one for each entry,
     ///     and none while its host still announces something of it;
-    ///   - what is there in place of what ended, which is news.
+    ///   - what is announced of the same entry, which shows that now.
     ///
     /// The second copy of a deletion, which goes to each SAP group, names what
     /// is gone already and does nothing.
@@ -134,7 +133,7 @@ public:
         }
 
         std::vector<SAPAnnouncement> told = endedEntries(gone);
-        for (const SAPAnnouncement* one : inPlaceOf(gone)) told.push_back(*one);
+        for (const SAPAnnouncement* one : shownInsteadOf(gone)) told.push_back(*one);
         return told;
     }
 
@@ -313,14 +312,18 @@ private:
         return ended;
     }
 
-    /// What is announced in place of what has left the list, for receivers and
-    /// for the directory: of each the one heard last.
-    std::vector<const SAPAnnouncement*> inPlaceOf(const std::vector<Listed>& gone) const {
+    /// What is announced of the directory's entries for what has left the list:
+    /// of each the one heard last.
+    std::vector<const SAPAnnouncement*> shownInsteadOf(const std::vector<Listed>& gone) const {
         std::vector<const SAPAnnouncement*> found;
-        const auto addLast = [&](auto isInPlace) {
+        for (const Listed& one : gone) {
             const Listed* last = nullptr;
             for (const Listed& known : sessions_) {
-                if (known.isAnnounced && isInPlace(known.said) &&
+                // What overtook this one is shown in its entry already, unless
+                // that is at another address: there the entry goes on showing
+                // this one.
+                if (known.isAnnounced && isOneEntry(known.said, one.said) &&
+                    (one.isAnnounced || !isOneForReceivers(known.said, one.said)) &&
                     (last == nullptr || known.said.lastSeen > last->said.lastSeen)) {
                     last = &known;
                 }
@@ -329,19 +332,6 @@ private:
                 std::find(found.begin(), found.end(), &last->said) == found.end()) {
                 found.push_back(&last->said);
             }
-        };
-        for (const Listed& one : gone) {
-            if (one.isAnnounced) {
-                addLast([&](const SAPAnnouncement& known) {
-                    return isOneForReceivers(known, one.said);
-                });
-            }
-            // What overtook this one is shown in its entry already, unless that
-            // is at another address: there the entry goes on showing this one.
-            addLast([&](const SAPAnnouncement& known) {
-                return isOneEntry(known, one.said) &&
-                       (one.isAnnounced || !isOneForReceivers(known, one.said));
-            });
         }
         return found;
     }

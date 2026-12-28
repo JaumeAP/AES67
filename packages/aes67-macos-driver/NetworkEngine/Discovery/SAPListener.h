@@ -38,8 +38,8 @@ struct SAPAnnouncement {
     bool isDeletion{false};
 
     /// Only in a callback. True for what the session's host said last, said
-    /// again: the session is still there, and whoever acts on what is new has
-    /// nothing to do. See SAPSessionList::take().
+    /// again: the session is still there, and nothing about it is new. See
+    /// SAPSessionList::take().
     bool isRepeat{false};
 
     /// SAP session identity, straight from the packet header and present in
@@ -50,8 +50,9 @@ struct SAPAnnouncement {
     /// session with no SDP `s=` name — is still identified exactly, rather
     /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back, for an
-    /// announcement, to (sessionName, sourceAddress), and for a session with no
-    /// name to the user, session id and address of its `o=` line. A deletion
+    /// announcement, to sessionName, sourceAddress and the user, session id and
+    /// address of its `o=` line, without the line when its id is 0 and there is
+    /// a name. A deletion
     /// has no name, and goes by that line and its version: see
     /// SAPSessionList::withdraw().
     ///
@@ -99,7 +100,7 @@ public:
     
     // Register a callback to receive SAP announcements, repeats included, and
     // those that are withdrawn, marked as deletions. After a deletion also what
-    // is announced in place of what ended, as it was last heard. It runs on the
+    // the directory shows in place of what ended, as it was last heard. It runs on the
     // listener's thread, between two packets, and may ask for the list below:
     // that is already as the packet left it.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);

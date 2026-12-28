@@ -2,9 +2,9 @@
 // TestSAPSessionList.cpp
 // AES67 macOS Driver
 //
-// What of all that is announced is news. A sink follows its source on news, so
-// a repeat taken for news makes it try again, and news taken for a repeat
-// leaves it on a group nobody sends to.
+// What of all that is announced is news, and what is announced now. A sink goes
+// by the second, so what is listed too long leaves it on a group nobody sends
+// to, and what is not listed cannot be followed.
 //
 //   the same session is  | and now comes   | it is
 //   ---------------------+-----------------+----------------------------------
@@ -15,7 +15,8 @@
 //   overtaken, given up  | the same        | news, and it is announced again
 //
 // "The same session" is what SAPListener::sameSession() says: one host, one
-// originating source and one hash, and without a hash one name.
+// originating source and one hash, and without a hash one name and one o= line,
+// of which an id of 0 leaves the name.
 //
 // News overtakes what else its host said, under other hashes, of the same
 // session: the one its o= line names. With the same line, version included, and
@@ -28,10 +29,10 @@
 // One session is in place of another of its host when a receiver goes by the
 // same thing for both, which is the name, or when both are one entry of the
 // directory. It is given up when one in its place is announced after too long a
-// silence (SAPSilence). When it is withdrawn, the one in its place is news at
-// once.
+// silence (SAPSilence). When it is withdrawn, what is announced of its entry is
+// news at once.
 //
-// What a receiver does with the news is in TestSinkRepoint.cpp, and in
+// What a receiver does with the list is in TestSinkRepoint.cpp, and in
 // TestDescriptionSource.cpp for the Linux service.
 //
 // A deletion, and what is listed of the same host:
@@ -284,27 +285,44 @@ TEST_CASE("Two sessions with one o= line and two names are two sessions") {
     }
 }
 
-TEST_CASE("What is in place of a withdrawn session is news at once") {
+TEST_CASE("A withdrawn session is told of once, with what its entry shows then") {
+    // An entry of the directory is, with an id of 0, what is sent to one place.
     SAPSessionList list;
-    CHECK(list.take(heard(0, 1, sdp(1, "1"))));
-    CHECK(list.take(heard(1, 2, sdp(2, "2"))));
-    CHECK(list.take(heard(2, 3, sdp(3, "3"))));
-    CHECK(list.take(heard(3, 4, sdp(4, "4", "Studio Mic 2"))));
-    CHECK(list.take(heard(4, 5, sdp(5, "5"), "198.51.100.9")));
-    CHECK_FALSE(list.take(heard(5, 2, sdp(2, "2"))));
-    // The one of its name and host that was heard last.
+    CHECK(list.take(heard(0, 1, sdp(1, "0"))));
+    CHECK(list.take(heard(1, 2, sdp(1, "0", "Studio Mic 2"))));
+    CHECK(list.take(heard(2, 3, sdp(1, "0", "Studio Mic 3"))));
+    CHECK(list.take(heard(3, 4, sdp(4, "4"))));
+    CHECK(list.take(heard(4, 5, sdp(1, "0", "Studio Mic 2"), "198.51.100.9")));
+    CHECK_FALSE(list.take(heard(5, 2, sdp(1, "0", "Studio Mic 2"))));
+    // The one of its place and host that was heard last.
     const auto told = list.withdraw(heard(10, 1, ""));
-    REQUIRE(told.size() == 2);
-    CHECK(told[0].isDeletion);
-    CHECK(told[0].sessionDescription == sdp(1, "1"));
-    CHECK_FALSE(told[1].isDeletion);
-    CHECK_FALSE(told[1].isRepeat);
-    CHECK(told[1].sessionDescription == sdp(2, "2"));
-    CHECK(told[1].lastSeen == kBegun + std::chrono::seconds(5));
+    REQUIRE(told.size() == 1);
+    CHECK_FALSE(told[0].isDeletion);
+    CHECK_FALSE(told[0].isRepeat);
+    CHECK(told[0].sessionDescription == sdp(1, "0", "Studio Mic 2"));
+    CHECK(told[0].lastSeen == kBegun + std::chrono::seconds(5));
     // The second copy says nothing.
     CHECK(list.withdraw(heard(10, 1, "")).empty());
-    // With nothing in its place, only that it ended.
-    CHECK(list.withdraw(heard(11, 4, "")).size() == 1);
+    // With no more of its entry, only that it ended, though another is called
+    // the same.
+    CHECK(list.take(heard(11, 6, sdp(6, "6"))));
+    const auto ended = list.withdraw(heard(12, 4, ""));
+    REQUIRE(ended.size() == 1);
+    CHECK(ended[0].isDeletion);
+    CHECK(ended[0].sessionDescription == sdp(4, "4"));
+}
+
+TEST_CASE("Without a hash, two sessions of one name are told apart by their o= lines") {
+    SAPSessionList list;
+    for (int second = 0; second < 600; second += 30) {
+        CAPTURE(second);
+        CHECK(list.take(heard(second, 0, sdp(1, "1"))) == (second == 0));
+        CHECK(list.take(heard(second + 15, 0, sdp(9, "2"))) == (second == 0));
+        CHECK(list.current(kBegun + std::chrono::seconds(second + 15)).size() == 2);
+    }
+    // One that says something else is still the same one.
+    CHECK(list.take(heard(601, 0, sdp(5, "1"))));
+    CHECK(list.current(kBegun + std::chrono::seconds(601)).size() == 2);
 }
 
 TEST_CASE("A sender that chose a new id, and one that goes back to the old one, are followed") {
