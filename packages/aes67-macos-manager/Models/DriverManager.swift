@@ -9,18 +9,6 @@ import ServiceManagement
 import SwiftUI
 import CoreAudio
 
-// MARK: - Pending Stream for Sample Rate Mismatch
-
-struct PendingStreamInfo {
-    let name: String
-    let multicastIP: String
-    let port: UInt16
-    let numChannels: UInt16
-    let sampleRate: UInt32
-    let encoding: String
-    let ptpDomain: Int
-}
-
 // MARK: - PTP Diagnostics
 
 /// Swift representation of PTP diagnostic information
@@ -107,8 +95,6 @@ class DriverManager: ObservableObject {
 
     // Sample rate management
     @Published var currentDeviceSampleRate: Double = 48000.0
-    @Published var showSampleRateMismatchAlert: Bool = false
-    @Published var pendingStream: PendingStreamInfo?
 
     // Supported sample rates for the device
     static let supportedSampleRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
@@ -971,26 +957,15 @@ class DriverManager: ObservableObject {
     }
 
     /// Adds a stream, checking for sample rate compatibility
-    /// Returns the result indicating success or the reason for failure
-    @discardableResult
+    /// Returns the result indicating success or the reason for failure, which
+    /// the caller has to show: nothing else does.
     func addStream(name: String, multicastIP: String, port: UInt16,
                    numChannels: UInt16, sampleRate: UInt32, encoding: String,
-                   ttl: UInt8 = 32, ptpDomain: Int = 0, description: String? = nil,
+                   ttl: UInt8 = 32, ptpDomain: Int, description: String? = nil,
                    bypassSampleRateCheck: Bool = false) -> AddStreamResult {
 
         // Check sample rate compatibility unless bypassed
         if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
-            // Store pending stream for later addition
-            pendingStream = PendingStreamInfo(
-                name: name,
-                multicastIP: multicastIP,
-                port: port,
-                numChannels: numChannels,
-                sampleRate: sampleRate,
-                encoding: encoding,
-                ptpDomain: ptpDomain
-            )
-            showSampleRateMismatchAlert = true
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
         }
 
@@ -1033,28 +1008,20 @@ class DriverManager: ObservableObject {
         return .success
     }
 
-    /// Adds the pending stream after sample rate change confirmation
-    func addPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        _ = addStream(
-            name: pending.name,
-            multicastIP: pending.multicastIP,
-            port: pending.port,
-            numChannels: pending.numChannels,
-            sampleRate: pending.sampleRate,
-            encoding: pending.encoding,
-            ptpDomain: pending.ptpDomain,
-            bypassSampleRateCheck: true
-        )
-
-        pendingStream = nil
-    }
-
-    /// Cancels the pending stream addition
-    func cancelPendingStream() {
-        pendingStream = nil
-        showSampleRateMismatchAlert = false
+    /// Says in an alert why a stream was not added, for a caller that has no
+    /// other place to say it. Nothing when it was added.
+    func explainRefusal(_ result: AddStreamResult, of name: String) {
+        switch result {
+        case .success:
+            break
+        case .sampleRateMismatch(let streamRate, let deviceRate):
+            showAlert(title: "Cannot add \(name)",
+                      message: "It is at \(streamRate) Hz and the device at \(Int(deviceRate)) Hz. "
+                             + "Change the sample rate of the device first.")
+        case .channelLimitExceeded:
+            showAlert(title: "Cannot add \(name)",
+                      message: "With it the streams would have more than 128 channels.")
+        }
     }
 
     func removeStream(_ stream: StreamInfo) {
@@ -1138,7 +1105,6 @@ class DriverManager: ObservableObject {
             var sampleRate: UInt32 = 48000
             var encoding = "L24"
             var ttl: UInt8 = 32
-            var ptpDomain: Int = 0
 
             for line in lines {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -1172,10 +1138,6 @@ class DriverManager: ObservableObject {
                         if parts.count >= 2, let r = UInt32(parts[1]) { sampleRate = r }
                         if parts.count >= 3, let c = UInt16(parts[2]) { numChannels = c }
                     }
-                } else if trimmed.contains("clock-domain:") || trimmed.contains("ptp-domain") {
-                    if let match = trimmed.range(of: #"\d+"#, options: .regularExpression) {
-                        if let d = Int(trimmed[match]) { ptpDomain = d }
-                    }
                 }
             }
 
@@ -1184,9 +1146,10 @@ class DriverManager: ObservableObject {
                 return
             }
 
-            addStream(name: name, multicastIP: multicastIP, port: port,
-                     numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                     ttl: ttl, ptpDomain: ptpDomain)
+            let result = addStream(name: name, multicastIP: multicastIP, port: port,
+                                   numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
+                                   ttl: ttl, ptpDomain: SDPClock.domain(in: content))
+            explainRefusal(result, of: name)
 
         } catch {
             print("Failed to import SDP: \(error)")
@@ -1408,17 +1371,6 @@ class DriverManager: ObservableObject {
             print("Failed to set device sample rate: \(status)")
             return false
         }
-    }
-
-    /// Changes device sample rate and adds the pending stream
-    func changeSampleRateAndAddPendingStream() {
-        guard let pending = pendingStream else { return }
-
-        if setDeviceSampleRate(Double(pending.sampleRate)) {
-            addPendingStream()
-        }
-
-        showSampleRateMismatchAlert = false
     }
 
     // MARK: - Device Channel Count

@@ -12,6 +12,7 @@ runUninstallPlanTests()
 runNmosResourcesTests()
 runSessionListTests()
 runDriverVersionTests()
+runSDPClockTests()
 runNmosClockAndChannelMapTests()
 runFixedSinkTests()
 

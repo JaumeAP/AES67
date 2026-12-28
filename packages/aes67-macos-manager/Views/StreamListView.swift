@@ -190,6 +190,9 @@ struct StreamListView: View {
                 numChannels: pending.numChannels,
                 sampleRate: pending.sampleRate,
                 encoding: pending.encoding,
+                ttl: pending.ttl,
+                ptpDomain: pending.ptpDomain,
+                description: pending.description,
                 bypassSampleRateCheck: true
             )
 
@@ -263,6 +266,9 @@ struct StreamListView: View {
                     numChannels: parsed.numChannels,
                     sampleRate: parsed.sampleRate,
                     encoding: parsed.encoding,
+                    ttl: parsed.ttl,
+                    ptpDomain: parsed.ptpDomain,
+                    description: parsed.description,
                     bypassSampleRateCheck: true
                 )
 
@@ -442,15 +448,6 @@ struct StreamListView: View {
                     }
                 }
 
-                // ptp-domain attribute for AES67
-                else if attrData.hasPrefix("clock-domain:") || attrData.contains("ptp-domain") {
-                    if let domainMatch = attrData.range(of: #"\d+"#, options: .regularExpression) {
-                        if let domain = Int(attrData[domainMatch]) {
-                            parsed.ptpDomain = domain
-                        }
-                    }
-                }
-
                 // source-filter for SSM (Source-Specific Multicast)
                 // Format: a=source-filter: incl IN IP4 <dest-addr> <src-addr>
                 else if attrData.hasPrefix("source-filter:") {
@@ -462,6 +459,8 @@ struct StreamListView: View {
                 }
             }
         }
+
+        parsed.ptpDomain = SDPClock.domain(in: content)
 
         // Validate required fields
         guard foundAudioMedia else {

@@ -27,10 +27,12 @@ swiftc -o "$BIN" \
     Models/NmosResources.swift \
     Models/SessionList.swift \
     Models/DriverVersion.swift \
+    Models/SDPClock.swift \
     Tests/PrivilegedScriptTests.swift \
     Tests/NmosResourcesTests.swift \
     Tests/SessionListTests.swift \
     Tests/DriverVersionTests.swift \
+    Tests/SDPClockTests.swift \
     Tests/main.swift
 
 "$BIN"
