@@ -107,11 +107,15 @@ PTPMaster::~PTPMaster() { stop(); }
 bool PTPMaster::start() {
     if (running_.load(std::memory_order_acquire)) return false;
 
+    // Said the first time only, as in PTPSlave::start().
+    std::ostream nowhere(nullptr);
+    std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
+
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
         selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
     } else {
-        std::cerr << "[PTPMaster] Warning: could not get MAC for "
+        errorsOut << "[PTPMaster] Warning: could not get MAC for "
                   << config_.interfaceName << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i)
@@ -120,8 +124,9 @@ bool PTPMaster::start() {
     selfPortId_.portNumber = 1;
     grandmasterIdentity_ = selfPortId_.clockIdentity;
 
-    if (!createSockets()) {
-        std::cerr << "[PTPMaster] Failed to create PTP sockets on "
+    startFailed_ = !createSockets(errorsOut);
+    if (startFailed_) {
+        errorsOut << "[PTPMaster] Failed to create PTP sockets on "
                   << config_.interfaceName << '\n';
         return false;
     }
@@ -159,11 +164,11 @@ void PTPMaster::stop() {
 // same multicast group and ports (IEEE 1588-2008 §13.1)
 // ============================================================================
 
-bool PTPMaster::createSockets() {
+bool PTPMaster::createSockets(std::ostream& errorsOut) {
     eventSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     generalSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (eventSocket_ < 0 || generalSocket_ < 0) {
-        std::cerr << "[PTPMaster] Failed to create sockets: " << strerror(errno) << '\n';
+        errorsOut << "[PTPMaster] Failed to create sockets: " << strerror(errno) << '\n';
         closeSockets();
         return false;
     }
@@ -187,7 +192,7 @@ bool PTPMaster::createSockets() {
     genAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     genAddr.sin_port = htons(config_.generalPort);
     if (bind(generalSocket_, reinterpret_cast<struct sockaddr*>(&genAddr), sizeof(genAddr)) < 0) {
-        std::cerr << "[PTPMaster] Failed to bind general socket: " << strerror(errno) << '\n';
+        errorsOut << "[PTPMaster] Failed to bind general socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
     }
@@ -196,7 +201,7 @@ bool PTPMaster::createSockets() {
     evtAddr.sin_addr.s_addr = htonl(INADDR_ANY);
     evtAddr.sin_port = htons(config_.eventPort);
     if (bind(eventSocket_, reinterpret_cast<struct sockaddr*>(&evtAddr), sizeof(evtAddr)) < 0) {
-        std::cerr << "[PTPMaster] Failed to bind event socket: " << strerror(errno) << '\n';
+        errorsOut << "[PTPMaster] Failed to bind event socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
     }
@@ -219,7 +224,7 @@ bool PTPMaster::createSockets() {
     for (int sock : {generalSocket_, eventSocket_}) {
         hearOwnMulticastOnly(sock);
         if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-            std::cerr << "[PTPMaster] Failed to join multicast: "
+            errorsOut << "[PTPMaster] Failed to join multicast: "
                       << strerror(errno) << '\n';
             closeSockets();
             return false;

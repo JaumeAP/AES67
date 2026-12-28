@@ -2,7 +2,7 @@
 // PTPServiceFixture.h
 // AES67 macOS Driver - test support
 // The two ends of the PTP daemon's status socket, for the suites that need one:
-// a path of their own, a daemon of the version before, and a wait.
+// a path of their own and a daemon of the version before.
 //
 #pragma once
 
@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -31,16 +30,6 @@ namespace AES67::TestSupport {
 inline std::string TempSocketPath(const char* name) {
     return std::string("/tmp/aes67ptpd-test-") + name + "-"
            + std::to_string(::getpid()) + ".sock";
-}
-
-template <typename Predicate>
-bool waitFor(Predicate&& done, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return done();
 }
 
 /// The daemon of the version before, which goes on running when the driver is

@@ -60,10 +60,9 @@ public:
     // means anything once two threads are involved.
     PTPDiagnostics getDiagnostics();
 
-    // Returns true if running in stub mode: asked for in the constructor, or
-    // because the arbitrator could not start. Nothing measures the network's
-    // clock then, nor will. A slave that could not start is tried again, and is
-    // not this.
+    // Returns true if running in stub mode, which the constructor is asked for.
+    // Nothing measures the network's clock then, nor will. A slave or an
+    // arbitrator that could not start is tried again, and is not this.
     bool isStubMode() const { return stubMode_; }
 
     // --- Shared PTP daemon -------------------------------------------------
@@ -123,7 +122,8 @@ public:
     // PTPSlave wrapper. Calling this before init() switches it to a
     // PTPArbitrator instead — BMCA-driven, capable of becoming grandmaster
     // when nothing better is on the wire, falling back to slave when there
-    // is. See PTPArbitrator.h.
+    // is. See PTPArbitrator.h. One that cannot start is tried again every
+    // kSlavePause, as a slave is.
 
     /// Must be called before init(). clockSourceKind/lockToDeviceID pick
     /// what a Master role would advertise as its own clock (see
@@ -149,7 +149,7 @@ private:
     enum class Source { None, Slave, Daemon };
 
     /// How long a daemon may go without a lock, and how long after one attempt
-    /// to start the slave the next one comes.
+    /// to start the slave or the arbitrator the next one comes.
     static constexpr std::chrono::seconds kSlavePause{5};
 
     /// No lock, and nothing left over from the master it was with: offset,
@@ -161,6 +161,10 @@ private:
     /// source changes to and from Slave in them only.
     bool startSlave();
     void stopSlave();
+    /// For start(), and for arbitratorLoop() after it.
+    bool startArbitrator();
+    /// Logs how a start went, a failure the first time only, and hands it back.
+    bool noteStart(const char* what, bool started);
 
     PTPState state_;
     PTPDiagnostics diagnostics_;
@@ -174,7 +178,7 @@ private:
     // It runs while it is the source.
     std::unique_ptr<PTPSlave> ptpSlave_;
     std::atomic<Source> source_{Source::None};
-    bool slaveStartFailed_{false};  // the last time, so it has been said
+    bool startFailed_{false};  // the last time, so it has been said
     std::optional<std::pair<uint16_t, uint16_t>> loopbackPorts_;  // event, general
 
     // Master-capable path (null unless enableMasterCapability() was called)
@@ -183,11 +187,14 @@ private:
     PTPClockSourceKind masterClockSourceKind_{PTPClockSourceKind::Internal};
     AudioDeviceID masterLockToDeviceID_{kAudioObjectUnknown};
     std::unique_ptr<PTPArbitrator> ptpArbitrator_;
+    std::atomic<bool> arbitratorRuns_{false};
 
     // Reader for the privileged daemon's status socket, and the thread that
     // turns its statuses into measurements for the rest of the driver, and
-    // chooses between it and the slave.
+    // chooses between it and the slave. With an arbitrator that could not start
+    // the thread tries that again instead, and ends once it has.
     void serviceLoop();
+    void arbitratorLoop();
     std::unique_ptr<PTPServiceClient> serviceClient_;
     std::thread serviceThread_;
     std::atomic<bool> serviceRunning_{false};

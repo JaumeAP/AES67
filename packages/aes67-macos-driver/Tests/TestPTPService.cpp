@@ -12,6 +12,7 @@
 #include "NetworkEngine/PTP/PTPService.h"
 #include "support/PTPServiceFixture.h"
 #include "support/RudeClient.h"
+#include "support/WaitFor.h"
 
 #include <chrono>
 #include <cstdint>

@@ -6,7 +6,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/RepeatingTask.h"
-#include "support/PTPServiceFixture.h"
+#include "support/WaitFor.h"
 
 #include <atomic>
 #include <chrono>

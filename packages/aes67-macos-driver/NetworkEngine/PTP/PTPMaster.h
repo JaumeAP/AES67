@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <thread>
@@ -69,7 +70,7 @@ public:
     int malformedCount() const { return malformedCount_.load(std::memory_order_relaxed); }
 
 private:
-    bool createSockets();
+    bool createSockets(std::ostream& errorsOut);
     void closeSockets();
 
     // Listens for foreign Announce (BMCA input) on the general socket.
@@ -124,6 +125,7 @@ private:
     std::thread receiveThread_;
     std::thread transmitThread_;
     std::atomic<bool> running_{false};
+    bool startFailed_{false};  // the last start(), so the reason has been said
 
     std::atomic<PTPMasterRole> role_{PTPMasterRole::Listening};
     std::chrono::steady_clock::time_point startTime_;

@@ -18,6 +18,7 @@
 #include "NetworkEngine/RTP/SenderTimestamp.h"
 #include "support/PTPServiceFixture.h"
 #include "support/PortHolder.h"
+#include "support/WaitFor.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -471,6 +472,43 @@ TEST_CASE("A slave that cannot start is tried again, and that is said once") {
     std::cerr.rdbuf(before);
     CHECK(occurrences(log.str(), "Failed to bind event socket") == 1);
     CHECK(occurrences(log.str(), "Failed to start PTP slave") == 1);
+}
+
+TEST_CASE("A clock that can be master and cannot start is tried again, and that is said once") {
+    constexpr uint16_t kEvent = 10345;
+    std::ostringstream log;
+    std::streambuf* const before = std::cerr.rdbuf(log.rdbuf());
+    auto holder = std::make_unique<PortHolder>(kEvent);
+    PTPDInterface ptp(false);
+    ptp.enableMasterCapability(PTPClockSourceKind::Internal);
+    ptp.setLoopbackPorts(kEvent, kEvent + 1);
+    CHECK(holder->holds());
+    CHECK(ptp.init("lo0"));
+    ptp.start();
+    CHECK(ptp.getDiagnostics().masterClockID == "STUB-LOCAL-CLOCK (PTP START FAILED)");
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+    CHECK_FALSE(ptp.isStubMode());
+    // Time for one more attempt.
+    std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+
+    // With the port free it starts, and is the master of a segment with none.
+    holder.reset();
+    CHECK(waitFor([&] { return ptp.getDiagnostics().isLocked; }, std::chrono::milliseconds(20000)));
+    CHECK(ptp.getRole() == PTPRole::Master);
+    ptp.stop();
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+    CHECK(isFree(kEvent));
+
+    // One that is stopped while it tries does not go on trying.
+    holder = std::make_unique<PortHolder>(kEvent);
+    ptp.start();
+    ptp.stop();
+    CHECK_FALSE(ptp.getDiagnostics().isLocked);
+    std::cerr.rdbuf(before);
+    // Once at each outage.
+    CHECK(occurrences(log.str(), "Failed to bind event socket") == 2);
+    CHECK(occurrences(log.str(), "Failed to start PTP arbitrator") == 2);
 }
 
 TEST_CASE("Nothing of the last master is left once it is gone") {

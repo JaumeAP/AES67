@@ -1,8 +1,6 @@
 #include "PTPArbitrator.h"
 #include "CoreAudioClockSource.h"
 
-#include <iostream>
-
 namespace AES67 {
 
 PTPArbitrator::PTPArbitrator(const PTPArbitratorConfig& config) : config_(config) {
@@ -37,10 +35,7 @@ bool PTPArbitrator::start() {
         if (pendingCallback_) slave_->setMeasurementCallback(pendingCallback_);
     }
 
-    if (!master_->start()) {
-        std::cerr << "[PTPArbitrator] Failed to start PTPMaster" << '\n';
-        return false;
-    }
+    if (!master_->start()) return false;   // it has said why
 
     running_.store(true, std::memory_order_release);
     monitorThread_ = std::thread(&PTPArbitrator::monitorThread, this);
