@@ -328,10 +328,14 @@ announcement comes from the host the stream is already bound to.
 `Daemon/aes67ptpd.cpp` builds a small daemon that runs one PTP engine for the
 host and publishes offset, path delay and lock state on a Unix-domain socket
 (`/var/run/aes67ptpd.sock`, wire format in `Shared/PTPServiceProtocol.h`).
-When that socket exists, `PTPDInterface` reads it instead of starting a second
-PTP engine inside coreaudiod; when it does not, the in-process path runs
-exactly as before, and `setPreferPrivilegedDaemon(false)` refuses the daemon
-outright.
+While that daemon publishes, `PTPDInterface` reads it instead of running a second
+PTP engine inside coreaudiod. While it does not, because it is not there, waits
+to be approved in System Settings, speaks another version or measures another
+domain, the engine inside coreaudiod measures the network's clock itself, and
+hands over at the first status of a daemon that comes later. The lock is lost
+for the seconds that the other needs to find its own; a sender counts on
+meanwhile, on the same clock. `setPreferPrivilegedDaemon(false)` refuses the
+daemon outright.
 
 It is a LaunchDaemon for lifecycle, not for privilege: one engine per host
 rather than one per process, alive across coreaudiod restarts and plugin

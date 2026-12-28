@@ -1004,7 +1004,7 @@ set_tests_properties(SourceFilterSet PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
 set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.
-set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
+set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 120)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(RTSPServer PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(DaemonRTSPInterop PROPERTIES LABELS "integration;network;interop" TIMEOUT 60)
