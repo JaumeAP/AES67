@@ -14,6 +14,7 @@
 //   - to read, step or steer it takes milliseconds, and an edge that arrives
 //     meanwhile is lost; a read or a step also loses the one being held;
 //   - a step is a read and a write, and lands milliseconds behind;
+//   - a step puts the clock back at the frequency of its crystal;
 //   - without a carrier it stands still, and gives the same edge every time.
 //
 #pragma once
@@ -38,6 +39,9 @@ public:
     int64_t busySteerNs = 1500000;
     int64_t stepShortfallNs = 4700000;
     int64_t stepScatterNs = 200000;
+    bool stepLosesFrequency = true;
+    bool stepsWork = true;             ///< false: it refuses, and does not move
+    bool frequencyWorks = true;        ///< false: it refuses, and goes on as it was
     bool carrier = true;
     bool armed = true;
 
@@ -109,7 +113,9 @@ public:
     }
 
     bool stepClock(int64_t ns) override {
+        if (!stepsWork) return false;
         ++steps;
+        if (stepLosesFrequency) frequencyNsps = 0;
         held_ = false;
         busyUntil_ = now_ + busyReadNs + busySteerNs;
         std::uniform_real_distribution<double> scatter(-1, 1);
@@ -119,6 +125,7 @@ public:
     }
 
     bool setFrequency(double nsPerSecond) override {
+        if (!frequencyWorks) return false;
         ++steerings;
         busyUntil_ = std::max(busyUntil_, now_ + busySteerNs);
         frequencyNsps = nsPerSecond;

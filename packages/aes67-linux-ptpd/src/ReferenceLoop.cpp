@@ -20,13 +20,10 @@ constexpr int64_t kBounceNs = 1000000;
 constexpr int64_t kCredibleNsps = 100000;
 constexpr int64_t kCredibleLockedNsps = 1000;
 
-/// Beyond this the clock is always stepped, however many times it has been.
+/// Beyond this the clock is stepped, and slewed up to it. A step of the CM5's
+/// clock lands up to 4.7 ms from where it was sent, so it is no way to correct
+/// less than that; and 2 ms are slewed in some twenty seconds.
 constexpr int64_t kLargestSlewNs = 2000000;
-
-/// Steps to spend on finding the phase. The first one shows how short a step
-/// falls on this clock, the second allows for it; what a third would leave is
-/// no smaller, so the rest is slewed.
-constexpr int kStepsToFindPhase = 2;
 
 /// A step that falls short by more than this was not measured right.
 constexpr int64_t kLargestShortfallNs = 20000000;
@@ -49,6 +46,9 @@ constexpr double kIntegralLocked = 0.1;
 /// the other. Above this, in ns per second, that second measures nothing.
 constexpr double kLargestSmallChangeNsps = 500;
 
+/// The part of a change of frequency that may be missing from that second.
+constexpr double kLateShare = 0.3;
+
 /// extraEdges_ at which the input is no pulse per second.
 constexpr int kTooManyExtraEdges = 10;
 
@@ -64,46 +64,50 @@ const char* nameOf(ClockSourceState state) {
 }
 
 ReferenceLoop::ReferenceLoop(PulseInput& input, int64_t lockWindowNs, double startFrequency)
-    : input_(input), stepsLeft_(kStepsToFindPhase) {
+    : input_(input) {
     tuning_.kp = kProportional;
     tuning_.ki = kIntegral;
     tuning_.maxDriftNsps = static_cast<double>(kCredibleNsps);
     tuning_.lockThresholdNs = lockWindowNs;
     servo_.driftNsps =
         std::clamp(startFrequency, -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
+    commandedNsps_ = servo_.driftNsps;
     status_.available = true;
     status_.driftNsps = servo_.driftNsps;
 }
 
 void ReferenceLoop::service(TimePoint now) {
-    if (armAt_ && now >= *armAt_) {
-        armAt_.reset();
+    if (search_.armAt && now >= *search_.armAt) {
+        search_.armAt.reset();
         std::fprintf(stderr, "[ptpd] no reference edge yet: asking the clock for them again\n");
         input_.arm();
     }
 
     uint64_t edgeNs = 0;
     while (input_.nextEdge(edgeNs)) {
-        armAt_.reset();
-        const bool steppedBefore = stepped_;
+        search_.armAt.reset();
+        const bool steppedBefore = search_.stepped;
         onEdge(edgeNs, now);
         // What else is waiting was stamped before the clock moved.
-        if (stepped_ && !steppedBefore) {
+        if (search_.stepped && !steppedBefore) {
             while (input_.nextEdge(edgeNs)) {
             }
         }
     }
 
+    checkAge(now);
+    // A slew is meant to last until the next edge. Without one it has to end.
+    if (search_.lastEdge && now - lastEdgeAt_ > kHoldover) {
+        search_.candidate.reset();
+        search_.inWindow = 0;
+        measureAgain();
+    }
+}
+
+void ReferenceLoop::checkAge(TimePoint now) {
     updateAge(now);
     if (status_.locked && now - lastInWindowAt_ > kHoldover) {
         unlock(now - lastEdgeAt_ > kHoldover ? "no reference edge" : "no edge in the lock window");
-    }
-    // A slew is meant to last until the next edge. Without one it has to end.
-    if (lastEdge_ && now - lastEdgeAt_ > kHoldover) {
-        lastEdge_.reset();
-        candidate_.reset();
-        inWindow_ = 0;
-        holdFrequency();
     }
 }
 
@@ -121,17 +125,21 @@ void ReferenceLoop::discard(TimePoint now) {
 
 void ReferenceLoop::restart(TimePoint now, bool armIfSilent) {
     if (status_.locked) unlock("the clock was stopped");
-    lastEdge_.reset();
-    candidate_.reset();
-    inWindow_ = 0;
-    extraEdges_ = 0;
-    rejectedInARow_ = 0;
-    frequencyReset_ = false;
-    stepsLeft_ = kStepsToFindPhase;
-    stepped_ = false;
-    armAt_.reset();
-    if (armIfSilent) armAt_ = now + kArmAfter;
-    holdFrequency();
+    search_ = {};
+    if (armIfSilent) search_.armAt = now + kArmAfter;
+    // Even when it is the one already asked for: the clock may have forgotten.
+    command(frequency());
+}
+
+double ReferenceLoop::frequency() const {
+    return servo_.driftNsps + servo_.offsetAccumulator * tuning_.ki;
+}
+
+/// Every change of the clock's frequency. One that is refused is not one: what
+/// the clock runs at is still the last that was not.
+void ReferenceLoop::command(double nsps) {
+    const double bounded = std::clamp(nsps, -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
+    if (input_.setFrequency(bounded)) commandedNsps_ = bounded;
 }
 
 bool ReferenceLoop::isWholeSeconds(uint64_t fromNs, uint64_t toNs, int64_t& wholeSeconds,
@@ -139,26 +147,29 @@ bool ReferenceLoop::isWholeSeconds(uint64_t fromNs, uint64_t toNs, int64_t& whol
     const int64_t elapsed = static_cast<int64_t>(toNs - fromNs);
     wholeSeconds = (elapsed + kNanosecondsPerSecond / 2) / kNanosecondsPerSecond;
     if (elapsed <= 0 || wholeSeconds < 1) return false;
-    // What the clock was told to gain to move its phase is not an error.
+    // What the clock was told to gain to move its phase is not an error, nor
+    // is the part of it that came late.
     errorNs = elapsed - wholeSeconds * kNanosecondsPerSecond -
-              std::llround(phasePull_ * static_cast<double>(wholeSeconds));
-    const int64_t bound = status_.locked ? kCredibleLockedNsps : kCredibleNsps;
-    return std::llabs(errorNs) <= bound * wholeSeconds;
+              std::llround(phasePull() * static_cast<double>(wholeSeconds));
+    const int64_t bound = (status_.locked ? kCredibleLockedNsps : kCredibleNsps) * wholeSeconds +
+                          std::llround(std::abs(phasePull()) * kLateShare);
+    return std::llabs(errorNs) <= bound;
 }
 
 void ReferenceLoop::onEdge(uint64_t edgeNs, TimePoint now) {
     ++status_.edges;
-    if (!lastEdge_) {
+    if (!search_.lastEdge) {
         firstEdge(edgeNs, now);
         return;
     }
-    if (edgeNs >= *lastEdge_ && edgeNs - *lastEdge_ < static_cast<uint64_t>(kBounceNs)) {
+    if (edgeNs >= *search_.lastEdge &&
+        edgeNs - *search_.lastEdge < static_cast<uint64_t>(kBounceNs)) {
         ++status_.rejected;
         return;
     }
     int64_t wholeSeconds = 0;
     int64_t errorNs = 0;
-    if (isWholeSeconds(*lastEdge_, edgeNs, wholeSeconds, errorNs)) {
+    if (isWholeSeconds(*search_.lastEdge, edgeNs, wholeSeconds, errorNs)) {
         accept(edgeNs, wholeSeconds, errorNs, now);
     } else {
         reject(edgeNs, now);
@@ -166,13 +177,13 @@ void ReferenceLoop::onEdge(uint64_t edgeNs, TimePoint now) {
 }
 
 void ReferenceLoop::firstEdge(uint64_t edgeNs, TimePoint now) {
-    lastEdge_ = edgeNs;
+    search_.lastEdge = edgeNs;
     lastEdgeAt_ = now;
     status_.haveEdge = true;
     status_.offsetNs = offsetFromSecondBoundary(edgeNs);
     countInWindow(status_.offsetNs, now);
-    if (stepped_) {
-        stepped_ = false;
+    if (search_.stepped) {
+        search_.stepped = false;
         const int64_t shortfall = stepShortfallNs_ - status_.offsetNs;
         if (std::llabs(shortfall) <= kLargestShortfallNs) stepShortfallNs_ = shortfall;
     }
@@ -180,50 +191,46 @@ void ReferenceLoop::firstEdge(uint64_t edgeNs, TimePoint now) {
 
 void ReferenceLoop::reject(uint64_t edgeNs, TimePoint now) {
     ++status_.rejected;
-    ++rejectedInARow_;
-    extraEdges_ += 2;
-    if (!status_.locked) inWindow_ = 0;
+    ++search_.rejectedInARow;
+    search_.extraEdges += 2;
+    if (!status_.locked) search_.inWindow = 0;
 
     // One edge out of place is a glitch. A second one a whole number of
     // seconds after it is the pulse in a new place, or the clock in one:
     // somebody moved it. A good edge in between would have cleared this.
     int64_t wholeSeconds = 0;
     int64_t errorNs = 0;
-    if (candidate_ && isWholeSeconds(*candidate_, edgeNs, wholeSeconds, errorNs)) {
+    if (search_.candidate && isWholeSeconds(*search_.candidate, edgeNs, wholeSeconds, errorNs)) {
         std::fprintf(stderr, "[ptpd] the reference is %lld ns from where it was: following it\n",
                      static_cast<long long>(offsetFromSecondBoundary(edgeNs) -
-                                            offsetFromSecondBoundary(*lastEdge_)));
-        stepsLeft_ = kStepsToFindPhase;
+                                            offsetFromSecondBoundary(*search_.lastEdge)));
         accept(edgeNs, wholeSeconds, errorNs, now);
         return;
     }
-    candidate_ = edgeNs;
+    search_.candidate = edgeNs;
 
     if (status_.locked) {
-        if (extraEdges_ >= kTooManyExtraEdges) unlock("more than one edge a second");
+        if (search_.extraEdges >= kTooManyExtraEdges) unlock("more than one edge a second");
         return;
     }
-    if (rejectedInARow_ >= kRejectedToDoubtFrequency && !frequencyReset_) {
+    if (search_.rejectedInARow >= kRejectedToDoubtFrequency && !search_.frequencyReset) {
         // Whoever ran this clock before may have left it far from its own
         // frequency, where no two edges look a second apart. Once.
-        frequencyReset_ = true;
+        search_.frequencyReset = true;
         std::fprintf(stderr, "[ptpd] the reference edges are not one second apart\n");
         servo_ = {};
-        integral_ = 0;
-        phasePull_ = 0;
-        input_.setFrequency(0);
+        search_.candidate.reset();
+        measureAgain();
         status_.driftNsps = 0;
-        lastEdge_.reset();
-        candidate_.reset();
     }
 }
 
 void ReferenceLoop::accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorNs, TimePoint now) {
-    lastEdge_ = edgeNs;
+    search_.lastEdge = edgeNs;
     lastEdgeAt_ = now;
-    candidate_.reset();
-    rejectedInARow_ = 0;
-    extraEdges_ = std::max(0, extraEdges_ - 1);
+    search_.candidate.reset();
+    search_.rejectedInARow = 0;
+    search_.extraEdges = std::max(0, search_.extraEdges - 1);
 
     const int64_t offsetNs = offsetFromSecondBoundary(edgeNs);
     status_.offsetNs = offsetNs;
@@ -231,48 +238,48 @@ void ReferenceLoop::accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorN
     // The servo is told how far the clock is from the frequency it holds, so
     // its own corrections come out of the measurement first. Left in, a phase
     // correction above 1 ppm would be read as drift and taken back.
+    const double before = frequency();
     const int64_t reference = wholeSeconds * kNanosecondsPerSecond;
+    const bool measured = std::abs(phasePull()) <= kLargestSmallChangeNsps;
     const int64_t local =
-        std::abs(phasePull_) > kLargestSmallChangeNsps
-            ? reference
-            : reference + errorNs - std::llround(integral_ * static_cast<double>(wholeSeconds));
-    const double driftBefore = servo_.driftNsps + integral_;
+        measured ? reference + errorNs -
+                       std::llround((before - servo_.driftNsps) * static_cast<double>(wholeSeconds))
+                 : reference;
     const t41ptp::ServoOutcome outcome =
         t41ptp::servoUpdate(servo_, tuning_, reference, local, offsetNs);
 
     if (outcome.stepClock) {
-        if (stepsLeft_ > 0 || std::llabs(offsetNs) > kLargestSlewNs) {
-            step(offsetNs);
-        } else {
-            slew(offsetNs);
-        }
+        // The servo has let go of its integral, which is part of what the
+        // clock needs to keep pace, and does not learn a frequency less than
+        // 1 ppm away while the offset is this large. It has to be learned
+        // here: the offset may be that large because of it.
+        const double error =
+            measured ? static_cast<double>(errorNs) / static_cast<double>(wholeSeconds) : 0;
+        servo_.driftNsps =
+            std::clamp(before - error, -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
+        comeNearer(offsetNs);
     } else if (outcome.adjustFrequency) {
-        // ptp-servo.h leaves the sum of its terms unclamped: the caller that
-        // touches the hardware is the one that bounds it.
-        integral_ = outcome.integralTermNsps;
-        const double total = std::clamp(outcome.freqAdjustNsps, -tuning_.maxFreqAdjustNsps,
-                                        tuning_.maxFreqAdjustNsps);
-        phasePull_ = total - servo_.driftNsps - integral_;
-        input_.setFrequency(total);
+        search_.slewedFrom.reset();
+        command(outcome.freqAdjustNsps);
         if (outcome.mode == t41ptp::ServoMode::Frequency &&
-            std::abs(total - driftBefore) > kLargestSmallChangeNsps) {
-            lastEdge_.reset();
+            std::abs(frequency() - before) > kLargestSmallChangeNsps) {
+            search_.lastEdge.reset();
         }
     }
-    status_.driftNsps = servo_.driftNsps + integral_;
+    status_.driftNsps = frequency();
     countInWindow(offsetNs, now);
 }
 
 void ReferenceLoop::countInWindow(int64_t offsetNs, TimePoint now) {
     if (std::llabs(offsetNs) > tuning_.lockThresholdNs) {
-        inWindow_ = 0;
+        search_.inWindow = 0;
         return;
     }
     lastInWindowAt_ = now;
-    ++inWindow_;
-    if (!status_.locked && inWindow_ >= kEdgesToLock) {
+    ++search_.inWindow;
+    if (!status_.locked && search_.inWindow >= kEdgesToLock) {
         status_.locked = true;
-        extraEdges_ = 0;
+        search_.extraEdges = 0;
         setGains(kProportionalLocked, kIntegralLocked);
     }
 }
@@ -285,39 +292,57 @@ void ReferenceLoop::setGains(double proportional, double integral) {
     tuning_.ki = integral;
 }
 
+/// What an offset too large for the servo asks for.
+void ReferenceLoop::comeNearer(int64_t offsetNs) {
+    if (std::llabs(offsetNs) > kLargestSlewNs) {
+        step(offsetNs);
+    } else if (search_.slewedFrom &&
+               std::llabs(offsetNs) > std::llabs(*search_.slewedFrom) / 2) {
+        // A second of slewing should have left a quarter of it. What is left
+        // is then the error of the frequency, which that slew only balances
+        // and every other one would too: nothing is measured while the clock
+        // is being pulled.
+        measureAgain();
+    } else {
+        slew(offsetNs);
+    }
+}
+
 /// Moves the clock onto the second. On the CM5's PHY a step is a read and a
 /// write over a slow bus, and the clock ends up milliseconds behind where it
 /// was sent. That is about the same every time, so what the first step was
 /// short by is added to the next.
 void ReferenceLoop::step(int64_t offsetNs) {
-    if (stepsLeft_ > 0) --stepsLeft_;
-    integral_ = 0;
-    holdFrequency();
-    input_.stepClock(stepShortfallNs_ - offsetNs);
-    stepped_ = true;
-    lastEdge_.reset();
+    // A refusal leaves everything as it was, and the next edge asks again.
+    if (!input_.stepClock(stepShortfallNs_ - offsetNs)) return;
+    search_.stepped = true;
+    search_.slewedFrom.reset();
+    search_.lastEdge.reset();
+    // After it and not before: the CM5's driver writes the time into the
+    // register that says whether the frequency is in force, and clears that.
+    command(frequency());
 }
 
 /// Moves the clock by running it faster or slower until the next edge.
 void ReferenceLoop::slew(int64_t offsetNs) {
-    integral_ = 0;
-    const double total = std::clamp(servo_.driftNsps - static_cast<double>(offsetNs),
-                                    -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
-    phasePull_ = total - servo_.driftNsps;
-    input_.setFrequency(total);
+    command(frequency() - static_cast<double>(offsetNs));
+    // At the end of its range the clock gets nearer more slowly than it was
+    // asked to, and that says nothing about its frequency.
+    search_.slewedFrom.reset();
+    if (std::llround(phasePull()) == -offsetNs) search_.slewedFrom = offsetNs;
 }
 
-void ReferenceLoop::holdFrequency() {
-    if (phasePull_ == 0) return;
-    phasePull_ = 0;
-    input_.setFrequency(servo_.driftNsps + integral_);
+/// The next two edges are to be a second of this frequency and nothing else.
+void ReferenceLoop::measureAgain() {
+    search_.lastEdge.reset();
+    search_.slewedFrom.reset();
+    if (phasePull() != 0) command(frequency());
 }
 
 void ReferenceLoop::unlock(const char* why) {
     status_.locked = false;
     setGains(kProportional, kIntegral);
-    inWindow_ = 0;
-    stepsLeft_ = kStepsToFindPhase;
+    search_.inWindow = 0;
     std::fprintf(stderr, "[ptpd] %s: holding the last frequency, no longer announcing a lock\n",
                  why);
 }

@@ -86,6 +86,135 @@ TEST_CASE("A step that lands short is allowed for, and not repeated for ever") {
     CHECK(exact.phc.steps == 1);
 }
 
+TEST_CASE("A frequency learned wrong is measured again") {
+    // The generator starts with the box and is 3 ppm off at first. What was
+    // measured then used to balance the pull towards the pulse, for ever.
+    int late = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        Bench bench(kSomeTime + seed * 24691357ULL, seed);
+        bench.phc.stepLosesFrequency = seed % 2 == 0;
+        bench.phc.periodNs = 1e9 + 3000;
+        bench.run(11);
+        bench.phc.periodNs = 1e9;
+        late += bench.locksWithin(60) ? 0 : 1;
+    }
+    CHECK(late == 0);
+
+    // And with a pulse that shakes by a microsecond for a minute.
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        Bench bench(kSomeTime + seed * 24691357ULL, seed);
+        bench.phc.jitterNs = 1000;
+        bench.run(60);
+        bench.phc.jitterNs = 10;
+        late += bench.locksWithin(60) ? 0 : 1;
+    }
+    CHECK(late == 0);
+
+    // One cold start in a thousand ends its first slew 0.7 ppm off, which is
+    // too little for the servo to correct and too much for it to get nearer.
+    Bench rare(kSomeTime + 2419 * 25925924ULL, 2419);
+    CHECK(rare.locksWithin(60));
+}
+
+TEST_CASE("Near the pulse the clock is slewed and not stepped") {
+    // A step lands up to 4.7 ms away, which is no way to correct 20 us.
+    for (const int64_t by : {1200L, 20000L, -20000L, 200000L, -1500000L}) {
+        Bench bench(kSomeTime, 1, -18000);
+        bench.phc.frequencyNsps = -18000;
+        bench.phc.shift(static_cast<int64_t>(-bench.phc.truePhaseError()));
+        INFO("by ", by);
+        REQUIRE(bench.locksWithin(60));
+        REQUIRE(bench.phc.steps == 0);
+        bench.run(20);
+        bench.phc.shift(by);
+        double worst = 0;
+        for (int i = 0; i < 6000; ++i) {
+            bench.phc.advance(10 * kMillisecond);
+            bench.loop.service(bench.phc.steadyNow());
+            worst = std::max(worst, std::abs(bench.phc.truePhaseError()));
+        }
+        CHECK(bench.phc.steps == 0);
+        // A quarter more: a slew begins up to 250 ms into the second, and the
+        // error is reckoned as if the whole second had run at one rate.
+        CHECK(worst < static_cast<double>(std::llabs(by)) * 1.25 + 500);
+        CHECK(bench.loop.status().locked);
+        CHECK(std::abs(bench.phc.truePhaseError()) < 100);
+    }
+}
+
+TEST_CASE("The frequency is in force after a step and after a restart") {
+    // The CM5's clock goes back to its crystal when it is stepped, and may
+    // when its interface has been down.
+    Bench bench;
+    while (bench.phc.steps == 0) {
+        bench.phc.advance(10 * kMillisecond);
+        bench.loop.service(bench.phc.steadyNow());
+    }
+    bench.phc.pulse = false;
+    bench.run(10);
+    CHECK(bench.loop.status().driftNsps == doctest::Approx(-18000).epsilon(0.01));
+    CHECK(bench.phc.frequencyNsps == doctest::Approx(-18000).epsilon(0.01));
+
+    bench.phc.frequencyNsps = 0;
+    bench.loop.restart(bench.phc.steadyNow(), false);
+    CHECK(bench.phc.frequencyNsps == bench.loop.status().driftNsps);
+}
+
+TEST_CASE("What was learned under the lock is kept when the pulse moves") {
+    Bench bench;
+    REQUIRE(bench.locksWithin(60));
+    // Slow enough for the servo to follow in its integral.
+    for (int i = 0; i < 400; ++i) {
+        bench.phc.crystalNsps += 5;
+        bench.run(1);
+    }
+    REQUIRE(bench.loop.status().locked);
+    bench.run(30);
+    REQUIRE(bench.loop.status().driftNsps == doctest::Approx(-20000).epsilon(0.005));
+    bench.phc.shift(20000);
+    bench.run(4);
+    CHECK(bench.loop.status().driftNsps == doctest::Approx(-20000).epsilon(0.005));
+}
+
+TEST_CASE("A clock that refuses a step has not fallen short of it") {
+    Bench bench;
+    bench.phc.stepsWork = false;
+    bench.run(20);
+    CHECK_FALSE(bench.loop.status().locked);
+    bench.phc.stepsWork = true;
+    REQUIRE(bench.locksWithin(60));
+    CHECK(bench.phc.steps <= 2);
+
+    // 10 ms off is what a step could have fallen short by.
+    Bench near(kSomeTime - 483500000ULL);
+    near.phc.stepsWork = false;
+    near.run(10);
+    REQUIRE(near.loop.status().offsetNs == doctest::Approx(10e6).epsilon(0.1));
+    near.phc.stepsWork = true;
+    while (near.phc.steps == 0) near.run(0.01);
+    CHECK(std::abs(near.phc.truePhaseError()) < 6000000);
+}
+
+TEST_CASE("A clock that refuses a frequency goes on at the one it had") {
+    Bench bench;
+    while (bench.phc.steps < 2 || std::abs(bench.phc.frequencyNsps + 18000) < 20000) {
+        bench.run(0.01);
+        REQUIRE_FALSE(bench.loop.status().locked);
+    }
+    // The end of the slew is refused, and the clock runs on at 118 us a second.
+    // Taken for ended, its edges would be too far apart to be believed.
+    bench.phc.pulse = false;
+    bench.phc.frequencyWorks = false;
+    bench.run(5);
+    bench.phc.frequencyWorks = true;
+    bench.phc.pulse = true;
+    const uint64_t dropped = bench.loop.status().rejected;
+    bench.run(6);
+    CHECK(bench.loop.status().rejected == dropped);
+    CHECK(std::abs(bench.phc.truePhaseError()) < 400000);
+    CHECK(bench.locksWithin(60));
+}
+
 TEST_CASE("It locks over the range of a crystal, and no further") {
     for (const double crystal : {-50000.0, -900.0, 0.0, 900.0, 50000.0}) {
         Bench bench;

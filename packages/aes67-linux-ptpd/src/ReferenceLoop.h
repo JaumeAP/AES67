@@ -29,11 +29,12 @@ public:
     /// The next edge waiting to be read, in the time of the clock itself.
     virtual bool nextEdge(uint64_t& edgeNs) = 0;
 
-    /// Moves the clock by `ns` at once. It may land short of it: see
-    /// ReferenceLoop::step().
+    /// Moves the clock by `ns` at once. It may land short of it, and may lose
+    /// its frequency: see ReferenceLoop::step(). False if it has not moved.
     virtual bool stepClock(int64_t ns) = 0;
 
     /// Runs the clock this much faster than its oscillator, in ns per second.
+    /// False if it goes on as it was.
     virtual bool setFrequency(double nsPerSecond) = 0;
 
     /// Asks the clock for edges, again if it was asked before.
@@ -99,6 +100,10 @@ public:
     /// edge that arrives, or is waiting to be read, while its clock is busy.
     void service(TimePoint now);
 
+    /// Lets go of a lock that no edge has confirmed for too long. Part of
+    /// service(), and all that may be done while the clock must not be touched.
+    void checkAge(TimePoint now);
+
     /// Starts looking for the pulse from nothing, keeping the frequency. For
     /// a clock that has been stopped, as the CM5's is without a carrier. With
     /// `armIfSilent` the input is asked for edges again if none comes by
@@ -121,9 +126,11 @@ private:
     void accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorNs, TimePoint now);
     void countInWindow(int64_t offsetNs, TimePoint now);
     void setGains(double proportional, double integral);
+    void comeNearer(int64_t offsetNs);
     void step(int64_t offsetNs);
     void slew(int64_t offsetNs);
-    void holdFrequency();
+    void measureAgain();
+    void command(double nsps);
     void updateAge(TimePoint now);
     void unlock(const char* why);
     bool isWholeSeconds(uint64_t fromNs, uint64_t toNs, int64_t& wholeSeconds,
@@ -133,25 +140,31 @@ private:
     t41ptp::ServoState servo_{};
     t41ptp::ServoTuning tuning_{};
 
-    // What the clock is asked to run at, in the parts that make it up: what
-    // it needs to keep pace is servo_.driftNsps + integral_, and the rest is
-    // there to move its phase and has to be taken out of what is measured.
-    double integral_ = 0;
-    double phasePull_ = 0;
+    /// What the clock needs to keep pace with the pulse, as far as is known.
+    double frequency() const;
+    /// The rest of what it was told to run at: it is there to move the phase,
+    /// and has to be taken out of what is measured.
+    double phasePull() const { return commandedNsps_ - frequency(); }
 
-    std::optional<uint64_t> lastEdge_;   ///< the last edge believed
-    std::optional<uint64_t> candidate_;  ///< an edge out of place, or the first of a new place
+    double commandedNsps_ = 0;  ///< what the clock was last told to run at
+
+    /// What is known of the pulse, all of it forgotten by restart().
+    struct Search {
+        std::optional<uint64_t> lastEdge;   ///< the last edge believed
+        std::optional<uint64_t> candidate;  ///< out of place, or the first of a new place
+        std::optional<TimePoint> armAt;
+        /// The offset that the last slew was to take away in a second.
+        std::optional<int64_t> slewedFrom;
+        int inWindow = 0;
+        int extraEdges = 0;  ///< +2 for one out of place, -1 for a good one
+        int rejectedInARow = 0;
+        bool frequencyReset = false;
+        bool stepped = false;  ///< the last step's result is still to be seen
+    };
+    Search search_{};
+
     TimePoint lastEdgeAt_{};
     TimePoint lastInWindowAt_{};
-    std::optional<TimePoint> armAt_;
-
-    int inWindow_ = 0;
-    int extraEdges_ = 0;  ///< +2 for one out of place, -1 for a good one
-    int rejectedInARow_ = 0;
-    bool frequencyReset_ = false;
-
-    int stepsLeft_ = 0;
-    bool stepped_ = false;  ///< the last step's result is still to be seen
     int64_t stepShortfallNs_ = 0;
 
     ReferenceStatus status_{};
