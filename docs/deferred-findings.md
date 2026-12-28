@@ -305,6 +305,13 @@ request. The RTSP client escapes its path; this one does not.
   to 64, and nothing says that more than 8 are not for everybody: an AES67
   receiver only has to take streams of 1 to 8 (AES67-2018 sec 7). A warning
   when the configuration is read does.
+- `NetworkUtils::hasMulticastRoute` looks for a line of `netstat -rn` that starts
+  with `239`. macOS sends multicast by its own `224.0.0/4`, so a Mac that needs
+  nothing is told to add a route, or is not, by whether some group happens to be
+  in the table. The warning also comes in the text for why a stream is refused,
+  with one that is not.
+- The Manager installs the driver with `ditto` over the bundle that is there,
+  which leaves the files that the new version no longer has.
 - `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
   periods out in almost every case, and `TestDebugLog.cpp` and
   `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
@@ -469,7 +476,9 @@ only.
 **What happens:** when a master's Syncs stop, or its answers to Delay_Req, while
 its Announces continue, no measurement comes, so none disagrees. The slave stays
 locked and the offset stays at the last one. Two clocks 200 ppm apart are a
-millisecond off it after 5 s, and nothing says so.
+millisecond off it after 5 s, and nothing says so. A doubt lasts as well: it is
+Syncs that settle it, so when they stop during one, a running sender counts on
+without the clock for as long as the lock lasts.
 
 **Suggested fix:** a time without a measurement after which the slave is not
 locked, counted in the Sync interval the master announces, as the receipt
@@ -482,8 +491,10 @@ timeout of the Announces is.
 
 **What happens:** while the offset is in doubt the transmitter is told what it
 is told without a lock. One that is running keeps its count. One that starts in
-those moments, at most five Syncs, begins on the system's clock and is corrected
-once the doubt ends, so its RTP timestamp moves once. The Linux daemon waits.
+those moments, from the third Sync after a clock was set to the eighth, or from
+the first when they are 200 ms apart or more, begins on the system's clock and
+is corrected once the doubt ends, so its RTP timestamp moves once. The Linux
+daemon waits.
 
 **Suggested fix:** let the transmitter tell a doubt from no lock, and wait for
 the doubt to end before its first packet.
