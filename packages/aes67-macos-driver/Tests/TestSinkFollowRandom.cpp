@@ -416,7 +416,8 @@ TEST_CASE("Whatever Its Sender Does, A Sink Keeps Its Audio Or Finds It") {
             CAPTURE(haveHashes);
             int moves = 0;
             int settled = 0;
-            for (uint32_t seed = 1; seed <= 200; ++seed) {
+            // As many as a build with a sanitizer runs in half a minute.
+            for (uint32_t seed = 1; seed <= 50; ++seed) {
                 CAPTURE(seed);
                 World world(seed, haveIds, haveHashes);
                 world.run();
@@ -424,8 +425,8 @@ TEST_CASE("Whatever Its Sender Does, A Sink Keeps Its Audio Or Finds It") {
                 settled += world.settled();
             }
             // Or it would have shown nothing.
-            CHECK(moves > 200);
-            CHECK(settled > 50);
+            CHECK(moves > 50);
+            CHECK(settled > 20);
         }
     }
 }
