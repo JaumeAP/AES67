@@ -21,16 +21,21 @@ namespace AES67 {
 /// announcers work it out: max(300 s, 8 * no_of_ads * ad_size / limit), with
 /// 4000 bit/s for a limit. Add every session, and then ask. Most equipment
 /// repeats far more often than that, every 30 s.
+///
+/// What is heard is anybody's to say, and with that the timeout of all, so it
+/// has an end: that of a full list of the largest packets that sec 6
+/// recommends, 1000 of 1000 bytes. Above it nobody keeps to the RFC.
 class SAPSessionTimeout {
 public:
     static constexpr std::chrono::seconds kLeast{3600};
+    static constexpr std::chrono::seconds kMost{20000};  // 10 * 8 * 1000 * 1000 / 4000
 
     void add(const std::string& description) { bytes_ += kPacketOverhead + description.size(); }
 
     std::chrono::seconds value() const {
         const auto period = std::max(
             kLeastPeriod, std::chrono::seconds(8 * bytes_ / kBandwidthLimit));
-        return std::max(kLeast, 10 * period);
+        return std::clamp(std::chrono::seconds(10 * period), kLeast, kMost);
     }
 
 private:

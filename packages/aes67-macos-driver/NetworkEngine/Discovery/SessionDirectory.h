@@ -106,9 +106,9 @@ public:
     /// got in is gone after that.
     static constexpr std::chrono::seconds kHostTimeout{90};
 
-    /// Backstop against a flood of one-shot sessions, well above what a plant
-    /// has: a live one pushed out is missing until it is heard again. One heard
-    /// only once goes first, and of those the one heard longest ago.
+    /// Backstop against a flood of made-up sessions, well above what a plant
+    /// has: a live one pushed out is missing until it is heard again. Which
+    /// goes first is firstToGo()'s to say (FullSessionList.h).
     static constexpr size_t kMost = 1000;
 
     /// The identity of a session, which is what makes two sightings one

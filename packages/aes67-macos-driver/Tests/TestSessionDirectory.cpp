@@ -523,6 +523,28 @@ TEST_CASE("In a full directory a new session is listed") {
     CHECK(listed.back().sessionName == "New");
 }
 
+TEST_CASE("What one host makes up does not keep the sessions of others out") {
+    SessionDirectory directory;
+    const auto start = std::chrono::steady_clock::now();
+    DiscoveredSessionEntry madeUp = entry(kSdp, DiscoverySource::SAP, "Made up");
+    madeUp.sourceAddress = "198.51.100.9";
+    for (int i = 0; i < 2 * static_cast<int>(SessionDirectory::kMost); ++i) {
+        madeUp.identity = "made up " + std::to_string(i / 2);  // each heard twice
+        directory.offer(madeUp, start);
+    }
+    for (int i = 0; i < 5; ++i) {
+        DiscoveredSessionEntry live = entry(kSdp, DiscoverySource::SAP, "Live");
+        live.identity = "live " + std::to_string(i);
+        live.sourceAddress = "192.168.1." + std::to_string(50 + i);
+        directory.offer(live, start + std::chrono::seconds(30));
+    }
+    const auto listed = directory.sessions(start + std::chrono::seconds(30));
+    CHECK(listed.size() == SessionDirectory::kMost);
+    CHECK(std::count_if(listed.begin(), listed.end(), [](const DiscoveredSessionEntry& one) {
+              return one.sessionName == "Live";
+          }) == 5);
+}
+
 TEST_CASE("One-shot sessions do not grow the directory, nor push a live one out") {
     SessionDirectory directory;
     const auto start = std::chrono::steady_clock::now();

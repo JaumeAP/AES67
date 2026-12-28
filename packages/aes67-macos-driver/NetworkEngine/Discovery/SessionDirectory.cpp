@@ -6,13 +6,13 @@
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include "Driver/SDPFields.h"
+#include "NetworkEngine/Discovery/FullSessionList.h"
 #include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <sstream>
-#include <tuple>
 
 namespace AES67 {
 
@@ -148,14 +148,9 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         return;
     }
 
-    // Chosen before the new one is there, which would otherwise be the one to
-    // go, every time, among sessions that all repeat.
     if (entries_.size() >= kMost) {
-        entries_.erase(std::min_element(
-            entries_.begin(), entries_.end(),
-            [](const DiscoveredSessionEntry& a, const DiscoveredSessionEntry& b) {
-                return std::tie(a.isRefreshed, a.lastSeen) < std::tie(b.isRefreshed, b.lastSeen);
-            }));
+        entries_.erase(firstToGo(
+            entries_, [](const DiscoveredSessionEntry& known) { return known.isRefreshed; }));
     }
     DiscoveredSessionEntry fresh = entry;
     fresh.identity = identity;

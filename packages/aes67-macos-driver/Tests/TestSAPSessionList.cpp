@@ -159,6 +159,10 @@ TEST_CASE("A session is over after ten announcement periods or an hour, the grea
     CHECK(timeoutOf(360, 500) == 3600);  // a period of 360 s
     CHECK(timeoutOf(361, 500) == 3610);
     CHECK(timeoutOf(1000, 500) == 10000);
+    // No more than a full list of the 1000 bytes that sec 6 recommends at most.
+    CHECK(timeoutOf(1000, 999) == 19980);
+    CHECK(timeoutOf(1000, 1000) == 20000);
+    CHECK(timeoutOf(1000, 1900) == 20000);
 
     SAPSessionList list;
     std::string longOne = sdp(1) + "i=";
@@ -419,6 +423,30 @@ TEST_CASE("A new session has its place in a full list, and what is over has none
         CHECK(list.take(from(kNew, sdp(1), 1, 10)));
         CHECK_FALSE(list.take(from(kNew, sdp(1), 1, 40)));
         CHECK(list.current(kBegun + std::chrono::seconds(40)).size() == SAPSessionList::kMost);
+    }
+    SUBCASE("a thousand that one host made up, each heard twice") {
+        for (int i = 0; i < 2 * kFull; ++i) {
+            const std::string name = "Made up " + std::to_string(i / 2);
+            list.take(heard(0, 0, sdp(1, std::to_string(i / 2 + 1), name), "198.51.100.9"));
+        }
+        for (int second = 30; second < 300; second += 30) {
+            for (int host = 0; host < 5; ++host) {
+                REQUIRE(list.take(from(host, sdp(1), 1, second)) == (second == 30));
+            }
+        }
+        CHECK(list.current(kBegun + std::chrono::seconds(300)).size() == SAPSessionList::kMost);
+    }
+    SUBCASE("no more than one live host has, among a thousand heard once") {
+        for (int i = 0; i < 16; ++i) {
+            const std::string stream = sdp(i + 1, std::to_string(i + 1), "Mic " + std::to_string(i));
+            list.take(heard(0, static_cast<uint8_t>(i + 1), stream));
+            list.take(heard(1, static_cast<uint8_t>(i + 1), stream));
+        }
+        for (int i = 0; i < 2 * kFull; ++i) list.take(from(i, sdp(1), 1, 2));
+        for (int i = 0; i < 16; ++i) {
+            const std::string stream = sdp(i + 1, std::to_string(i + 1), "Mic " + std::to_string(i));
+            CHECK_FALSE(list.take(heard(30, static_cast<uint8_t>(i + 1), stream)));
+        }
     }
     SUBCASE("a thousand that are over, in a list nobody reads") {
         for (int i = 0; i < 2 * kFull; ++i) list.take(from(i % kFull, sdp(1), 1, i / kFull));

@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include "NetworkEngine/Discovery/FullSessionList.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
@@ -15,8 +16,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstddef>
-#include <string>
-#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace AES67 {
@@ -63,16 +63,8 @@ public:
         }
         overtakeOthers(heard);
         if (sessions_.size() >= kMost) {
-            // One heard only once, and of those the LEAST-recently-seen, not
-            // the earliest-inserted: a live session that keeps refreshing must
-            // never be evicted ahead of a stale one. Chosen before the new one
-            // is there, or among sessions that all repeat it would be the one
-            // to go, every time.
-            sessions_.erase(std::min_element(
-                sessions_.begin(), sessions_.end(),
-                [](const SAPAnnouncement& a, const SAPAnnouncement& b) {
-                    return std::tie(a.isRepeat, a.lastSeen) < std::tie(b.isRepeat, b.lastSeen);
-                }));
+            sessions_.erase(firstToGo(
+                sessions_, [](const SAPAnnouncement& known) { return known.isRepeat; }));
         }
         sessions_.push_back(heard);
         return true;
