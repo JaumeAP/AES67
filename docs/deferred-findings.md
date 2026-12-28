@@ -259,8 +259,12 @@ fixes it.
 
 - **The receiver expands its channel list twice.** `RTPReceiver::prepareRings`
   lists the device channels it writes and `mapChannelsToDevice` works them out
-  again from the mapping for each packet, with bounds checks of its own. Let the first keep pairs of stream and device channel, in stream
-  order, and the second go through them.
+  again from the mapping for each packet, with bounds checks of its own. And
+  `carriedDeviceChannels` and `deviceChannelsRead` in `StreamChannelMapper.cpp`
+  walk the same block or routes with the same checks, and differ in the shape of
+  what they return. Let one function return the `ChannelRoute` pairs of a mapping
+  and a width that exist, in stream order: the receiver goes through them, and
+  the transmitter takes the first of each stream channel.
 
 - **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
   makes both sets of rings, hands them to the engines and to the streams, and
