@@ -405,8 +405,9 @@ TEST_CASE("After a change of channels the two of a stream are still together") {
     CHECK_FALSE(service.apply(next));
     bench.speakers->playedSamples.store(0);
     REQUIRE(within(15.0, tick, [&] { return bench.plays(1, 0) && bench.plays(2, 0); }));
-    const auto left = bench.speakers->lastPlayed(1, kChannels, 4800);
-    const auto right = bench.speakers->lastPlayed(2, kChannels, 4800);
+    const size_t end = bench.speakers->playedSamples.load() / kChannels;
+    const auto left = bench.speakers->playedUntil(end, 1, kChannels, 4800);
+    const auto right = bench.speakers->playedUntil(end, 2, kChannels, 4800);
     // One card's channel sent twice: the same samples, or a shifted sine.
     const bool same = left == right;
     CHECK(same);
