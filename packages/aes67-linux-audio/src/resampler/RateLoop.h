@@ -39,14 +39,14 @@ public:
     /// What the level as it is measured, once a period, moves by when one clock
     /// has slipped past the other: what packet and period have in common, in the
     /// stream's frames. 16 for packets of 48 and periods of 256, and a whole
-    /// packet when the period is a number of them.
+    /// packet when the period is a number of them. When it nearly is one, the
+    /// level is a slow sawtooth of nearly a packet, and what a mean over a second
+    /// leaves of that counts.
     static double stepFor(size_t packet, unsigned rate, size_t period, unsigned cardRate);
 
     /// The frames the level's mean goes from its target at most when a clock
-    /// steps 200 ppm, the two crystals changing places. What it is measured to be
-    /// (Tests/TestRateLoop.cpp), rounded up: the loop turns quick later when the
-    /// level's own steps are larger.
-    static double furthest(double rate, double step) { return 0.0015 * rate + 1.15 * step; }
+    /// steps 200 ppm, the two crystals changing places.
+    static double furthest(double rate, double step);
 
     /// `rate` is the frames a second that `waiting` and the target count, and
     /// `step` what stepFor() gives.

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 using AES67::LinuxAudio::RateLoop;
 using AES67::RTP::RingGuard;
@@ -167,12 +168,17 @@ TEST_CASE("A clock that steps 200 ppm leaves a short ring its spare, and no corn
 
 TEST_CASE("furthest() is as far as the level goes, whatever packet and period have in common") {
     for (const size_t packet : {size_t{6}, size_t{12}, size_t{48}, size_t{192}}) {
-        for (const size_t period : {size_t{64}, size_t{192}, size_t{256}, size_t{1024}}) {
+        for (const size_t period : {64, 191, 192, 256, 1024}) {
             const double common = RateLoop::stepFor(packet, 48000, period, 48000);
             const double gone = stepBy(200.0, packet, period).furthest;
             MESSAGE("packets of " << packet << ", periods of " << period << ": " << gone);
             CHECK(gone < RateLoop::furthest(48000.0, common));
         }
+    }
+    // Nor much less where it goes furthest: what is said too much is latency.
+    for (const auto& [packet, period] : {std::pair{48, 64}, std::pair{192, 192}}) {
+        const double common = RateLoop::stepFor(packet, 48000, period, 48000);
+        CHECK(stepBy(200.0, packet, period).furthest > 0.85 * RateLoop::furthest(48000.0, common));
     }
 }
 
@@ -193,7 +199,12 @@ TEST_CASE("The level's step is what packet and period have in common") {
     CHECK(RateLoop::stepFor(48, 48000, 240, 48000) == 48.0);
     CHECK(RateLoop::stepFor(96, 96000, 240, 48000) == 96.0);
     // 256 frames of 44.1 kHz are 278.6 of 48: next to nothing in common.
-    CHECK(RateLoop::stepFor(48, 48000, 256, 44100) < 1.0);
+    CHECK(RateLoop::stepFor(48, 48000, 256, 44100) < 2.0);
+    // 191 frames are nearly a packet of 192: 192 periods, 0.76 seconds, from one
+    // end of it to the other, and a mean over one second leaves that much.
+    CHECK(RateLoop::stepFor(192, 48000, 191, 48000) == doctest::Approx(83.2).epsilon(0.01));
+    // 176.4 of the stream's frames, and packets of 176. It takes 1.76 seconds.
+    CHECK(RateLoop::stepFor(176, 44100, 192, 48000) == doctest::Approx(112.2).epsilon(0.01));
 }
 
 TEST_CASE("A packet that slips past the period is not a clock that stepped") {

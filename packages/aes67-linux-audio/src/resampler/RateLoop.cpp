@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numeric>
+#include <cstdint>
 
 namespace AES67::LinuxAudio {
 namespace {
@@ -41,12 +41,43 @@ constexpr double kFarSeconds = 0.0005;
 /// meantime, 10 frames a second at 200 ppm, so not longer.
 constexpr double kQuickenSeconds = 3.0;
 
+/// What comes of the four above when a clock steps 200 ppm, as measured
+/// (Tests/TestRateLoop.cpp) and rounded up: how far the level goes, and how much
+/// further for each frame of its own steps, which make the loop turn quick
+/// later. To be measured again when one of the four changes.
+constexpr double kFurthestSeconds = 0.0015;
+constexpr double kFurthestPerStep = 1.15;
+
 }  // namespace
 
 double RateLoop::stepFor(size_t packet, unsigned rate, size_t period, unsigned cardRate) {
     // Both in parts of a frame that come out whole.
-    const size_t common = std::gcd(packet * cardRate, period * rate);
-    return static_cast<double>(common) / cardRate;
+    const uint64_t whole = uint64_t{packet} * cardRate;
+    const uint64_t advance = uint64_t{period} * rate;
+    const double periodSeconds = static_cast<double>(period) / cardRate;
+    double step = 0.0;
+    // Every so many periods the level is measured nearly at the same place of a
+    // packet again. Then it takes one of so many values, and goes on to the
+    // next in the time the small difference takes to add up to one: for ever
+    // when there is none, and in less than a second the mean sees little of it.
+    for (uint64_t every = 1;; ++every) {
+        const double apart = static_cast<double>(whole) / static_cast<double>(every);
+        if (apart <= step) break;
+        const uint64_t past = every * advance % whole;
+        const uint64_t slip = std::min(past, whole - past);
+        if (slip == 0) {
+            step = apart;
+            break;
+        }
+        const double seconds =
+            apart / static_cast<double>(slip) * static_cast<double>(every) * periodSeconds;
+        step = std::max(step, apart * seconds / (seconds + kNearSeconds));
+    }
+    return step / cardRate;
+}
+
+double RateLoop::furthest(double rate, double step) {
+    return kFurthestSeconds * rate + kFurthestPerStep * step;
 }
 
 RateLoop::RateLoop(double rate, double target, double step)
