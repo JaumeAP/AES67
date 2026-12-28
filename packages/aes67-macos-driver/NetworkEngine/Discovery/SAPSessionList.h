@@ -33,7 +33,7 @@ public:
     /// news. A repeat, which announcers send indefinitely, is not: the
     /// description that is listed, whose time was not over, and the last one
     /// its host sent of that session. One that changes and changes back is
-    /// announced under two hashes (RFC 2974 sec 3), and its first description
+    /// announced under two hashes (RFC 2974 sec 5), and its first description
     /// is listed still: that one was overtaken, and stays so when the second is
     /// withdrawn or expires.
     ///
@@ -71,8 +71,8 @@ public:
     }
 
     /// An explicit goodbye: what it names is gone now, and not after its
-    /// timeout. So are the versions before that one, which are listed still
-    /// when their sender changed them without withdrawing them: with only the
+    /// timeout. So is what its host had overtaken of the same session, which is
+    /// listed still when it was changed without being withdrawn: with only the
     /// newest gone, whoever reads this list would go back to an older one.
     ///
     /// Gives what ended with that, as it was announced and marked as a
@@ -81,14 +81,22 @@ public:
     /// host still says something of it.
     std::vector<SAPAnnouncement> withdraw(const SAPAnnouncement& deletion) {
         dropExpired(deletion.lastSeen);
-        const auto firstNamed = std::stable_partition(
+        auto firstNamed = std::stable_partition(
             sessions_.begin(), sessions_.end(),
             [&](const SAPAnnouncement& known) { return !isNamedBy(known, deletion); });
+        if (firstNamed == sessions_.end()) {
+            // The announcement it withdraws was not heard, or is gone already.
+            firstNamed = std::stable_partition(
+                sessions_.begin(), sessions_.end(),
+                [&](const SAPAnnouncement& known) { return !isOlderVersion(known, deletion); });
+        }
         const auto firstGone = std::stable_partition(
             sessions_.begin(), firstNamed, [&](const SAPAnnouncement& known) {
-                return std::none_of(
-                    firstNamed, sessions_.end(),
-                    [&](const SAPAnnouncement& named) { return isOlderVersion(known, named); });
+                return !known.isOvertaken || !known.origin.hasSessionId() ||
+                       std::none_of(firstNamed, sessions_.end(),
+                                    [&](const SAPAnnouncement& named) {
+                                        return isOneSession(known, named);
+                                    });
             });
         std::vector<SAPAnnouncement> gone(firstGone, sessions_.end());
         sessions_.erase(firstGone, sessions_.end());
@@ -103,6 +111,14 @@ public:
         return sessions_;
     }
 
+    /// Whether the two are one session of one host. A session id of 0 names
+    /// none, nor does a missing `o=` line, and there the name has to be the
+    /// same too: "Mic 2" says nothing about "Mic 1".
+    static bool isOneSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return a.sourceAddress == b.sourceAddress && a.origin == b.origin &&
+               (a.origin.hasSessionId() || a.sessionName == b.sessionName);
+    }
+
 private:
     void dropExpired(std::chrono::steady_clock::time_point now) {
         SAPSessionTimeout timeout;
@@ -115,9 +131,7 @@ private:
     }
 
     /// Whether the deletion names this one. By the hash when both have one: it
-    /// names one version (RFC 2974 sec 3), and one that is not listed is an
-    /// older one, or the second copy of a deletion that went out on two groups.
-    /// Otherwise by the `o=` line that a deletion carries (sec 6), which names
+    /// names one version (RFC 2974 sec 5 and 6). Otherwise by the `o=` line that a deletion carries (sec 6), which names
     /// its own version and those before it, and nothing with an id of 0.
     static bool isNamedBy(const SAPAnnouncement& known, const SAPAnnouncement& deletion) {
         if (known.msgIdHash != 0 && deletion.msgIdHash != 0) {
@@ -150,19 +164,12 @@ private:
         return ended;
     }
 
-    /// Whether the two are one session of one host. A session id of 0 names
-    /// none, nor does a missing `o=` line, and there the name has to be the
-    /// same too: "Mic 2" says nothing about "Mic 1".
-    static bool isOneSession(const SAPAnnouncement& a, const SAPAnnouncement& b) {
-        return a.sourceAddress == b.sourceAddress && a.origin == b.origin &&
-               (a.origin.hasSessionId() || a.sessionName == b.sessionName);
-    }
-
-    /// Whether `known` is an earlier version of the session `other` is. With no
-    /// session id there is no order to go by.
-    static bool isOlderVersion(const SAPAnnouncement& known, const SAPAnnouncement& other) {
-        return known.origin.hasSessionId() && isOneSession(known, other) &&
-               known.origin.version < other.origin.version;
+    /// Whether `known` is an earlier version of the session in the `o=` line of
+    /// a deletion. Not one of the same version: that is what comes after it from
+    /// a sender that counts none, when this is a second copy of the deletion.
+    static bool isOlderVersion(const SAPAnnouncement& known, const SAPAnnouncement& deletion) {
+        return known.origin.hasSessionId() && isOneSession(known, deletion) &&
+               known.origin.version < deletion.origin.version;
     }
 
     /// Whether the two, of one host, are one entry of the directory. Without a

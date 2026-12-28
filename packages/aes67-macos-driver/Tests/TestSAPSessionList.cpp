@@ -32,8 +32,11 @@
 // A deletion, and what is listed of the same host:
 //
 //   both have a hash | they agree        | it goes, and with an id that is not 0
-//                    |                   |  any version before it
-//   both have a hash | they do not       | nothing goes
+//                    |                   |  what it or its like had overtaken
+//   both have a hash | none agrees, one  | any version before the one it names
+//                    |  o= line, an id   |
+//                    |  that is not 0    |
+//   both have a hash | any other         | nothing goes
 //   one has none     | one o= line, an   | that version goes, and any before it
 //                    |  id that is not 0 |
 //   one has none     | any other         | nothing goes
@@ -361,6 +364,32 @@ TEST_CASE("A deletion removes the version it names and tells what ended") {
             CHECK(ended.front().multicastAddress == "239.1.1.9");
             CHECK(left(one) == 0);
         }
+    }
+    SUBCASE("withdrawn after a change by a sender that counts no versions") {
+        CHECK(list.take(heard(0, 1, version(1, 1))));
+        CHECK(list.take(heard(30, 2, version(1, 9))));
+        CHECK(list.withdraw(goodbye(2, "o=- 7 1 IN IP4 192.168.1.50\r\n")).size() == 1);
+        CHECK(left(list) == 0);
+    }
+    SUBCASE("the one before is withdrawn, of a sender that began its versions again") {
+        CHECK(list.take(heard(0, 1, version(100, 1))));
+        CHECK(list.take(heard(30, 2, version(5, 9))));
+        CHECK(list.withdraw(goodbye(1, "o=- 7 100 IN IP4 192.168.1.50\r\n")).empty());
+        const auto still = list.current(kBegun + std::chrono::seconds(60));
+        REQUIRE(still.size() == 1);
+        CHECK(still.front().sessionDescription == version(5, 9));
+    }
+    SUBCASE("by a hash that was not heard, the versions before the one it names") {
+        // sec 5: the payload says which session it is, and not the hash.
+        CHECK(list.take(heard(0, 1, version(1, 1))));
+        CHECK(list.withdraw(goodbye(9, "o=- 8 2 IN IP4 192.168.1.50\r\n")).empty());
+        CHECK(list.withdraw(goodbye(9, "o=- 7 1 IN IP4 192.168.1.50\r\n")).empty());
+        CHECK(list.withdraw(goodbye(9, line2, "198.51.100.9")).empty());
+        CHECK(left(list) == 1);
+        const auto ended = list.withdraw(goodbye(9, line2));
+        REQUIRE(ended.size() == 1);
+        CHECK(ended.front().sessionDescription == version(1, 1));
+        CHECK(left(list) == 0);
     }
     SUBCASE("by its hash, with an older version and a newer one listed") {
         CHECK(list.take(heard(0, 1, version(1, 1))));
