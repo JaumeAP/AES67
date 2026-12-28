@@ -2,6 +2,7 @@
 #define PTPD_INTERFACE_H
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -59,9 +60,10 @@ public:
     // means anything once two threads are involved.
     PTPDiagnostics getDiagnostics();
 
-    // Returns true if running in stub mode (no real PTP synchronization).
-    // When true, isLocked/clockClass values are simulated and audio will
-    // NOT be synchronized to network PTP time.
+    // Returns true if running in stub mode: asked for in the constructor, or
+    // because the arbitrator could not start. Nothing measures the network's
+    // clock then, nor will. A slave that could not start is tried again, and is
+    // not this.
     bool isStubMode() const { return stubMode_; }
 
     // --- Shared PTP daemon -------------------------------------------------
@@ -71,28 +73,39 @@ public:
     // reloads, shared with anything else that wants the measurement.
     //
     // It may come later than coreaudiod, which is what a daemon that waits to
-    // be approved in System Settings does, and it may go. While there is none
-    // to read, or it says nothing for two seconds, is of another version or
-    // measures another domain, the in-process PTPSlave does the work; the first
-    // status that can be read stops that one and closes its sockets.
+    // be approved in System Settings does, it may go, and it may be on an
+    // interface where there is no master. So one of the two is the source, by
+    // these rules:
     //
-    // For the moment that both are open they share ports 319 and 320. Each is
+    // - A daemon that is locked is, whatever the in-process PTPSlave has. That
+    //   one stops, and closes its sockets.
+    // - One that says nothing for two seconds, is of another version or measures
+    //   another domain is not: the slave starts at once.
+    // - One that answers and has no lock keeps its place for kSlavePause, and
+    //   then the slave starts. It does not take the place of a slave that runs,
+    //   locked or not.
+    // - A slave that cannot start is tried again every kSlavePause.
+    //
+    // So the slave runs while it is the source and at no other time, and a
+    // change needs a daemon that locks, or one that has lost its lock for that
+    // long. Two that are locked to different grandmasters are not compared: the
+    // daemon's is the one of this host, that its other readers follow too. A
+    // sender on the air then moves to it once, as when a grandmaster changes.
+    //
+    // While both are open they share ports 319 and 320. Each is
     // given every multicast datagram, and they are two ports of one clock (1 is
     // the daemon's, 2 this one's), so neither takes an answer meant for the
     // other. A unicast datagram reaches only the socket bound first, on macOS:
     // neither asks for any, as a Delay_Req that is sent to the group is
     // answered there (IEEE 1588-2008 sec 11.3).
     //
-    // The lock goes at a handover until the other has one. A sender counts on
-    // meanwhile, and finds the same clock again.
+    // The lock goes when the slave takes over, until it has its own. A sender
+    // counts on meanwhile, and finds the same clock again.
     void setServiceSocketPath(const std::string& path) { servicePath_ = path; }
     const std::string& getServiceSocketPath() const { return servicePath_; }
 
-    // Call before init() to refuse the daemon and keep the in-process path.
-    void setPreferPrivilegedDaemon(bool prefer) { preferDaemon_ = prefer; }
-
-    // True while the daemon's statuses are what is read.
-    bool isUsingPrivilegedDaemon() const { return daemonMeasures_.load(); }
+    // True while the daemon's statuses are what is measured by.
+    bool isUsingPrivilegedDaemon() const { return source_.load() == Source::Daemon; }
 
     // Call before init(), for a test over loopback: other ports than 319 and
     // 320, and hearing what this host sends.
@@ -131,13 +144,21 @@ public:
     void takeMeasurement(const PTPMeasurement& m);
 
 private:
+    /// Who calls takeMeasurement(): one at a time, as state_ has one writer.
+    /// With an arbitrator, and in stub mode, always None.
+    enum class Source { None, Slave, Daemon };
+
+    /// How long a daemon may go without a lock, and how long after one attempt
+    /// to start the slave the next one comes.
+    static constexpr std::chrono::seconds kSlavePause{5};
+
     /// No lock, and nothing left over from the master it was with: offset,
     /// drift, identity, class or accuracy, here or in the diagnostics.
     void clearLock();
     /// The same, and says that nothing measures the network's clock.
     void reportStartFailed();
-    /// Only one of the slave and the daemon's reader measures at a time: state_
-    /// has one writer.
+    /// These two are for serviceLoop(), and for stop() once that has ended. The
+    /// source changes to and from Slave in them only.
     bool startSlave();
     void stopSlave();
 
@@ -150,9 +171,10 @@ private:
     std::string interfaceName_;
 
     // Real PTP slave instance (null in stub mode, and null when master-capable).
-    // With a daemon to look for it only runs while there is none.
+    // It runs while it is the source.
     std::unique_ptr<PTPSlave> ptpSlave_;
-    std::atomic<bool> slaveRunning_{false};
+    std::atomic<Source> source_{Source::None};
+    bool slaveStartFailed_{false};  // the last time, so it has been said
     std::optional<std::pair<uint16_t, uint16_t>> loopbackPorts_;  // event, general
 
     // Master-capable path (null unless enableMasterCapability() was called)
@@ -163,16 +185,13 @@ private:
     std::unique_ptr<PTPArbitrator> ptpArbitrator_;
 
     // Reader for the privileged daemon's status socket, and the thread that
-    // turns its statuses into measurements for the rest of the driver, and has
-    // the slave measure while there are none.
+    // turns its statuses into measurements for the rest of the driver, and
+    // chooses between it and the slave.
     void serviceLoop();
     std::unique_ptr<PTPServiceClient> serviceClient_;
     std::thread serviceThread_;
     std::atomic<bool> serviceRunning_{false};
     std::string servicePath_{kPTPServiceSocketPath};
-    bool preferDaemon_{true};
-    uint32_t lastServiceSequence_{0};
-    std::atomic<bool> daemonMeasures_{false};
 };
 
 } // namespace AES67

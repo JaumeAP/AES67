@@ -692,8 +692,20 @@ target_link_libraries(TestPTPDelayExchange PRIVATE aes67_net)
 target_link_libraries(TestPTPDelayExchange PRIVATE doctest_headers)
 target_compile_features(TestPTPDelayExchange PRIVATE cxx_std_17)
 
-add_executable(TestPTPService
-    TestPTPService.cpp
+add_executable(TestPTPService TestPTPService.cpp)
+target_include_directories(TestPTPService PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestPTPService PRIVATE aes67_net doctest_headers)
+target_compile_features(TestPTPService PRIVATE cxx_std_17)
+
+# Whether the protocol's version came with a later one of the driver.
+add_executable(TestPTPServiceVersion TestPTPServiceVersion.cpp)
+target_link_libraries(TestPTPServiceVersion PRIVATE aes67_net doctest_headers)
+target_compile_definitions(TestPTPServiceVersion PRIVATE
+    AES67_DRIVER_VERSION="${VERSION_STRING}")
+target_compile_features(TestPTPServiceVersion PRIVATE cxx_std_17)
+
+add_executable(TestPTPDInterface
+    TestPTPDInterface.cpp
     ../NetworkEngine/PTP/PTPDInterface.cpp
     ../NetworkEngine/PTP/PTPArbitrator.cpp
     ../NetworkEngine/PTP/CoreAudioClockSource.cpp
@@ -701,22 +713,19 @@ add_executable(TestPTPService
     ../Driver/AudioThreadPriority.cpp
 )
 
-target_include_directories(TestPTPService PRIVATE
+target_include_directories(TestPTPDInterface PRIVATE
     ${PROJECT_SOURCE_DIR}
 )
 
-target_link_libraries(TestPTPService PRIVATE aes67_net)
-target_link_libraries(TestPTPService PRIVATE
+target_link_libraries(TestPTPDInterface PRIVATE aes67_net)
+target_link_libraries(TestPTPDInterface PRIVATE
     "-framework CoreAudio"
     "-framework CoreFoundation"
     "-framework AudioToolbox"
 )
 
-target_link_libraries(TestPTPService PRIVATE doctest_headers)
-# Whether the protocol's version came with a later one of the driver.
-target_compile_definitions(TestPTPService PRIVATE
-    AES67_DRIVER_VERSION="${VERSION_STRING}")
-target_compile_features(TestPTPService PRIVATE cxx_std_17)
+target_link_libraries(TestPTPDInterface PRIVATE doctest_headers)
+target_compile_features(TestPTPDInterface PRIVATE cxx_std_17)
 
 # The suites that make a StreamManager, with what the engine pulls in.
 foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
@@ -915,6 +924,8 @@ add_test(NAME AES67DeviceOffline COMMAND TestAES67DeviceOffline)
 add_test(NAME PTPLoopback COMMAND TestPTPLoopback)
 add_test(NAME PTPDelayExchange COMMAND TestPTPDelayExchange)
 add_test(NAME PTPService COMMAND TestPTPService)
+add_test(NAME PTPServiceVersion COMMAND TestPTPServiceVersion)
+add_test(NAME PTPDInterface COMMAND TestPTPDInterface)
 add_test(NAME MDNSBrowser COMMAND TestMDNSBrowser)
 add_test(NAME RTSPServer COMMAND TestRTSPServer)
 add_test(NAME SDPFetcher COMMAND TestSDPFetcher)
@@ -1022,7 +1033,10 @@ set_tests_properties(SourceFilterSet PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPLoopback PROPERTIES LABELS "integration;timing;network" TIMEOUT 90)
 set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TIMEOUT 60)
 # Wall-clock waits (staleness has to actually elapse), no network.
-set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 120)
+set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
+set_tests_properties(PTPServiceVersion PROPERTIES LABELS "unit" TIMEOUT 60)
+# The seconds that a daemon and a slave are given, one after the other.
+set_tests_properties(PTPDInterface PROPERTIES LABELS "integration;timing;network" TIMEOUT 240)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(RTSPServer PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(DaemonRTSPInterop PROPERTIES LABELS "integration;network;interop" TIMEOUT 60)

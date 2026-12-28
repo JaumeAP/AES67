@@ -36,7 +36,7 @@ constexpr uint32_t kPTPServiceMagic = 0x41503750;   // "AP7P"
 // A driver and a daemon of different versions do not understand each other, and
 // the Manager only offers to replace them when the driver's own version is
 // later: with another number here, raise aes67-macos-driver/VERSION.txt too.
-// TestPTPService.cpp has the pairs, and fails until both are done.
+// TestPTPServiceVersion.cpp has the pairs, and fails until both are done.
 constexpr uint32_t kPTPServiceVersion = 2;
 
 // Published on every change and at least every kPTPServiceHeartbeatMs, so a

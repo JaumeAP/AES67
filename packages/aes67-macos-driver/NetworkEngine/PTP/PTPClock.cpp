@@ -82,8 +82,8 @@ PTPClock::PTPClock(int domain)
 
     // Initialize the PTPD interface for this domain.
     // Pass useStub=false to enable real IEEE 1588 PTP synchronization.
-    // If PTP sockets fail to open (e.g., no permissions for port 319/320),
-    // PTPDInterface will automatically fall back to stub mode.
+    // While the sockets of ports 319 and 320 cannot be opened there is no lock,
+    // and PTPDInterface goes on trying.
     ptpdInterface_ = std::make_unique<PTPDInterface>(/* useStub= */ false);
     ptpdInterface_->setDomain(domain);
 
