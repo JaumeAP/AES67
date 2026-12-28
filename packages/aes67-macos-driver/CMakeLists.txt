@@ -191,11 +191,11 @@ set(DRIVER_SOURCES
 )
 
 # ============================================================================
-# The platform-free core, from its own repository
+# The platform-free core
 # ============================================================================
 #
-# What used to be AES67_CORE_SOURCES here now lives in JaumeAP/aes67-core and
-# arrives as a submodule. The reason for moving it out rather than exposing it
+# What used to be AES67_CORE_SOURCES here now lives in packages/aes67-core. The
+# reason for moving it out rather than exposing it
 # from inside: while the core lived here, every other implementation that wanted
 # a jitter buffer or an SDP parser had to consume a macOS driver. The firmware,
 # a Linux daemon and this driver are peers.

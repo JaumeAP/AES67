@@ -92,7 +92,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_PACKAGE_VERSION "0.1.0")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
         "PTP grandmaster announcing the NIC's own hardware clock")
-    set(CPACK_PACKAGE_CONTACT "https://github.com/JaumeAP/AES67")
+    set(CPACK_PACKAGE_CONTACT "https://github.com/JaumeAP/AES67-macOS-Linux")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr/local")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
