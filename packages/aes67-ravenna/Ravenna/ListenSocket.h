@@ -17,6 +17,12 @@
 
 namespace AES67::Ravenna {
 
+/// Who may connect.
+enum class ListenOn {
+    EveryInterface,  ///< anybody the network lets through
+    ThisHostOnly     ///< 127.0.0.1, for a page only the host itself reads
+};
+
 /// Opens a listening socket on `port`, or on one the kernel picks when `port`
 /// is 0. On success `fd` is the listening socket and `port` is the one it
 /// actually got; on failure nothing is left open and `error` says why.
@@ -24,6 +30,7 @@ namespace AES67::Ravenna {
 /// `bindHint` is appended to a bind failure the caller can explain better
 /// than errno can -- a privileged port, say.
 bool openListenSocket(uint16_t& port, int& fd, std::string& error,
-                      const char* bindHint = nullptr);
+                      const char* bindHint = nullptr,
+                      ListenOn reach = ListenOn::EveryInterface);
 
 }  // namespace AES67::Ravenna

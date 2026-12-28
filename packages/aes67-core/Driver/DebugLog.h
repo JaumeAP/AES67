@@ -14,13 +14,20 @@
 namespace AES67 {
 namespace Debug {
 
-// Log file location
+// Log file location, on macOS
 inline const char* GetLogPath() {
     return "/tmp/aes67driver_debug.log";
 }
 
 // Write timestamped log message
 inline void Log(const char* message) {
+#ifndef __APPLE__
+    // A driver inside coreaudiod has no output of its own to write to. A
+    // program or a service elsewhere does, and there it is the journal that
+    // is read: a file in a service's private /tmp is seen by nobody, and
+    // nothing bounds its size. The journal stamps the time itself.
+    (void)fprintf(stderr, "%s\n", message);
+#else
     FILE* f = fopen(GetLogPath(), "a");
     if (f) {
         struct timeval tv;
@@ -36,6 +43,7 @@ inline void Log(const char* message) {
         (void)fflush(f);
         (void)fclose(f);
     }
+#endif
 }
 
 // Log with formatted string

@@ -41,6 +41,25 @@ enum class DiscoverySource {
 
 const char* discoverySourceName(DiscoverySource source);
 
+/// Whose session a description is, as its `o=` line says: its user name,
+/// session id and address, and not its version, which changes with the
+/// description (RFC 4566 SS 5.2). All empty when there is no usable line.
+struct SessionOrigin {
+    std::string user;
+    std::string sessionId;
+    std::string address;
+
+    bool isEmpty() const { return address.empty(); }
+
+    /// An id of 0 identifies nothing: it is what a sender that never chose one
+    /// writes for each session it has.
+    bool hasSessionId() const { return sessionId.find_first_not_of('0') != std::string::npos; }
+
+    bool operator==(const SessionOrigin& other) const {
+        return user == other.user && sessionId == other.sessionId && address == other.address;
+    }
+};
+
 /// One session, as the Manager app needs it: enough to show, and the SDP so
 /// that subscribing to it needs nothing re-derived.
 struct DiscoveredSessionEntry {
@@ -57,6 +76,13 @@ struct DiscoveredSessionEntry {
 
     std::chrono::steady_clock::time_point lastSeen{};
 
+    /// Of an entry that is offered: this route said the same last time
+    /// (SAPAnnouncement::isRepeat). It says nothing of a listed one.
+    bool isRepeat{false};
+
+    /// Of a listed entry: heard more than once.
+    bool isRefreshed{false};
+
     bool heardBy(DiscoverySource source) const;
 };
 
@@ -71,6 +97,18 @@ public:
     /// it ages out the same way when the browser stops seeing the service.
     static constexpr std::chrono::seconds kSessionTimeout{300};
 
+    /// How long the host that announces a session has to be silent before
+    /// another one that announces the same is taken for it, when the `o=` line
+    /// names neither: three announcements at the usual 30 s. A sender that
+    /// changed its address is followed after that, and a forged packet that
+    /// got in is gone after that.
+    static constexpr std::chrono::seconds kHostTimeout{90};
+
+    /// Backstop against a flood of one-shot sessions, well above what a plant
+    /// has: a live one pushed out is missing until it is heard again. One heard
+    /// only once goes first, and of those the one heard longest ago.
+    static constexpr size_t kMost = 1000;
+
     /// The identity of a session, which is what makes two sightings one
     /// entry.
     ///
@@ -80,20 +118,28 @@ public:
     /// the session id and the origin address -- not the version, or an
     /// updated description would arrive as a second session. When there is no
     /// usable `o=` line, the destination the audio is on is the next best
-    /// thing: two announcements for one address and port are one flow.
+    /// thing: two announcements for one address and port are one flow. With a
+    /// session id of 0 it is the origin and the destination together: a host
+    /// writes that id for all it sends, and several write "0 0" and 127.0.0.1.
+    /// Such a session is another one when its destination changes, and the one
+    /// it was stays listed for its time.
     static std::string identityOf(const std::string& sdp,
                                   const std::string& multicastAddress, int port);
 
-    /// The part of identityOf() that comes from the `o=` line, empty when
-    /// there is no usable one.
-    static std::string originIdentity(const std::string& sdp);
+    static SessionOrigin originOf(const std::string& sdp);
 
     /// Records a sighting: a new session, or a refresh of one already here.
     ///
     /// A refresh keeps the identity and adds the source if it is new, takes
     /// the newer description (an announcer that changes its SDP is the case
-    /// a=framecount arrived by), and moves lastSeen forward. `now` is a
-    /// parameter so the ageing can be tested without waiting five minutes.
+    /// a=framecount arrived by), and moves lastSeen forward. One that is a
+    /// repeat changes no description: another route may have said something
+    /// newer since, and the two would take turns.
+    ///
+    /// An announcement from another host than the listed one, a repeat too, may
+    /// do nothing, count as the listed host's, or take the whole entry: see the
+    /// table of TestSessionDirectory.cpp. `now` is a parameter so the ageing
+    /// can be tested without waiting five minutes.
     void offer(const DiscoveredSessionEntry& entry,
                std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
@@ -111,6 +157,9 @@ public:
     size_t size() const;
 
 private:
+    /// With mutex_ held. const as sessions() is.
+    void dropExpired(std::chrono::steady_clock::time_point now) const;
+
     mutable std::mutex mutex_;
     mutable std::vector<DiscoveredSessionEntry> entries_;
 };

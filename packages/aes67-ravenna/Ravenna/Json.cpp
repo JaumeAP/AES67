@@ -25,8 +25,9 @@ struct Parser {
     size_t at = 0;
     int depth = 0;
     std::string error;
+    RepeatedNames repeated;
 
-    explicit Parser(const std::string& source) : text(source) {}
+    Parser(const std::string& source, RepeatedNames names) : text(source), repeated(names) {}
 
     void skipSpace() {
         while (at < text.size() &&
@@ -139,8 +140,13 @@ struct Parser {
 
         while (true) {
             skipSpace();
+            const size_t nameAt = at;
             std::string key;
             if (!parseString(key)) return false;
+            if (repeated == RepeatedNames::Refused && members.count(key) != 0) {
+                at = nameAt;
+                return fail(jsonQuote(key) + " for the second time");
+            }
             skipSpace();
             if (at >= text.size() || text[at] != ':') return fail("expected ':'");
             ++at;
@@ -266,8 +272,9 @@ std::string JsonValue::serialise() const {
     return "null";
 }
 
-bool parseJson(const std::string& text, JsonValue& out, std::string& error) {
-    Parser parser(text);
+bool parseJson(const std::string& text, JsonValue& out, std::string& error,
+               RepeatedNames repeated) {
+    Parser parser(text, repeated);
     if (!parser.parseValue(out)) {
         error = parser.error;
         return false;

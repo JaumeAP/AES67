@@ -13,6 +13,7 @@
 #   packages/aes67-macos-controller/scripts/gate.sh  the controller app
 #   packages/aes67-macos-manager/scripts/gate.sh  host tests, the app
 #   packages/aes67-linux-ptpd/scripts/gate.sh    build, wire tests
+#   packages/aes67-linux-audio/scripts/gate.sh   build, all but the card's tests
 #   packages/t41-ptp/scripts/gate.sh             host tests
 #
 # aes67-core and aes67-ravenna run before the driver on purpose: the driver
@@ -66,6 +67,7 @@ run "aes67-macos-driver" packages/aes67-macos-driver/scripts/gate.sh
 run "aes67-macos-controller" packages/aes67-macos-controller/scripts/gate.sh
 run "aes67-macos-manager" packages/aes67-macos-manager/scripts/gate.sh
 run "aes67-linux-ptpd"   packages/aes67-linux-ptpd/scripts/gate.sh
+run "aes67-linux-audio"  packages/aes67-linux-audio/scripts/gate.sh
 
 # The RAVENNA ALSA kernel module is a checkout, not a package: docs/ravenna-alsa-lkm.md
 # says why. What its wrapper's gate did, this does.

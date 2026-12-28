@@ -1,6 +1,7 @@
 #include "Ravenna/ListenSocket.h"
 #include "Ravenna/HttpServer.h"
 #include "Ravenna/ApiReplies.h"
+#include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -8,10 +9,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <cerrno>
-#include <chrono>
-#include <cstdlib>
-#include <cstring>
 #include <sstream>
 
 namespace AES67::Ravenna {
@@ -19,12 +16,14 @@ namespace {
 
 constexpr size_t kMaxRequestBytes = 65536;
 constexpr int kRequestTimeoutMs = 300;
-/// A ceiling on the whole connection, not just on one silent poll().
+/// A ceiling on the whole request, not just on one silence.
 /// kRequestTimeoutMs bounds how long a peer may say NOTHING; a peer that sends
 /// one byte just inside it never trips it, so 64 KiB of request was still
 /// hours inside this loop -- and this is the daemon's only thread, so its
 /// whole main loop waits with it.
 constexpr int kRequestDeadlineMs = 10000;
+/// And one for the answer, for a client that does not read it.
+constexpr int kAnswerTimeoutMs = 1000;
 
 std::string statusTextFor(int status) {
     switch (status) {
@@ -32,6 +31,8 @@ std::string statusTextFor(int status) {
         case 400: return "Bad Request";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 408: return "Request Timeout";
+        case 413: return "Content Too Large";
         case 500: return "Internal Server Error";
         case 501: return "Not Implemented";
         default: return "Error";
@@ -85,7 +86,6 @@ std::string decodePath(const std::string& path) {
     return decoded;
 }
 
-
 }  // namespace
 
 bool parseHttpRequest(const std::string& text, std::string& method, std::string& path,
@@ -94,9 +94,8 @@ bool parseHttpRequest(const std::string& text, std::string& method, std::string&
     path.clear();
     body.clear();
 
-    const auto blank = text.find("\r\n\r\n");
-    const size_t headerEnd = blank != std::string::npos ? blank + 4 : text.find("\n\n") + 2;
-    if (blank == std::string::npos && text.find("\n\n") == std::string::npos) return false;
+    const size_t headerEnd = endOfHeaders(text);
+    if (headerEnd == std::string::npos) return false;
 
     std::istringstream stream(text.substr(0, headerEnd));
     std::string line;
@@ -128,6 +127,15 @@ std::string buildHttpResponse(int status, const std::string& contentType,
     // without these is a device they cannot read: a preflight that comes back
     // without Allow-Headers fails the request before it is sent, which is
     // what the AMWA test suite catches and what a browser does silently.
+    //
+    // The 2026-09-04 audit had the driver's server send these on GET only, so
+    // that a browser could read the API but not patch it -- there is no
+    // authentication here, and withholding the preflight is what stopped an
+    // arbitrary page from re-pointing the device's audio. That protection is
+    // given up on purpose: the driver's server and this package's answer
+    // identically, and this one has always sent them. The exposure is
+    // unchanged for anything that is not a browser, which was never blocked by
+    // a header.
     response << "Access-Control-Allow-Origin: *\r\n";
     response << "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, DELETE, HEAD, OPTIONS\r\n";
     response << "Access-Control-Allow-Headers: Content-Type, Accept, Authorization\r\n";
@@ -146,8 +154,8 @@ void HttpServer::stop() {
     port_ = 0;
 }
 
-bool HttpServer::start(uint16_t port, std::string& error) {
-    if (!openListenSocket(port, listener_, error)) {
+bool HttpServer::start(uint16_t port, std::string& error, ListenOn reach) {
+    if (!openListenSocket(port, listener_, error, nullptr, reach)) {
         // stop() rather than clearing the descriptor by hand: it is also what
         // puts port_ back to 0, and a server that failed to start must not
         // still answer port() with the one it had before -- that number goes
@@ -159,13 +167,15 @@ bool HttpServer::start(uint16_t port, std::string& error) {
     return true;
 }
 
-void HttpServer::answer(int client, const std::string& text) {
+void HttpServer::answer(int client, const ReceivedRequest& request) {
     std::string method;
     std::string path;
     std::string body;
 
     std::string response;
-    if (!parseHttpRequest(text, method, path, body)) {
+    if (request.refusal != 0) {
+        response = buildHttpResponse(request.refusal, "text/plain", "not a whole request\n");
+    } else if (!parseHttpRequest(request.text, method, path, body)) {
         response = buildHttpResponse(400, "text/plain", "not an HTTP request\n");
     } else if (method == "OPTIONS") {
         // The preflight a browser-based controller sends before a PATCH.
@@ -175,7 +185,10 @@ void HttpServer::answer(int client, const std::string& text) {
         response = buildHttpResponse(answer.status, answer.contentType, answer.body);
     }
 
-    ::send(client, response.data(), response.size(), 0);
+    // Whoever went away or does not read goes without the rest.
+    const SocketDeadline deadline = deadlineAfter(kAnswerTimeoutMs);
+    (void)sendBefore(deadline, client, response.data(), response.size());
+    if (request.refusal != 0) finishSending(client, deadline);
 }
 
 size_t HttpServer::service() {
@@ -190,47 +203,12 @@ size_t HttpServer::service() {
 
         const int client = ::accept(listener_, nullptr, nullptr);
         if (client < 0) break;
+        prepareSocket(client);
 
-        std::string text;
-        size_t expectedBody = std::string::npos;
-
-        const auto deadline = std::chrono::steady_clock::now() +
-                              std::chrono::milliseconds(kRequestDeadlineMs);
-
-        while (text.size() < kMaxRequestBytes) {
-            if (std::chrono::steady_clock::now() >= deadline) break;
-            struct pollfd reading {};
-            reading.fd = client;
-            reading.events = POLLIN;
-            if (::poll(&reading, 1, kRequestTimeoutMs) <= 0) break;
-
-            char buffer[2048];
-            const ssize_t received = ::recv(client, buffer, sizeof(buffer), 0);
-            if (received <= 0) break;
-            text.append(buffer, static_cast<size_t>(received));
-
-            const auto blank = text.find("\r\n\r\n");
-            if (blank == std::string::npos) continue;
-
-            if (expectedBody == std::string::npos) {
-                // Content-Length decides when a PATCH is complete: without it
-                // the loop would wait for the timeout on every request that
-                // has a body.
-                expectedBody = 0;
-                const std::string headers = text.substr(0, blank);
-                const auto at = headers.find("Content-Length:");
-                const auto atLower = headers.find("content-length:");
-                const auto found = at != std::string::npos ? at : atLower;
-                if (found != std::string::npos) {
-                    expectedBody = static_cast<size_t>(
-                        std::strtoul(headers.c_str() + found + 15, nullptr, 10));
-                }
-            }
-            if (text.size() >= blank + 4 + expectedBody) break;
-        }
-
-        if (!text.empty()) {
-            answer(client, text);
+        const ReceivedRequest request = receiveRequest(
+            client, deadlineAfter(kRequestDeadlineMs), kRequestTimeoutMs, kMaxRequestBytes);
+        if (!request.text.empty()) {
+            answer(client, request);
             ++answered;
         }
         ::close(client);

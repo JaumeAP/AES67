@@ -1,0 +1,60 @@
+//
+// DescriptionSource.h
+// AES67 Linux audio
+//
+// Where a receiver has its session description from: SAP, by the session's
+// name; a file; or a URL.
+//
+#pragma once
+
+#include "Driver/SDPParser.h"
+#include "SessionBook.h"
+#include "Settings.h"
+
+#include <chrono>
+#include <future>
+#include <optional>
+#include <string>
+
+namespace AES67::LinuxAudio {
+
+class DescriptionSource {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// How often a file or a URL that gave nothing is tried again.
+    static constexpr std::chrono::seconds kRetryEvery{10};
+
+    /// `book` has what is announced over SAP. Only a session's name is looked
+    /// up in it: for a file or a URL it may be null.
+    DescriptionSource(DescribedBy kind, std::string source, const SessionBook* book);
+
+    /// A description to change to, or nothing while the one in use stands.
+    /// `inUse` is that one, if there is one, and `heard` whether its packets
+    /// arrive: a file or a URL is only read again while they do not.
+    std::optional<SDPSession> poll(const std::optional<SDPSession>& inUse, bool heard,
+                                   Clock::time_point now);
+
+    /// Why there is nothing, or nothing new.
+    const std::string& note() const { return note_; }
+
+private:
+    std::optional<SDPSession> fromAnnounced(const std::optional<SDPSession>& inUse);
+    std::optional<SDPSession> fromFetch(const std::optional<SDPSession>& inUse, bool heard,
+                                        Clock::time_point now);
+
+    struct Fetched {
+        std::optional<SDPSession> session;
+        std::string error;
+    };
+    static Fetched fetch(const std::string& source);
+
+    DescribedBy kind_;
+    std::string source_;
+    const SessionBook* book_;
+    std::string note_;
+    Clock::time_point nextFetch_{};
+    std::future<Fetched> fetching_;
+};
+
+}  // namespace AES67::LinuxAudio

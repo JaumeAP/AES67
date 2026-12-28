@@ -25,21 +25,27 @@ on:
   push:
     paths:
       - 'packages/aes67-macos-driver/NetworkEngine/**'
+      - 'packages/aes67-macos-driver/Driver/**'
       - 'packages/aes67-macos-driver/Tools/AES67LiveDaemonInterop.cpp'
       - 'packages/aes67-macos-driver/Tools/CMakeLists.txt'
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
+      - 'packages/aes67-profiles/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/t41-ptp'
       - 'external/aes67-linux-daemon'
       - '.github/workflows/daemon-interop.yml'
   pull_request:
     paths:
       - 'packages/aes67-macos-driver/NetworkEngine/**'
+      - 'packages/aes67-macos-driver/Driver/**'
       - 'packages/aes67-macos-driver/Tools/AES67LiveDaemonInterop.cpp'
       - 'packages/aes67-macos-driver/Tools/CMakeLists.txt'
       - 'packages/aes67-macos-driver/CMakeLists.txt'
       - 'packages/aes67-core/**'
+      - 'packages/aes67-profiles/**'
       - 'packages/aes67-ravenna/**'
+      - 'packages/t41-ptp'
       - 'external/aes67-linux-daemon'
       - '.github/workflows/daemon-interop.yml'
 

@@ -14,6 +14,8 @@
 #pragma once
 
 #include "Ravenna/ConnectionApi.h"
+#include "Ravenna/HttpRequest.h"
+#include "Ravenna/ListenSocket.h"
 
 #include <cstdint>
 #include <functional>
@@ -36,7 +38,7 @@ public:
     HttpServer(const HttpServer&) = delete;
     HttpServer& operator=(const HttpServer&) = delete;
 
-    bool start(uint16_t port, std::string& error);
+    bool start(uint16_t port, std::string& error, ListenOn reach = ListenOn::EveryInterface);
     void stop();
 
     /// Answers what is waiting. Returns how many requests were answered.
@@ -45,7 +47,7 @@ public:
     uint16_t port() const { return port_; }
 
 private:
-    void answer(int client, const std::string& request);
+    void answer(int client, const ReceivedRequest& request);
 
     Handler handler_;
     int listener_ = -1;

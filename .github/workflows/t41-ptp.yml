@@ -1,8 +1,9 @@
 # Compiles the Teensy package: its host tests, and the board build.
 #
-# The package is a submodule now -- JaumeAP/t41-ptp -- so the paths below
-# match only when this repository's pointer to it moves, which is exactly when
-# this tree's copy of it changes. Work done inside that repository is that
+# The package is a submodule now -- JaumeAP/t41-ptp -- so the path below
+# matches only when this repository's pointer to it moves, which is exactly when
+# this tree's copy of it changes. To git the pointer is one entry with that very
+# name and nothing under it: with /** behind it, the path never matches. Work done inside that repository is that
 # repository's to check. The host
 # tests run on any machine, so `.githooks/pre-push` covers them; the board
 # build wants PlatformIO and a Teensy toolchain the machine this is written on
@@ -14,11 +15,11 @@ name: t41-ptp
 on:
   push:
     paths:
-      - 'packages/t41-ptp/**'
+      - 'packages/t41-ptp'
       - '.github/workflows/t41-ptp.yml'
   pull_request:
     paths:
-      - 'packages/t41-ptp/**'
+      - 'packages/t41-ptp'
       - '.github/workflows/t41-ptp.yml'
 
 jobs:

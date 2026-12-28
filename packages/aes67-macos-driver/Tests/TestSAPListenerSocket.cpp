@@ -1,0 +1,104 @@
+//
+// TestSAPListenerSocket.cpp
+// AES67 macOS Driver
+//
+// The SAP listener on its socket, over the loopback. What it reads out of a
+// packet is in TestSAPListener and what it keeps of it in TestSAPSessionList,
+// which need no network.
+//
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "NetworkEngine/Discovery/SAPListener.h"
+#include "support/LoopbackMulticast.h"
+#include "support/OpenDescriptors.h"
+#include "support/SapPacket.h"
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace AES67;
+
+namespace {
+
+const std::string kSDP =
+    "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Studio Mic 1\r\nc=IN IP4 239.1.1.1/32\r\n"
+    "t=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n";
+
+} // namespace
+
+TEST_CASE("Callbacks hear of a repeat, and that it is one") {
+    // Whoever keeps a list of its own has to know that a session is still
+    // there, and whoever follows changes has to know that there is none.
+    if (TestSupport::noMulticast()) return;
+    std::mutex mutex;
+    std::vector<bool> repeats;
+    SAPListener listener;
+    listener.registerAnnouncementCallback([&](const SAPAnnouncement& heard) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (heard.sessionDescription == kSDP) repeats.push_back(heard.isRepeat);
+    });
+    REQUIRE(listener.initialize("127.0.0.1"));
+    REQUIRE(listener.start());
+    const auto count = [&] {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return repeats.size();
+    };
+
+    for (const bool deletion : {false, false, true, false}) {
+        const size_t before = count();
+        TestSupport::sendToGroup(0xEFFFFFFF, 9875,
+                                 TestSupport::sapPacket(0x34, deletion ? "" : kSDP, deletion));
+        for (int i = 0; !deletion && count() == before && i < 300; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    listener.stop();
+    CHECK(repeats == std::vector<bool>{false, true, false});
+}
+
+TEST_CASE("A listener that could not listen leaves nothing open and can be asked again") {
+    if (TestSupport::noMulticast()) return;
+    const int before = TestSupport::openDescriptors();
+    SAPListener listener;
+    // An address of nobody's here (RFC 5737), so no group can be joined on it.
+    CHECK_FALSE(listener.initialize("192.0.2.77"));
+    CHECK(TestSupport::openDescriptors() == before);
+    CHECK_FALSE(listener.start());
+    REQUIRE(listener.initialize("127.0.0.1"));
+    REQUIRE(listener.start());
+    CHECK(TestSupport::openDescriptors() == before + 1);
+    listener.stop();
+    CHECK(TestSupport::openDescriptors() == before);
+
+    // Another socket of the program's gets the number that is free now, and a
+    // second stop() leaves it alone.
+    const int other = ::socket(AF_INET, SOCK_DGRAM, 0);
+    listener.stop();
+    CHECK(::fcntl(other, F_GETFD) >= 0);
+    ::close(other);
+}
+
+TEST_CASE("A listener has one socket, and none once it is stopped") {
+    if (TestSupport::noMulticast()) return;
+    const int before = TestSupport::openDescriptors();
+    SAPListener listener;
+    REQUIRE(listener.initialize("127.0.0.1"));
+    SUBCASE("it was never started") {}
+    SUBCASE("it was initialized twice") { REQUIRE(listener.initialize("127.0.0.1")); }
+    SUBCASE("it was initialized again while it ran") {
+        REQUIRE(listener.start());
+        REQUIRE(listener.initialize("127.0.0.1"));
+        CHECK(listener.start());
+    }
+    CHECK(TestSupport::openDescriptors() == before + 1);
+    listener.stop();
+    CHECK(TestSupport::openDescriptors() == before);
+}

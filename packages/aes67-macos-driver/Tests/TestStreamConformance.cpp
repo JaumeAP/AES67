@@ -561,6 +561,23 @@ TEST_CASE("The transmitter sends sixteen samples and the reference clock's time"
     }
 }
 
+TEST_CASE("A packet the network does not take is counted as failed and not as sent") {
+    // The broadcast address, which a socket has to ask for and this one does not.
+    SDPSession sdp = stereo(15146);
+    sdp.connectionAddress = "255.255.255.255";
+    DeviceRings rings = makeRings(kRingCapacity);
+    ChannelMapping mapping;
+    mapping.streamID = StreamID::generate();
+    mapping.streamChannelCount = sdp.numChannels;
+    mapping.deviceChannelCount = sdp.numChannels;
+    RTPTransmitter transmitter(sdp, mapping, rings, "127.0.0.1");
+    REQUIRE(transmitter.start());
+    std::this_thread::sleep_for(milliseconds(100));
+    transmitter.stop();
+    CHECK(transmitter.getStatistics().malformedPackets > 10);
+    CHECK(transmitter.getStatistics().bytesSent == 0);
+}
+
 TEST_CASE("The transmitter starts from the reference clock it is given") {
     // Two seconds after the epoch, for ever: 96000 samples, and the offset.
     const std::vector<Sent> packets =

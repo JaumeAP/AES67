@@ -14,6 +14,7 @@ not because they build together.
 | [`packages/aes67-macos-driver`](packages/aes67-macos-driver) | The macOS AudioServerPlugIn driver, the PTP daemon and the tools | CMake, C++20 and Objective-C++ |
 | [`packages/aes67-macos-manager`](packages/aes67-macos-manager) | The SwiftUI manager app: what a person runs, and what installs the driver and the daemon it carries as resources. Built by its own `build.sh` against the driver package's `build/` | swiftc, Swift 5 |
 | [`packages/aes67-linux-ptpd`](packages/aes67-linux-ptpd) | A PTP grandmaster for Linux, written for a Raspberry Pi 5: it announces the NIC's own hardware clock, stamps its Sync messages with it and reads its rates from `aes67-profiles`. Announce, Sync/Follow_Up and Delay_Resp; no BMCA and no slave side | CMake, C++20 |
+| [`packages/aes67-linux-audio`](packages/aes67-linux-audio) | AES67 streams in and out of an ALSA sound card, as a Linux service and without a kernel module: the driver's own network code, with an asynchronous resampler between the network's clock and the card's | CMake, C++20 |
 | [`packages/aes67-ravenna`](packages/aes67-ravenna) | RAVENNA's session layer and the NMOS APIs a controller routes with: DNS-SD over mDNS and the RTSP DESCRIBE that hands over the SDP, IS-04 so the device is on the list, IS-05 to give one device another's stream, IS-08 for the grid channel by channel. The SDP is the core's and the grid is the core's matrix | CMake, C++20 |
 | [`packages/t41-ptp`](packages/t41-ptp) | IEEE 1588 for the Teensy 4.1, a fork of `IMS-AS-LUH/t41-ptp`, carrying QNEthernet and TimeLib under `libraries/`. A submodule: [`JaumeAP/t41-ptp`](https://github.com/JaumeAP/t41-ptp), the only package here that is a repository of its own | Arduino / PlatformIO |
 
@@ -47,6 +48,7 @@ packages/aes67-ravenna/scripts/gate.sh
 packages/aes67-macos-driver/scripts/gate.sh
 packages/aes67-macos-manager/scripts/gate.sh
 packages/aes67-linux-ptpd/scripts/gate.sh
+packages/aes67-linux-audio/scripts/gate.sh
 packages/t41-ptp/scripts/gate.sh
 ```
 
@@ -59,26 +61,28 @@ not travel with a repository:
 git config core.hooksPath .githooks
 ```
 
-Four workflows exist. Three are for what this machine cannot check, and one
-is for a second opinion on what it can.
+Most of the workflows are for what this machine cannot check, and
+`macos.yml` is for a second opinion on what it can.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that
 talks to the kernel does not build on a Mac at all, and packages it for the
-Pi. `.github/workflows/t41-ptp.yml` runs the Teensy package's gate with the
+Pi. `.github/workflows/linux-audio.yml` does the same for the audio service,
+whose ALSA half does not either, and packages it for arm64 and amd64.
+`.github/workflows/t41-ptp.yml` runs the Teensy package's gate with the
 board build, which wants a PlatformIO toolchain. `.github/workflows/ravenna.yml`
 runs `aes67-profiles`, `aes67-core` and `aes67-ravenna` on Linux, because those
 three have no Apple in them and a portability nobody ever tests is a claim
 rather than a fact. `.github/workflows/macos.yml` builds the driver and the
 Manager app on a macOS runner and checks that the app comes out carrying both
 -- a second Mac with a different Xcode, which is what the two packages that
-only ever built here were missing. None is a merge gate: what the first three
-cover, no local run can, and the fourth repeats a local run on other hardware.
+only ever built here were missing. None is a merge gate: what the others
+cover, no local run can, and that one repeats a local run on other hardware.
 
 ## Building
 
 macOS only, and only because of the driver: `aes67-macos-driver`'s `project()`
 declares OBJCXX, so configuring the root fails on Linux before anything builds.
 The other CMake packages -- `aes67-profiles`, `aes67-core`, `aes67-ravenna`,
-`aes67-linux-ptpd` -- configure and build on either system from their own
+`aes67-linux-ptpd`, `aes67-linux-audio` -- configure and build on either system from their own
 directory, and `ravenna-alsa-lkm` wants Linux and the running kernel's headers.
 
 ```bash

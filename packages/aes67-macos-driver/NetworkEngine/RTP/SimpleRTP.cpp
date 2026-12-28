@@ -6,6 +6,7 @@
 
 #include "SimpleRTP.h"
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "PCMCodec.h"
 #include <cstring>
 #include <unistd.h>
@@ -60,14 +61,38 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, const char*
         return false;
     }
 
-    // Bind to port
+    // For a socket bound to the port alone, below: it would otherwise hear on
+    // that port the groups of every other receiver on the host.
+    hearOwnMulticastOnly(sockfd_);
+
+    // Only a multicast destination gets a group join, and the two options
+    // around it. A session description may legally name a unicast address --
+    // the parser takes one, IS-05 can stage one, and this driver's own tools
+    // send to one -- and IP_ADD_MEMBERSHIP on 127.0.0.1 fails with EINVAL, so
+    // the stream never opened at all. Found by pointing ffmpeg at this
+    // receiver over the loopback, 2026-09-16.
+    const uint32_t destination = ntohl(inet_addr(multicastIP));
+    const bool isMulticast = (destination >> 28) == 0xE;   // 224.0.0.0/4
+
+    // A group's socket is bound to the port alone. So was a unicast stream's,
+    // and a unicast datagram goes to one of the sockets that are, whichever
+    // the system takes: beside a group on the same port the stream could stay
+    // silent. Bound to its address it is the closer match. An address this
+    // host does not have now cannot be bound to, and is left as it was.
     struct sockaddr_in bindAddr;
     memset(&bindAddr, 0, sizeof(bindAddr));
     bindAddr.sin_family = AF_INET;
-    bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+    bindAddr.sin_addr.s_addr = htonl(isMulticast ? INADDR_ANY : destination);
     bindAddr.sin_port = htons(port);
-
-    if (bind(sockfd_, reinterpret_cast<struct sockaddr*>(&bindAddr), sizeof(bindAddr)) < 0) {
+    const auto bound = [&] {
+        return bind(sockfd_, reinterpret_cast<struct sockaddr*>(&bindAddr), sizeof(bindAddr)) == 0;
+    };
+    bool isBound = bound();
+    if (!isBound && !isMulticast && errno == EADDRNOTAVAIL) {
+        bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
+        isBound = bound();
+    }
+    if (!isBound) {
         (void)fprintf(stderr, "AES67 RTP openReceiver: bind() failed on port %u (errno=%d: %s)\n",
                 port, errno, strerror(errno));
         ::close(sockfd_);
@@ -85,15 +110,6 @@ bool RTPSocket::openReceiver(const char* multicastIP, uint16_t port, const char*
 
     // Store bound interface for proper IP_DROP_MEMBERSHIP on close()
     boundInterfaceAddr_ = ifaceAddr;
-
-    // Only a multicast destination gets a group join, and the two options
-    // around it. A session description may legally name a unicast address --
-    // the parser takes one, IS-05 can stage one, and this driver's own tools
-    // send to one -- and IP_ADD_MEMBERSHIP on 127.0.0.1 fails with EINVAL, so
-    // the stream never opened at all. Found by pointing ffmpeg at this
-    // receiver over the loopback, 2026-09-16.
-    const uint32_t destination = ntohl(inet_addr(multicastIP));
-    const bool isMulticast = (destination >> 28) == 0xE;   // 224.0.0.0/4
 
     // Bind multicast reception to a specific interface (prevents duplicate
     // packets on machines with multiple NICs, common in pro audio setups)
@@ -342,11 +358,12 @@ void RTPSocket::rejoinMulticast() {
     struct ip_mreq mreq;
     mreq.imr_multiaddr = multicastGroupAddr_;
     mreq.imr_interface = boundInterfaceAddr_;
-    // Ignore the result: EADDRINUSE means still joined; a failure while the
-    // link is down is retried on the next call.
+    // EADDRINUSE means still joined, which is how it goes every time nothing
+    // is wrong; a failure while the link is down is retried on the next call.
     // This one is not best effort: a rejoin that fails leaves the socket
     // deaf, and nothing else reports it.
-    if (setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
+    if (setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0 &&
+        errno != EADDRINUSE) {
         (void)fprintf(stderr, "AES67 RTP: IP_ADD_MEMBERSHIP on rejoin failed (errno=%d: %s)\n",
                       errno, strerror(errno));
     }

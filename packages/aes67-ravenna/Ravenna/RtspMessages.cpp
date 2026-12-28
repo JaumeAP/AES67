@@ -1,5 +1,6 @@
 #include "Ravenna/RtspMessages.h"
 #include "Ravenna/ApiReplies.h"
+#include "Ravenna/HttpRequest.h"
 
 #include <algorithm>
 #include <cctype>
@@ -65,8 +66,7 @@ std::string percentEncodePath(const std::string& text) {
 }
 
 bool hasCompleteHeaders(const std::string& text) {
-    return text.find("\r\n\r\n") != std::string::npos ||
-           text.find("\n\n") != std::string::npos;
+    return endOfHeaders(text) != std::string::npos;  // RTSP has HTTP's form
 }
 
 bool parseRtspRequest(const std::string& text, RtspRequest& out) {

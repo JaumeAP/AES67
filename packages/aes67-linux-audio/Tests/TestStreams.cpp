@@ -1,0 +1,479 @@
+//
+// TestStreams.cpp
+// AES67 Linux audio
+//
+// A stream between its rings and a card, in simulated time: the other end of
+// the rings is what RTPReceiver and RTPTransmitter do with them, a packet at a
+// time at the network's clock. What is asked is a sine that comes out whole,
+// and channels that stay together.
+//
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include "doctest.h"
+
+#include "CaptureStream.h"
+#include "Engines.h"
+#include "NetworkEngine/RTP/RingGuard.h"
+#include "PlaybackStream.h"
+#include "Settings.h"
+#include "StreamSlots.h"
+#include "support/Sine.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace AES67::LinuxAudio;
+using namespace AES67::LinuxAudio::Test;
+
+namespace {
+
+constexpr double kRate = 48000.0;
+
+CardFormat cardOf(unsigned rate, unsigned channels, size_t period) {
+    return {rate, channels, SampleFormat::S32, period, 3 * period};
+}
+
+/// RTPReceiver's side of the rings: a sine on every channel, each channel with
+/// its own sign so that a swap shows.
+struct Sender {
+    Rings& rings;
+    std::vector<size_t> channels;
+    size_t packet;
+    double rate{kRate};
+    double ppm{0.0};
+    size_t position{0};
+    double next{0.0};
+    int interruptions{0};
+    AES67::RTP::RingGuard guard{kRingFrames};
+
+    void until(double now) {
+        std::vector<float> samples(packet);
+        while (next <= now) {
+            const auto step = guard.next(rings[channels.front()].available(), packet);
+            if (step.drop || step.silence > 0) ++interruptions;
+            for (size_t c = 0; !step.drop && c < channels.size(); ++c) {
+                for (size_t i = 0; i < packet; ++i) {
+                    samples[i] = (c % 2 ? -1.0F : 1.0F) *
+                                 sineAt(1000.0, rate, static_cast<double>(position + i));
+                }
+                rings[channels[c]].write(samples.data(), packet);
+            }
+            position += packet;
+            next += static_cast<double>(packet) / (rate * (1.0 + ppm * 1e-6));
+        }
+    }
+};
+
+/// RTPTransmitter's side: a packet from each ring in turn, silence for what is
+/// not there.
+struct Transmitter {
+    Rings& rings;
+    size_t firstRing;
+    size_t channels;
+    size_t packet;
+    double ppm{0.0};
+    double next{0.0};
+    int dry{0};
+    std::vector<std::vector<float>> heard{};
+
+    void until(double now) {
+        heard.resize(channels);
+        std::vector<float> samples(packet);
+        while (next <= now) {
+            for (size_t c = 0; c < channels; ++c) {
+                const size_t got = rings[firstRing + c].read(samples.data(), packet);
+                std::fill(samples.begin() + static_cast<std::ptrdiff_t>(got), samples.end(), 0.0F);
+                if (got < packet) ++dry;
+                heard[c].insert(heard[c].end(), samples.begin(), samples.end());
+            }
+            next += static_cast<double>(packet) / (kRate * (1.0 + ppm * 1e-6));
+        }
+    }
+};
+
+std::vector<float> lastSecond(const std::vector<float>& signal, size_t frames = 48000) {
+    return {signal.end() - static_cast<std::ptrdiff_t>(frames), signal.end()};
+}
+
+bool sounds(const std::vector<float>& signal) {
+    return std::any_of(signal.begin(), signal.end(), [](float sample) { return sample != 0.0F; });
+}
+
+}  // namespace
+
+TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrupts it") {
+    for (const double ppm : {100.0, -100.0}) {
+        auto rings = makeRings();
+        const CardFormat card = cardOf(48000, 4, 256);
+        Sender sender{*rings, {1, 3}, 48, kRate, ppm};
+        PlaybackStream stream(*rings, {1, 3}, 48000, 48);
+        stream.prepare(card);
+
+        std::vector<float> interleaved(256 * 4);
+        std::vector<float> left;
+        std::vector<float> right;
+        const int periods = 600 * 48000 / 256;
+        for (int period = 0; period < periods; ++period) {
+            sender.until(period * 256 / kRate);
+            std::fill(interleaved.begin(), interleaved.end(), 0.0F);
+            stream.render(interleaved.data(), 512);
+            if (period < periods - 200) continue;
+            for (size_t i = 0; i < 256; ++i) {
+                left.push_back(interleaved[4 * i + 1]);
+                right.push_back(interleaved[4 * i + 3]);
+                REQUIRE(interleaved[4 * i] == 0.0F);      // not this stream's
+                REQUIRE(interleaved[4 * i + 2] == 0.0F);
+            }
+        }
+        CHECK(sender.interruptions == 0);
+        CHECK(stream.meter().restarts.load() == 0);
+        CHECK(std::abs(stream.meter().driftPpm.load() - ppm) < 2.0);
+        const SineFit fit = worstTenth(lastSecond(left), 1000.0 * (1.0 + ppm * 1e-6), kRate);
+        MESSAGE(ppm << " ppm: THD+N " << fit.residual << " dB with the loop at work");
+        CHECK(std::abs(fit.level - 0.5) < 0.001);
+        CHECK(fit.residual < -90.0);
+        for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == -left[i]);
+    }
+}
+
+TEST_CASE("A 96 kHz stream on a 44.1 kHz card") {
+    auto rings = makeRings();
+    Sender sender{*rings, {0, 1}, 96, 96000.0, 40.0};
+    PlaybackStream stream(*rings, {0, 1}, 96000, 96);
+    stream.prepare(cardOf(44100, 2, 256));
+    std::vector<float> interleaved(512);
+    std::vector<float> left;
+    for (int period = 0; period < 60 * 44100 / 256; ++period) {
+        sender.until(period * 256 / 44100.0);
+        std::fill(interleaved.begin(), interleaved.end(), 0.0F);
+        stream.render(interleaved.data(), 512);
+        for (size_t i = 0; i < 256; ++i) left.push_back(interleaved[2 * i]);
+    }
+    CHECK(sender.interruptions == 0);
+    CHECK(stream.meter().restarts.load() == 0);
+    const SineFit fit = worstTenth(lastSecond(left, 44100), 1000.0 * (1.0 + 40e-6), 44100.0);
+    CHECK(std::abs(fit.level - 0.5) < 0.001);
+    CHECK(fit.residual < -90.0);
+}
+
+TEST_CASE("A sender that stops is silence, and comes back at the level it had") {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    stream.prepare(cardOf(48000, 1, 256));
+    std::vector<float> out(256);
+    int period = 0;
+    const auto run = [&](int periods, bool sending) {
+        for (int i = 0; i < periods; ++i, ++period) {
+            const double now = period * 256 / kRate;
+            if (sending) sender.until(now);
+            std::fill(out.begin(), out.end(), 0.0F);
+            stream.render(out.data(), 512);
+        }
+    };
+    run(2000, true);
+    REQUIRE(sounds(out));
+    run(100, false);
+    CHECK_FALSE(sounds(out));
+    CHECK(stream.meter().restarts.load() == 1);
+
+    sender.next = period * 256 / kRate;
+    run(2000, true);
+    CHECK(sounds(out));
+    CHECK(stream.meter().restarts.load() == 1);
+    // One packet and 4 ms left after a read, a period before it.
+    CHECK(std::abs(static_cast<int>(stream.meter().fill.load()) - (48 + 192 + 256)) <= 48);
+}
+
+TEST_CASE("A card that stood still does not leave its delay behind") {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    stream.prepare(cardOf(48000, 1, 256));
+    std::vector<float> out(256);
+    double now = 0.0;
+    for (int i = 0; i < 1000; ++i, now += 256 / kRate) {
+        sender.until(now);
+        stream.render(out.data(), 512);
+    }
+    now += 0.030;  // 1440 frames
+    for (int i = 0; i < 40; ++i, now += 256 / kRate) {
+        sender.until(now);
+        std::fill(out.begin(), out.end(), 0.0F);
+        stream.render(out.data(), 512);
+    }
+    CHECK(stream.meter().restarts.load() == 1);
+    CHECK(sounds(out));
+    CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
+}
+
+TEST_CASE("A sender that was held up and catches up costs the gap and no delay") {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    stream.prepare(cardOf(48000, 1, 256));
+    std::vector<float> out(256);
+    double now = 0.0;
+    const auto run = [&](int periods, double behind) {
+        for (int i = 0; i < periods; ++i, now += 256 / kRate) {
+            sender.until(now - behind);
+            std::fill(out.begin(), out.end(), 0.0F);
+            stream.render(out.data(), 512);
+        }
+    };
+    run(1000, 0.0);
+    REQUIRE(sounds(out));
+    // 25 ms behind, and then what was missing in two halves.
+    run(3, 0.025);
+    run(1, 0.012);
+    run(200, 0.0);
+    CHECK(stream.meter().restarts.load() == 1);
+    CHECK(sounds(out));
+    CHECK(stream.meter().fill.load() < 48 + 192 + 256 + 96);
+}
+
+namespace {
+
+/// A card in steps of a millisecond, one each time it is asked what it still
+/// has, with the sender of its only stream on the same clock: `behind` seconds
+/// behind for a tenth of a second.
+class SteppedCard final : public PlaybackCard {
+public:
+    SteppedCard(Sender& sender, double behind) : sender_(sender), behind_(behind) {}
+
+    bool open(std::string&) override { return true; }
+    void close() override {}
+    const CardFormat& format() const override { return format_; }
+    std::string lastError() const override { return ""; }
+    CardWait wait(int) override {
+        if (now_ > 1.6) {
+            finished.store(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return CardWait::Timeout;
+        }
+        while (queued() + 256.0 > 1024.0) step();
+        return CardWait::Ready;
+    }
+    size_t waiting() override {
+        step();
+        return static_cast<size_t>(std::max(0.0, queued()));
+    }
+    bool write(const float* samples) override {
+        written_ += 256.0;
+        last.assign(samples, samples + 256);
+        return true;
+    }
+
+    std::atomic<bool> finished{false};
+    std::vector<float> last;  ///< what was written last
+    double least{1024.0};
+
+private:
+    double queued() const { return 1024.0 + written_ - now_ * kRate; }
+    void step() {
+        now_ += 0.001;
+        sender_.until(now_ > 1.0 && now_ < 1.1 ? std::max(1.0, now_ - behind_) : now_);
+        least = std::min(least, queued());
+    }
+
+    Sender& sender_;
+    double behind_;
+    CardFormat format_{48000, 1, SampleFormat::S32, 256, 1024};
+    double now_{0.0};
+    double written_{0.0};
+};
+
+/// How often the stream was interrupted when its packets were `late` seconds
+/// late, by itself or by RingGuard, which takes a ring with less than a packet
+/// left for one that has run dry.
+int interruptedBy(double late) {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, 48};
+    auto owned = std::make_unique<SteppedCard>(sender, late);
+    SteppedCard& card = *owned;
+    PlaybackStream stream(*rings, {0}, 48000, 48);
+    PlaybackEngine engine(std::move(owned));
+    REQUIRE(engine.add(stream));
+    engine.tick(CardRunner::Clock::now());
+    REQUIRE(engine.running());
+    while (!card.finished.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    engine.stop();
+    CHECK(card.least > 0.0);
+    CHECK(sounds(card.last));
+    return static_cast<int>(stream.meter().restarts.load()) + sender.interruptions;
+}
+
+}  // namespace
+
+TEST_CASE("Late packets are waited for as long as the card still has something to play") {
+    // 240 frames in the ring on average, of which a packet stays, and 768 in
+    // the card when a period is due, of which a period and 2 ms stay: 608
+    // frames, 12.7 ms, less half a packet and the millisecond this goes by.
+    for (int ms = 0; ms <= 11; ++ms) CHECK(interruptedBy(ms * 0.001) == 0);
+    CHECK(interruptedBy(0.040) > 0);
+}
+
+TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the reason") {
+    const CardFormat card = cardOf(48000, 2, 256);
+    CHECK_FALSE(PlaybackStream::whyNot(48000, 48, card));
+    CHECK_FALSE(PlaybackStream::whyNot(48000, 192, card));
+    CHECK_FALSE(PlaybackStream::whyNot(96000, 96, card));
+    const auto reason = PlaybackStream::whyNot(48000, 512, cardOf(48000, 2, 1024));
+    REQUIRE(reason);
+    CHECK(reason->find("512") != std::string::npos);
+    CHECK(reason->find("1024") != std::string::npos);
+}
+
+TEST_CASE("On a card that turned out not to go with the packets a stream is silent") {
+    // 192 kHz in packets of 1 ms goes with a period of 128, and not with the
+    // 256 a card may make of it: those are 1024 of the stream's frames.
+    REQUIRE_FALSE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 128)));
+    REQUIRE(PlaybackStream::whyNot(192000, 192, cardOf(48000, 1, 256)));
+    auto rings = makeRings();
+    PlaybackStream stream(*rings, {0}, 192000, 192);
+    stream.prepare(cardOf(48000, 1, 256));
+    (*rings)[0].write(std::vector<float>(8000, 0.5F).data(), 8000);
+    std::vector<float> out(256);
+    for (int period = 0; period < 20; ++period) {
+        stream.render(out.data(), 512);
+        REQUIRE(std::all_of(out.begin(), out.end(), [](float s) { return s == 0.0F; }));
+    }
+}
+
+TEST_CASE("There is room for a stream on every channel a card can have") {
+    StreamSlots<int> slots;
+    std::vector<int> streams(Settings::kMostChannels);
+    for (int& one : streams) REQUIRE(slots.add(&one));
+    int oneMore = 0;
+    CHECK_FALSE(slots.add(&oneMore));
+    slots.remove(&streams[5]);
+    CHECK(slots.add(&oneMore));
+}
+
+TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
+    for (const double ppm : {100.0, -100.0}) {
+        auto rings = makeRings();
+        Transmitter transmitter{*rings, 8, 2, 48, ppm};
+        CaptureStream stream(*rings, {8, 9}, {2, 0}, 48000, 48);
+        stream.prepare(cardOf(48000, 3, 256));
+        std::vector<float> interleaved(256 * 3);
+        const int periods = 600 * 48000 / 256;
+        int dryAtStart = 0;
+        for (int period = 1; period <= periods; ++period) {
+            transmitter.until(period * 256 / kRate);
+            for (size_t i = 0; i < 256; ++i) {
+                const float sample = sineAt(1000.0, kRate, (period - 1) * 256.0 +
+                                                               static_cast<double>(i));
+                interleaved[3 * i + 2] = sample;
+                interleaved[3 * i] = -sample;
+            }
+            stream.take(interleaved.data(), 256);
+            if (period == 100) dryAtStart = transmitter.dry;
+        }
+        CHECK(transmitter.dry == dryAtStart);
+        CHECK(stream.meter().restarts.load() == 0);
+        CHECK(std::abs(stream.meter().driftPpm.load() - ppm) < 2.0);
+        const auto left = lastSecond(transmitter.heard[0]);
+        const auto right = lastSecond(transmitter.heard[1]);
+        // The transmitter's second is shorter when its clock is faster.
+        const SineFit fit = worstTenth(left, 1000.0 / (1.0 + ppm * 1e-6), kRate);
+        CHECK(std::abs(fit.level - 0.5) < 0.001);
+        CHECK(fit.residual < -90.0);
+        for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == -left[i]);
+    }
+}
+
+TEST_CASE("Channels that a dry ring left a packet apart are together again before audio goes in") {
+    auto rings = makeRings();
+    Transmitter transmitter{*rings, 0, 2, 48};
+    CaptureStream stream(*rings, {0, 1}, {0, 1}, 48000, 48);
+    stream.prepare(cardOf(48000, 2, 256));
+    std::vector<float> interleaved(512);
+    size_t position = 0;
+    double now = 0.0;
+    const auto run = [&](int periods) {
+        for (int period = 0; period < periods; ++period) {
+            now += 256 / kRate;
+            transmitter.until(now);
+            for (size_t i = 0; i < 256; ++i, ++position) {
+                interleaved[2 * i] = sineAt(1000.0, kRate, static_cast<double>(position));
+                interleaved[2 * i + 1] = interleaved[2 * i];
+            }
+            stream.take(interleaved.data(), 256);
+        }
+    };
+    run(400);
+    REQUIRE(sounds(lastSecond(transmitter.heard[0], 256)));
+
+    // The card is late by 50 ms, and what goes in next falls between the
+    // transmitter's reads of the first ring and of the second.
+    now += 0.050;
+    transmitter.until(now);
+    std::vector<float> packet(48);
+    (*rings)[0].read(packet.data(), 48);
+    stream.take(interleaved.data(), 256);
+    (*rings)[1].read(packet.data(), 48);
+    REQUIRE((*rings)[0].available() != (*rings)[1].available());
+
+    run(400);
+    CHECK(stream.meter().restarts.load() == 1);
+    CHECK((*rings)[0].available() == (*rings)[1].available());
+    const auto left = lastSecond(transmitter.heard[0]);
+    const auto right = lastSecond(transmitter.heard[1]);
+    for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == left[i]);
+    CHECK(worstTenth(left, 1000.0, kRate).level > 0.49);
+}
+
+TEST_CASE("The ring covers for a card thread as late as the card's own buffer allows") {
+    // Always three periods at once out of a buffer of four, and every now and
+    // then `late` frames later still. More than 1024 waiting is what the card
+    // itself could not have held.
+    const auto dryWhenLate = [](size_t late) {
+        auto rings = makeRings();
+        Transmitter transmitter{*rings, 0, 1, 48};
+        CaptureStream stream(*rings, {0}, {0}, 48000, 48);
+        CardFormat card = cardOf(48000, 1, 256);
+        card.buffer = 1024;
+        stream.prepare(card);
+        std::vector<float> in(256);
+        size_t taken = 0;
+        int dryAtStart = 0;
+        for (int round = 0; round < 4000; ++round) {
+            const size_t behind = round > 2000 && round % 20 == 0 ? late : 0;
+            const size_t held = (static_cast<size_t>(round) + 1) * 768 + behind;
+            transmitter.until(static_cast<double>(held) / kRate);
+            while (held - taken >= 256) {
+                stream.take(in.data(), held - taken);
+                taken += 256;
+            }
+            if (round == 2000) dryAtStart = transmitter.dry;
+        }
+        return transmitter.dry - dryAtStart;
+    };
+    CHECK(dryWhenLate(0) == 0);
+    CHECK(dryWhenLate(200) == 0);
+    CHECK(dryWhenLate(600) > 0);
+}
+
+TEST_CASE("Between two rates on the way out as well") {
+    auto rings = makeRings();
+    Transmitter transmitter{*rings, 0, 1, 48};
+    CaptureStream stream(*rings, {0}, {0}, 48000, 48);
+    stream.prepare(cardOf(44100, 1, 256));
+    std::vector<float> in(256);
+    for (int period = 1; period <= 60 * 44100 / 256; ++period) {
+        transmitter.until(period * 256 / 44100.0);
+        for (size_t i = 0; i < 256; ++i) {
+            in[i] = sineAt(1000.0, 44100.0, (period - 1) * 256.0 + static_cast<double>(i));
+        }
+        stream.take(in.data(), 256);
+    }
+    const SineFit fit = worstTenth(lastSecond(transmitter.heard[0]), 1000.0, kRate);
+    CHECK(std::abs(fit.level - 0.5) < 0.001);
+    CHECK(fit.residual < -90.0);
+}

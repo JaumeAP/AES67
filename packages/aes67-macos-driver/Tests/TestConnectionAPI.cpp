@@ -21,6 +21,7 @@
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/JsonEscape.h"
 #include "Ravenna/HTTPClient.h"
+#include "support/RudeClient.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -28,6 +29,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -642,6 +644,79 @@ TEST_CASE("The same answers come back over a real socket") {
 
     fixture.server.stop();
     CHECK_FALSE(fixture.server.isRunning());
+}
+
+TEST_CASE("A patch that does not come whole changes nothing") {
+    std::atomic<int> patched{0};
+    ConnectionAPIServer server(0);
+    REQUIRE(server.start([] { return std::vector<ConnectionSender>{}; },
+                         [] { return std::vector<ConnectionReceiver>{testReceiver()}; },
+                         [&patched](const std::string&, const ConnectionPatch&) {
+                             ++patched;
+                             return true;
+                         }));
+    // What is there of the body is a whole patch already.
+    const std::string body = R"({"master_enable":false,)"
+                             R"("activation":{"mode":"activate_immediate"}})";
+    const std::string patch = "PATCH " + base() + "/single/receivers/" + kReceiverId +
+                              "/staged HTTP/1.1\r\nContent-Length: ";
+    const auto answered = [&](const std::string& length, const std::string& sent,
+                              const std::string& end = "\r\n") {
+        const std::string answer =
+            TestSupport::askOnce(server.boundPort(), patch + length + end + end + sent);
+        return answer.substr(0, answer.find("\r\n"));
+    };
+    CHECK(answered(std::to_string(body.size() + 1), body) == "HTTP/1.1 408 Request Timeout");
+    CHECK(answered("70000", body) == "HTTP/1.1 413 Content Too Large");
+    CHECK(answered("-1", body) == "HTTP/1.1 400 Bad Request");
+    CHECK(answered("soon", body) == "HTTP/1.1 400 Bad Request");
+    // More than any socket holds: the answer gets there all the same.
+    constexpr size_t kLong = 8 * 1024 * 1024;
+    CHECK(answered(std::to_string(kLong), std::string(kLong, 'x')) ==
+          "HTTP/1.1 413 Content Too Large");
+    CHECK(patched.load() == 0);
+    CHECK(answered(std::to_string(body.size()), body) == "HTTP/1.1 200 OK");
+    CHECK(answered(std::to_string(body.size()), body, "\n") == "HTTP/1.1 200 OK");
+    CHECK(patched.load() == 2);
+}
+
+TEST_CASE("An escaped path is the same path, and reaches nothing else") {
+    Fixture fixture;  // whose senders are not to be patched
+    REQUIRE(fixture.start());
+    const auto status = [&](const std::string& method, const std::string& path) {
+        return HTTPClient("127.0.0.1", fixture.server.boundPort()).perform(method, path).status;
+    };
+    // RFC 3986 sec 2.1: "%36" is "6", and "%73" is "s".
+    const std::string receivers = base() + "/single/receivers/";
+    CHECK(status("GET", receivers + "%36" + kReceiverId.substr(1) + "/staged") == 200);
+    const std::string sender = base() + "/single/senders/" + kSenderId;
+    CHECK(status("PATCH", sender + "/staged") == 501);
+    CHECK(status("PATCH", sender + "/%73taged") == 501);
+    // An escaped slash separates nothing, and dots lead nowhere.
+    CHECK(status("GET", base() + "/single%2Freceivers/" + kReceiverId + "/staged") == 404);
+    CHECK(status("GET", receivers + "%2E%2E/receivers/" + kReceiverId + "/staged") == 404);
+    CHECK(status("GET", receivers + "../receivers/" + kReceiverId + "/staged") == 404);
+}
+
+TEST_CASE("A client that leaves or does not read ends nothing") {
+    const auto after = [](bool (*client)(uint16_t, const std::string&)) {
+        return TestSupport::inOwnProcess([client] {
+            ConnectionAPIServer server(0);
+            const bool started = server.start(
+                [] {
+                    ConnectionSender sender = testSender();
+                    sender.sdp.assign(TestSupport::kLongAnswer, 'a');
+                    return std::vector<ConnectionSender>{sender};
+                },
+                [] { return std::vector<ConnectionReceiver>{}; },
+                [](const std::string&, const ConnectionPatch&) { return true; });
+            return started && client(server.boundPort(), "GET " + base() + "/single/senders/" +
+                                                             kSenderId +
+                                                             "/transportfile HTTP/1.1\r\n\r\n");
+        });
+    };
+    CHECK(after(TestSupport::outlivesAClientThatLeaves) == "");
+    CHECK(after(TestSupport::servesBesideAClientThatNeverReads) == "");
 }
 
 TEST_CASE("paths outside the connection API go to the fallback router") {

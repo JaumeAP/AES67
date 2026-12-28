@@ -12,6 +12,7 @@
 #include "NetworkEngine/PTP/PTPIntervals.h"
 #include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <algorithm>
@@ -216,6 +217,7 @@ bool PTPMaster::createSockets() {
     }
 
     for (int sock : {generalSocket_, eventSocket_}) {
+        hearOwnMulticastOnly(sock);
         if (setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
             std::cerr << "[PTPMaster] Failed to join multicast: "
                       << strerror(errno) << '\n';

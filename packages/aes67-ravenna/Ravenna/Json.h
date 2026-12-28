@@ -75,9 +75,15 @@ private:
     JsonArray array_;
 };
 
+/// What a name that comes twice in one object is: RFC 8259 sec 4 leaves it
+/// open. For what arrives from the network the last one counts; a file that
+/// somebody writes by hand is better refused than half read.
+enum class RepeatedNames { LastCounts, Refused };
+
 /// Parses `text`. False with `error` set on anything malformed, including
 /// trailing rubbish after a complete value.
-bool parseJson(const std::string& text, JsonValue& out, std::string& error);
+bool parseJson(const std::string& text, JsonValue& out, std::string& error,
+               RepeatedNames repeated = RepeatedNames::LastCounts);
 
 /// A string as a JSON string literal, escapes and all.
 std::string jsonQuote(const std::string& text);

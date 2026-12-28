@@ -1,0 +1,141 @@
+# Compiles the Linux audio service on Linux, tests it and packages it.
+#
+# Most of the package builds on a Mac too and is tested there. What does not is
+# the ALSA half and the program itself, so without this job nobody would
+# compile them until they reached a machine with a sound card.
+name: linux-audio
+
+on:
+  push:
+    paths:
+      - 'packages/aes67-linux-audio/**'
+      - 'packages/aes67-macos-driver/NetworkEngine/**'
+      - 'packages/aes67-macos-driver/Driver/**'
+      - 'packages/aes67-macos-driver/CMakeLists.txt'
+      - 'packages/aes67-core/**'
+      - 'packages/aes67-ravenna/**'
+      - 'packages/aes67-profiles/**'
+      - 'packages/t41-ptp'
+      - 'external/doctest'
+      - 'scripts/check-tidy.sh'
+      - '.github/workflows/linux-audio.yml'
+  pull_request:
+    paths:
+      - 'packages/aes67-linux-audio/**'
+      - 'packages/aes67-macos-driver/NetworkEngine/**'
+      - 'packages/aes67-macos-driver/Driver/**'
+      - 'packages/aes67-macos-driver/CMakeLists.txt'
+      - 'packages/aes67-core/**'
+      - 'packages/aes67-ravenna/**'
+      - 'packages/aes67-profiles/**'
+      - 'packages/t41-ptp'
+      - 'external/doctest'
+      - 'scripts/check-tidy.sh'
+      - '.github/workflows/linux-audio.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev clang-tidy cppcheck
+
+      - name: Configure
+        run: cmake -S packages/aes67-linux-audio -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j
+
+      # Linux gives lo no MULTICAST flag, so no group can be joined on it: see
+      # linux-ptpd.yml.
+      - name: Multicast on the loopback
+        run: sudo ip link set lo multicast on
+
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure -R '^Audiod\.' -LE alsa
+
+      # The runner's kernel is a cut-down one, and whether it brings the
+      # loopback sound card changes from image to image. Shorter than the two
+      # minutes and more it runs by hand.
+      - name: The live test, where there is a loopback sound card
+        run: |
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          if sudo modprobe snd-aloop; then
+            sudo AES67_LIVE_SECONDS=30 ctest --test-dir build --output-on-failure -L alsa
+          else
+            echo "::notice::no snd-aloop in this kernel, live test left out"
+          fi
+
+      - name: Race detector
+        run: |
+          cmake -S packages/aes67-linux-audio -B build-tsan \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAES67_SANITIZE=thread
+          cmake --build build-tsan -j
+          # Its shadow memory does not fit under the address layout newer
+          # kernels choose at random.
+          sudo sysctl vm.mmap_rnd_bits=28
+          ctest --test-dir build-tsan --output-on-failure -R '^Audiod\.' -LE alsa
+
+      # The package's own gate with its analysis half: clang-tidy, cppcheck and
+      # the suites under ASan and UBSan.
+      - name: Gate, analysed
+        env:
+          AES67_ANALYSE: '1'
+        run: packages/aes67-linux-audio/scripts/gate.sh
+
+  # Something to install, on a native runner for each architecture and inside
+  # Debian 12, for the reason linux-ptpd.yml gives: built against the older
+  # glibc and libstdc++ it runs on the newer systems too.
+  package:
+    strategy:
+      matrix:
+        include:
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+          - architecture: amd64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm
+    steps:
+      # Before the checkout: without git the action falls back to the REST
+      # API, which does not bring the submodules. `file` is what CPack finds the
+      # programs with whose libraries it asks dpkg-shlibdeps for.
+      - name: Dependencies
+        run: |
+          apt-get update
+          apt-get install -y build-essential cmake file git libasound2-dev
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: cmake -S packages/aes67-linux-audio -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j
+
+      # The container has no loopback with multicast and no sound card.
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure -R '^Audiod\.' -L unit
+
+      - name: Package
+        run: cpack --config build/CPackConfig.cmake -B build/packages
+
+      - name: It installs, and reads its own example
+        run: |
+          apt-get install -y ./build/packages/*.deb
+          aes67-audiod --check --config /usr/local/share/doc/aes67-audiod/aes67-audiod.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aes67-audiod-${{ matrix.architecture }}
+          path: build/packages/*.deb
+          if-no-files-found: error
+          retention-days: 90

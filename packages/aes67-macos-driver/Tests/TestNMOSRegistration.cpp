@@ -119,17 +119,31 @@ TEST_CASE("Registration Posts The Node And Reads The Answer") {
     }
 
     SUBCASE("a registry that refuses leaves us unregistered") {
-        FakeRegistry registry(answer("500 Internal Server Error"));
+        FakeRegistry registry({answer("426 Upgrade Required")}, answer("201 Created"));
         REQUIRE(registry.start());
 
         NMOSRegistrationClient client(testNode());
-        CHECK_FALSE(client.registerWith({"127.0.0.1", registry.port(), "v1.3"}));
+        const NMOSRegistry where{"127.0.0.1", registry.port(), "v1.3"};
+        CHECK_FALSE(client.registerWith(where));
         CHECK_FALSE(client.isRegistered());
+        CHECK(client.lastRefusal() == "HTTP 426");
+        CHECK(client.registerWith(where));
+        CHECK(client.lastRefusal() == "");
+    }
+
+    SUBCASE("a registry that answers in chunks has taken it") {
+        FakeRegistry registry("HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n"
+                              "2\r\n{}\r\n0\r\n\r\n");
+        REQUIRE(registry.start());
+
+        NMOSRegistrationClient client(testNode());
+        CHECK(client.registerWith({"127.0.0.1", registry.port(), "v1.3"}));
     }
 
     SUBCASE("no registry there at all is a false, not a wait") {
         NMOSRegistrationClient client(testNode());
         CHECK_FALSE(client.registerWith({"127.0.0.1", 1, "v1.3"}));
+        CHECK(client.lastRefusal().find("cannot connect") != std::string::npos);
     }
 
     SUBCASE("a registry that was never given is refused before any socket") {

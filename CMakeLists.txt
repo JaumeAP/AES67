@@ -72,6 +72,9 @@ add_subdirectory(packages/aes67-macos-controller)
 # configures to when it is not Linux; the kernel module's package configures to
 # nothing at all off Linux and says so.
 add_subdirectory(packages/aes67-linux-ptpd)
+# The same here: on a Mac everything but the card and the program, and the
+# suites that go with it. After the driver as well, whose network code it is.
+add_subdirectory(packages/aes67-linux-audio)
 # The RAVENNA ALSA kernel module: a checkout under external/, not a package.
 # Kernel C, built by the kernel's own build system against the running
 # kernel's headers, and out of ALL for the same reason it always was -- a

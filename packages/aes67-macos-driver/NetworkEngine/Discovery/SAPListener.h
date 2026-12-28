@@ -1,6 +1,8 @@
 #ifndef SAP_LISTENER_H
 #define SAP_LISTENER_H
 
+#include "NetworkEngine/Discovery/SessionDirectory.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -32,10 +34,17 @@ struct SAPAnnouncement {
     /// matching session instead of waiting out kSessionTimeout.
     bool isDeletion{false};
 
+    /// True in a callback for what the session's host said last, said again:
+    /// the session is still there, and whoever acts on what is new has nothing
+    /// to do. See SAPSessionList::take(). In getDiscoveredStreams(): heard more
+    /// than once.
+    bool isRepeat{false};
+
     /// SAP session identity, straight from the packet header and present in
     /// BOTH announcements and deletions (RFC 2974 §6): the 16-bit Message
     /// ID Hash (bytes 2-3) and the originating source (from byte 4).
-    /// This is the stable key the listener matches on, so a deletion — or a
+    /// Together with sourceAddress, which nobody can copy out of a packet,
+    /// this is the stable key the listener matches on, so a deletion — or a
     /// session with no SDP `s=` name — is still identified exactly, rather
     /// than by the optional, editable session name. A hash of 0 means the sender
     /// didn't supply a hash, in which case the listener falls back to
@@ -48,6 +57,19 @@ struct SAPAnnouncement {
     /// All zeros when the header was too short to have one.
     uint16_t msgIdHash{0};
     std::array<uint8_t, 16> originatingSource{};
+
+    /// SessionDirectory::originOf() the description. Kept, because it is
+    /// compared with that of every listed session.
+    SessionOrigin origin;
+
+    /// Of a listed session: its host has announced the same one since, with
+    /// another description. See SAPSessionList::take().
+    bool isOvertaken{false};
+
+    /// Of a listed session with an id of 0 or with no `o=` line: its host has announced another one
+    /// since at the same address and port, and SessionDirectory has one entry
+    /// for both.
+    bool isReplaced{false};
 
     SAPAnnouncement()  {}
 };
@@ -82,15 +104,19 @@ public:
     /// interface, that listened on the wrong one, and on loopback it heard
     /// nothing at all while RTPSocket, which has always joined on the
     /// configured interface, heard everything.
+    ///
+    /// A socket it had already is closed first, as stop() does it.
     bool initialize(const std::string& interfaceIP = std::string());
     
     // Start listening for SAP announcements
     bool start();
     
-    // Stop listening
+    // Stop listening. What was heard stays listed for its time, and initialize()
+    // and start() listen again, on a new socket.
     void stop();
     
-    // Register a callback to receive SAP announcements
+    // Register a callback to receive SAP announcements, repeats included. It
+    // runs on the listener's thread, between two packets.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);
     
     // Get the list of recently discovered streams

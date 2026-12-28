@@ -10,6 +10,9 @@
 #include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/SelectWait.h"
 #include "Ravenna/ConnectionApi.h"
+#include "Ravenna/HttpRequest.h"
+#include "Ravenna/HttpServer.h"
+#include "Ravenna/SocketDeadline.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -19,7 +22,6 @@
 
 #include <atomic>
 #include <cctype>
-#include <chrono>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -38,40 +40,15 @@ constexpr int kSelectTimeoutMs = 250;   ///< how fast the accept loop notices st
 /// A client that connects and then says nothing is dropped. One thread
 /// serves every connection in turn, so without this a single open socket
 /// holds the whole API shut for as long as the peer cares to keep it
-/// (2026-09-04 audit); RTSPServer has had the same bound since it was written.
+/// (2026-09-04 audit). RTSPServer gives a whole request no more than that. The
+/// answer has as long, for a client that does not read it.
 constexpr int kClientTimeoutMs = 2000;
-/// And a ceiling on the whole connection, not just on one silent recv().
-/// SO_RCVTIMEO bounds how long a peer may say NOTHING; a peer that sends one
-/// byte every 1.9 s never trips it, so 64 KiB of request at 4 KiB a read was
-/// still some 36 hours inside serve() -- during which this thread answers no
-/// other IS-04 or IS-05 request, and stop() joins it before closing the
-/// listener, so driver teardown waits with it.
+/// And a ceiling on the whole request, not just on one silence: a peer that
+/// sends one byte every 1.9 s never trips the other, so 64 KiB of request at
+/// 4 KiB a read was still some 36 hours inside serve() -- during which this
+/// thread answers no other IS-04 or IS-05 request, and stop() joins it before
+/// closing the listener, so driver teardown waits with it.
 constexpr int kRequestDeadlineMs = 10000;
-
-/// Offset of the value that follows a header name, matched without regard to
-/// case, or npos. `name` is lowercase; the head is searched line by line so a
-/// name appearing inside another header's value cannot be mistaken for one.
-size_t findHeader(const std::string& head, const std::string& name) {
-    size_t lineStart = 0;
-    while (lineStart < head.size()) {
-        size_t lineEnd = head.find("\r\n", lineStart);
-        if (lineEnd == std::string::npos) lineEnd = head.size();
-        const size_t colon = head.find(':', lineStart);
-        if (colon != std::string::npos && colon < lineEnd &&
-            colon - lineStart == name.size()) {
-            bool same = true;
-            for (size_t i = 0; i < name.size() && same; ++i) {
-                same = std::tolower(static_cast<unsigned char>(head[lineStart + i])) ==
-                       static_cast<unsigned char>(name[i]);
-            }
-            if (same) return colon + 1;
-        }
-        if (lineEnd == head.size()) break;
-        lineStart = lineEnd + 2;
-    }
-    return std::string::npos;
-}
-
 
 std::string jsonList(const std::vector<std::string>& entries) {
     std::ostringstream out;
@@ -675,55 +652,20 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
 }
 
 void ConnectionAPIServer::Impl::serve(int client) {
-    struct timeval tv{kClientTimeoutMs / 1000, (kClientTimeoutMs % 1000) * 1000};
-    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    prepareSocket(client);
+    const Ravenna::ReceivedRequest request = Ravenna::receiveRequest(
+        client, deadlineAfter(kRequestDeadlineMs), kClientTimeoutMs, kMaxRequestBytes);
+    if (request.text.empty()) return;
 
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(kRequestDeadlineMs);
-
-    std::string request;
-    char chunk[4096];
-    size_t headEnd = std::string::npos;
-
-    // Head first, then as much body as Content-Length says.
-    while (request.size() < kMaxRequestBytes) {
-        if (std::chrono::steady_clock::now() >= deadline) return;
-        const ssize_t n = ::recv(client, chunk, sizeof(chunk), 0);
-        if (n <= 0) break;
-        request.append(chunk, static_cast<size_t>(n));
-        headEnd = request.find("\r\n\r\n");
-        if (headEnd == std::string::npos) continue;
-
-        const std::string head = request.substr(0, headEnd);
-        long declared = 0;
-        // Header names are case-insensitive (RFC 9110 §5.1) and curl sends
-        // "Content-Length" while plenty of controllers send "content-length";
-        // matching one spelling meant the body was never waited for.
-        const size_t lengthAt = findHeader(head, "content-length");
-        if (lengthAt != std::string::npos) {
-            declared = std::strtol(head.c_str() + lengthAt, nullptr, 10);
-            if (declared < 0 || static_cast<size_t>(declared) > kMaxRequestBytes) declared = 0;
-        }
-        if (request.size() >= headEnd + 4 + static_cast<size_t>(declared)) break;
-    }
-
-    if (headEnd == std::string::npos) return;
-
-    const std::string head = request.substr(0, headEnd);
-    const std::string body = request.substr(headEnd + 4);
-
-    const size_t firstSpace = head.find(' ');
-    const size_t secondSpace = (firstSpace == std::string::npos)
-                                   ? std::string::npos
-                                   : head.find(' ', firstSpace + 1);
-    ConnectionAPIServer::Reply reply{400, "application/json", "[]"};
+    // Nothing of one that did not come whole: half a patch can still read as one.
+    ConnectionAPIServer::Reply reply{request.refusal, "application/json", "[]"};
     std::string method;
-    if (firstSpace != std::string::npos && secondSpace != std::string::npos) {
-        method = head.substr(0, firstSpace);
-        std::string path = head.substr(firstSpace + 1, secondSpace - firstSpace - 1);
-        const size_t query = path.find('?');
-        if (query != std::string::npos) path.resize(query);  // not substr: assigned to itself
-        if (method == "OPTIONS") {
+    std::string path;
+    std::string body;
+    if (request.refusal == 0) {
+        if (!Ravenna::parseHttpRequest(request.text, method, path, body)) {
+            reply.status = 400;
+        } else if (method == "OPTIONS") {
             // The preflight a browser-based controller sends before a PATCH.
             reply = {200, "text/plain", {}};
         } else {
@@ -731,36 +673,12 @@ void ConnectionAPIServer::Impl::serve(int client) {
         }
     }
 
-    std::ostringstream out;
-    out << "HTTP/1.1 " << reply.status << " "
-        << (reply.status == 200 ? "OK" : (reply.status == 404 ? "Not Found" : "Error")) << "\r\n"
-        << "Content-Type: " << reply.contentType << "\r\n"
-        << "Content-Length: " << reply.body.size() << "\r\n";
-    // IS-05 controllers are often browser based, and a device that answers
-    // without these is a device they cannot drive: a preflight that comes
-    // back without Allow-Headers fails the request before it is sent.
-    //
-    // The 2026-09-04 audit sent these on GET only, so that a browser could
-    // read the API but not patch it -- there is no authentication here, and
-    // withholding the preflight is what stopped an arbitrary page from
-    // re-pointing the device's audio. That protection is given up on purpose:
-    // this server and the RAVENNA package's now answer identically, and the
-    // RAVENNA one has always sent them. The exposure is unchanged for
-    // anything that is not a browser, which was never blocked by a header.
-    out << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, PUT, POST, PATCH, DELETE, HEAD, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type, Accept, Authorization\r\n"
-        << "Access-Control-Max-Age: 3600\r\n";
-    out << "Connection: close\r\n\r\n" << reply.body;
-    const std::string answer = out.str();
-    // Loop: a transport file is comfortably larger than a socket buffer, and
-    // a short write truncated the response rather than failing it.
-    size_t sent = 0;
-    while (sent < answer.size()) {
-        const ssize_t wrote = ::send(client, answer.data() + sent, answer.size() - sent, 0);
-        if (wrote <= 0) return; // peer went away mid-response
-        sent += static_cast<size_t>(wrote);
-    }
+    const std::string answer =
+        Ravenna::buildHttpResponse(reply.status, reply.contentType, reply.body);
+    // Whoever went away or does not read goes without the rest.
+    const SocketDeadline deadline = deadlineAfter(kClientTimeoutMs);
+    (void)sendBefore(deadline, client, answer.data(), answer.size());
+    if (request.refusal != 0) Ravenna::finishSending(client, deadline);
 }
 
 ConnectionAPIServer::ConnectionAPIServer(uint16_t port) : impl_(std::make_unique<Impl>(port)) {}

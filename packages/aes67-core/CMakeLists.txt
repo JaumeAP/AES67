@@ -29,7 +29,8 @@ endif()
 # and the README. Nothing here may include an Apple framework, a socket header
 # or anything else that assumes an operating system -- that is the whole reason
 # this library was split out of aes67-macos-driver rather than being consumed
-# from inside it, where "the base" would have meant "the macOS one".
+# from inside it, where "the base" would have meant "the macOS one". The script
+# names the one header that is here for others and may, OwnMulticastOnly.h.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -124,7 +125,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText DebugLog)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})

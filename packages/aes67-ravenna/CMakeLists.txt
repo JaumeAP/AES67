@@ -54,6 +54,7 @@ add_library(aes67_ravenna
     Ravenna/ConnectionApi.cpp
     Ravenna/DnsSd.cpp
     Ravenna/HTTPClient.cpp
+    Ravenna/HttpRequest.cpp
     Ravenna/HttpServer.cpp
     Ravenna/ListenSocket.cpp
     Ravenna/Json.cpp
@@ -66,6 +67,7 @@ add_library(aes67_ravenna
     Ravenna/RtspMessages.cpp
     Ravenna/RtspServer.cpp
     Ravenna/SessionCatalogue.cpp
+    Ravenna/SocketDeadline.cpp
     Ravenna/TaiClock.cpp
 )
 target_include_directories(aes67_ravenna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -108,7 +110,7 @@ if(AES67_RAVENNA_TOOLS_AND_TESTS)
             # code, so this package keeps its dependency count at zero.
             foreach(suite RtspMessages DnsSd SessionCatalogue Json ConnectionApi ReceiverRouting
                      ChannelMappingApi NmosRoot NodeApi HTTPClient RavennaKitParity RegistryBrowser
-                     ListenSocket)
+                     ListenSocket SocketDeadline HttpRequest)
                 add_executable(Test${suite} Tests/Test${suite}.cpp)
                 target_link_libraries(Test${suite} PRIVATE aes67_ravenna doctest_headers)
                 add_test(NAME ${suite} COMMAND Test${suite})
