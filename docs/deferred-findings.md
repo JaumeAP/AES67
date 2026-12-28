@@ -34,6 +34,19 @@ fixes it.
   either a device clock that follows PTP (`GetZeroTimeStampImpl`), which is
   enough when the sender follows the same master, or a resampler.
 
+- **The parameters of `RateLoop::stepFor()` can be swapped without a word.**
+  `stepFor(packet, rate, period, cardRate)` takes two pairs of frames and rate as
+  alternating `size_t` and `unsigned`, which convert into each other, and
+  `PlaybackStream`, `CaptureStream` and the tests call it so. A small struct of
+  frames and rate, one for the stream and one for the card, would make a swapped
+  pair an error, without the resampler library knowing of a card's format.
+
+- **The refused periods in the Linux audio README are kept by hand.** What
+  `PlaybackStream::whyNot()` refuses follows from the margins and the ring's
+  size. `TestStreams` counts how many combinations are refused, not which, so the
+  sentence can go stale when a margin changes. A test over a list of them, named
+  by the README, would keep the two together.
+
 - **The rings do not hold every block size.** The input ring holds two reads of
   4096 frames (`AES67Device::kInputRingFrames`); a client that reads more at a
   time loses audio again. The output ring still holds 2048 frames

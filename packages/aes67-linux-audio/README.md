@@ -205,41 +205,33 @@ the 192 it has to spare, and interrupts nothing even when the thread is 2 ms
 late. With packets of 4 ms it moves by more, 118 frames with periods of 256, so
 those get a longer ring, below.
 
-What was tried, in simulated time and at 48 kHz, is a step of 200 ppm after
-nearly six minutes, up and down, playing and capturing: packets of 0.125, 0.25, 1
-and 4 ms by periods of 64, 128, 256, 512 and 1024, with both threads on time,
-with the card's up to 0.2, 0.5 or 2 ms late, and with the network's up to 1 or
-0.5 ms late in the last two. Nothing is interrupted once a stream has started.
-The suite tries four of these. For all of them, which takes minutes:
+What was tried, in simulated time, is a step of 200 ppm after nearly six minutes,
+up and down, playing and capturing: packets of 0.125, 0.25, 1 and 4 ms by periods
+of 64, 128, 256, 512, 960 and 1024, streams of 44.1, 48, 96 and 192 kHz on cards
+at 44.1, 48 and 96, with both threads on time, with the card's up to 0.2, 0.5 or
+2 ms late, and with the network's up to 1 or 0.5 ms late in the last two. Nothing
+is interrupted once a stream has started. The suite tries five of these. All of
+them is what the workflow `linux-audio-grid` runs, started by hand, or this,
+which takes many minutes:
 
     build/TestAudiodStreams -ns -tc="The whole grid*"
 
 A stream starts to play once it has been watched for 50 ms, at the level that was
 there on average, so that packets or a thread that come unevenly do not keep it
-from starting. With the packets and periods above, and either thread up to 2 ms
-late, that is within 0.2 s of the first packet.
+from starting. With packets of up to 4 ms, periods of up to 1024 and either thread
+up to 2 ms late, that is within 0.2 s of the first packet. Packets that always
+come in bursts are played too, though not without interruptions when the bursts
+are further apart than the ring and the card's buffer last: that is what
+`delay_ms` is for.
 
-Some packets and periods do not go together, because the shared receiver's ring
-is too short for both. `aes67-audiod` then does not play the stream and says so,
-with a period that would do. At 48 kHz none is refused. With `period` one of 64,
-128, 192, 240, 256, 480, 512, 1024, 2048 and 4096 these are:
+A stream whose card reads more at a time than a ring holds, 16384 frames with the
+margins, is not played, and `aes67-audiod` says so with a period that would do.
+Of the rates and packet times of AES67 that is a stream of 192 kHz on a card at
+44.1 or 48 with a `period` of 4096.
 
-| Stream | Packets | Card | Periods refused |
-|---|---|---|---|
-| 88.2 kHz | 4 ms | 44.1 kHz | 192, 480, 512 |
-| 88.2 kHz | 4 ms | 48 kHz | 512 |
-| 88.2 or 96 kHz | 4 ms | 96 kHz | 1024 |
-| 96 kHz | 4 ms | 44.1 kHz | 480, 512, 4096 |
-| 96 kHz | 4 ms | 48 kHz | 192, 480, 512 |
-| 96 kHz | 1 ms or less | 44.1 kHz | 4096 |
-| 192 kHz | 4 ms | 44.1 kHz | all but 1024 |
-| 192 kHz | 4 ms | 48 kHz | all but 1024 and 2048 |
-| 192 kHz | 4 ms | 96 kHz | all but 2048 and 4096 |
-| 192 kHz | 1 ms | 44.1 kHz | 240, 2048, 4096 |
-| 192 kHz | 1 ms | 48 kHz | 192, 240, 256, 4096 |
-| 192 kHz | 1 ms | 96 kHz | 480, 512 |
-| 192 kHz | less than 1 ms | 44.1 kHz | 2048, 4096 |
-| 192 kHz | less than 1 ms | 48 kHz | 4096 |
+When the whole machine stands still, what the card holds plays on, and a longer
+stall than that is an interruption. What the network brought meanwhile is played
+at once when it goes on, so there is no second one.
 
 ### Latency
 
@@ -264,8 +256,7 @@ steps: half a packet, what the step moves the level by, and 0.7 ms for a thread
 that is late, instead of those 4 ms. With stream and card at 48 kHz that is 1.7
 ms more with a period of 64, 128, 256, 512 or 1024, 1.4 ms with 240, 2.5 ms with
 480 and 4.8 ms with 192.
-Packets of 1 ms or less pay nothing. At 192 kHz some get less than 4 ms, where
-the shared receiver's ring has no room for it, but never less than a step needs.
+Packets of 1 ms or less pay nothing.
 
 ## Watching it
 
@@ -303,7 +294,9 @@ The second plays a tone into a loopback card, has the service capture it, send
 it over multicast, receive it and play it on another loopback card, and records
 that. For two minutes, and then for three minutes each with the two cards 100
 ppm off, one fast and the other slow, and the other way round: no sample is
-missing, and every tenth of a second is still a sine.
+missing, and every tenth of a second is still a sine. It also records when a
+processor stood still for 2 ms or more, and judges only what is half a second
+away from that; when that is less than half of the time it fails as "not judged".
 
 This has run on Ubuntu 24.04 in a virtual machine, against itself. It has not
 been run against other makers' AES67 equipment or on a hardware sound card, and
