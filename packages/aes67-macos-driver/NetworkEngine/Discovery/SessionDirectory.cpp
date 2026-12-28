@@ -10,7 +10,7 @@
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
-#include <charconv>
+#include <cstdint>
 #include <sstream>
 #include <tuple>
 
@@ -79,9 +79,8 @@ SessionOrigin SessionDirectory::originOf(const std::string& sdp) {
     const std::vector<std::string> origin = originFields(sdp);
     // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
     if (origin.size() < 6) return {};
-    uint64_t version = 0;
-    std::from_chars(origin[2].data(), origin[2].data() + origin[2].size(), version);
-    return {origin[0], origin[1], origin[5], version};
+    return {origin[0], origin[1], origin[5],
+            SDPFields::parseDecimal(origin[2], UINT64_MAX).value_or(0)};
 }
 
 std::string SessionDirectory::identityOf(const std::string& sdp,

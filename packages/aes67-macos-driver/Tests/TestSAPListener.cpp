@@ -142,6 +142,12 @@ TEST_CASE("The o= line that a deletion carries is read") {
             CHECK(deletion.sessionDescription.empty());
         }
     }
+    // RFC 4566 sec 9: the version is digits only, and anything else is no number.
+    for (const std::string version : {"12abc", "+3", "18446744073709551616"}) {
+        CAPTURE(version);
+        const std::string odd = "o=- 7 " + version + " IN IP4 192.168.1.50\r\n";
+        CHECK(parse(buildSAP(odd, 0, /*deletion=*/true)).origin.version == 0);
+    }
     // An announcement of nothing but that line is still none.
     CHECK(parse(buildSAP(line)).origin.isEmpty());
 }
