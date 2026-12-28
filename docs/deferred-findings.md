@@ -317,9 +317,10 @@ request. The RTSP client escapes its path; this one does not.
   `DriverInstaller` that is given its steps can be tested without a password.
 - `DriverManager.uninstallDriver()` unregisters the daemon before it asks for the
   password. When that is cancelled the driver stays and the daemon is gone.
-  There, and where the device is switched on or off, `killall` finding no
-  `coreaudiod` still counts as a failure; `PrivilegedScript.restartCoreAudio` is
-  the form that does not.
+  There, where the device is switched on or off, where the discovery routes are
+  set, at the button that restarts Core Audio and in `UninstallPlan.swift`,
+  `killall` finding no `coreaudiod` still counts as a failure;
+  `PrivilegedScript.restartCoreAudio` is the form that does not.
 - `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
   periods out in almost every case, and `TestDebugLog.cpp` and
   `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
@@ -511,8 +512,54 @@ daemon waits.
 **Suggested fix:** let the transmitter tell a doubt from no lock, and wait for
 the doubt to end before its first packet.
 
+### The rules for who measures can only be tested with sockets and waits
+
+**Where:** `PTPDInterface::serviceLoop`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPDInterface.cpp`).
+
+**What happens:** which of the daemon and the slave is the source is decided
+inside the loop that reads the socket. `TestPTPDInterface.cpp` covers the rules in
+about 80 s of real time, so the sanitizer runs take it and the plain gate, which
+leaves out `timing`, does not.
+
+**Suggested fix:** a small class with no clock and no sockets, given the time and
+what the daemon says, that holds the source and the next attempt and answers what
+to do. Its cases then run in the plain gate.
+
+### A slave starts on another interface when its own has no address
+
+**Where:** `PTPSlave::createSockets`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
+
+**What happens:** when the interface it is given has no IPv4 address yet, as one
+may at boot, the group is joined on the system's default one. The start succeeds,
+so nothing tries again when the address comes, and the slave stays unlocked until
+Core Audio restarts.
+
+**Suggested fix:** fail the start when an interface is named and has no address.
+The attempt every five seconds does the rest.
+
 ### Smaller ones in PTP
 
+- In `PTPDInterface`, a slave that cannot start while a daemon with no lock is the
+  source clears what the diagnostics say of that daemon until its next status,
+  every five seconds. Taking the status at every pass does away with it, and with
+  `taken`.
+- The slave says once why it cannot start, and `PTPDInterface` once that it could
+  not: another reason later, or a second outage after a daemon that worked, leaves
+  no line in the log. Keep the reason as text and log it when it changes or a
+  daemon has measured since.
+- The comment on `PTPDInterface` in its header says that a change of source needs
+  a daemon that locks or loses its lock; one that goes silent changes it too, and
+  a slave waits two seconds at the start if there is a socket.
+- "Stub mode" is still said of a slave that cannot bind, or of a clock with no
+  lock, in the heads of `PTPDInterface.cpp` and `PTPDInterface.h`, in
+  `PTPClock.cpp` and in the driver's `CMakeLists.txt` beside the daemon.
+- `TestPTPArbitrator.cpp` and `TestPTPArbitratorRole.cpp` bind the same two ports,
+  and a `REQUIRE` that fails in `TestPTPDInterface.cpp` while stderr is caught
+  leaves it pointing at a buffer that is gone.
+- The comment on timeouts in the driver's `Tests/CMakeLists.txt` names a slowest
+  suite of 2.2 s; `PTPDInterface` takes about 80.
 - `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
   production, and does not lock to a clock seconds away: remove it.
 - `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
@@ -550,7 +597,8 @@ the doubt to end before its first packet.
   (`PTPDInterface::serviceLoop`); `TestPTPDInterface.cpp` does the daemon's once
   more. A field that is added is easily left out of one. A pair of functions
   between `PTPMeasurement` and `PTPServiceStatus`, tested there and back, would
-  do for the last three.
+  do for the last three. `PTPSlave::updateDiagnostics` writes the same fields of
+  the diagnostics again at each read.
 - `PTPSlave` has an `offset_` and an `offsets_`: what it publishes and what it
   works out from. Names that say which is which would do.
 - `TestSelectWait.cpp` has no case for an interrupted wait nor for an error of

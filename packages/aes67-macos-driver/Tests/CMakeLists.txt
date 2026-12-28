@@ -1035,8 +1035,9 @@ set_tests_properties(PTPDelayExchange PROPERTIES LABELS "unit;timing;network" TI
 # Wall-clock waits (staleness has to actually elapse), no network.
 set_tests_properties(PTPService PROPERTIES LABELS "integration;timing" TIMEOUT 60)
 set_tests_properties(PTPServiceVersion PROPERTIES LABELS "unit" TIMEOUT 60)
-# The seconds that a daemon and a slave are given, one after the other.
-set_tests_properties(PTPDInterface PROPERTIES LABELS "integration;timing;network" TIMEOUT 240)
+# The seconds that a daemon and a slave are given, one after the other. Its
+# multicast stays on lo0, so the sanitizer runs take it.
+set_tests_properties(PTPDInterface PROPERTIES LABELS "integration;timing" TIMEOUT 240)
 set_tests_properties(MDNSBrowser PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(RTSPServer PROPERTIES LABELS "integration;network" TIMEOUT 60)
 set_tests_properties(DaemonRTSPInterop PROPERTIES LABELS "integration;network;interop" TIMEOUT 60)
