@@ -296,6 +296,11 @@ private:
     // since parseReadable() also serves descriptions that are refused.
     static std::string readLines(const std::vector<std::string>& lines, SDPSession& session);
 
+    // Reads the session's lines and those of the chosen audio, with the source
+    // that a filter names. `malformed` gets what is wrong with the first line
+    // that is, or is left empty.
+    static SDPSession readSections(const Sections& sections, std::string& malformed);
+
     // Parsing helper functions
     static bool parseOriginLine(const std::string& line, SDPSession& session);
     // False unless it is exactly the three fields RFC 4566 sec 5.7 gives a c=,

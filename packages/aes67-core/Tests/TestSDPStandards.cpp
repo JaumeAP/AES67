@@ -578,6 +578,10 @@ TEST_CASE("What can be read of a refused description is read by the parser's rul
     CHECK(whole.port == 5006);
     CHECK(whole.ptpDomain == 5);
 
+    // The source that a filter names is part of what the lines say.
+    CHECK(read(named + at + audio + "a=source-filter: incl IN IP4 239.1.1.1 192.168.1.50\r\n")
+              .sourceAddress == "192.168.1.50");
+
     // The media's clock replaces the session's whole (RFC 7273 sec 4), its
     // domain too when the media's states none.
     CHECK(read(named + at + clock + ":9\r\n" + audio + clock + "\r\n").ptpDomain == 0);

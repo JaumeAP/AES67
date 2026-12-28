@@ -189,35 +189,15 @@ size_t SDPParser::chooseMedia(const SDPSession& base, const Sections& sections) 
     return second.value_or(0);
 }
 
-SDPSession SDPParser::parseReadable(const std::string& sdp) {
-    const Sections sections = splitSections(sdp);
+SDPSession SDPParser::readSections(const Sections& sections, std::string& malformed) {
     SDPSession session;
     session.port = 0;  // the default is a port nobody has announced
-    (void)readLines(sections.session, session);
+    malformed = readLines(sections.session, session);
     if (!sections.audio.empty()) {
-        (void)readLines(sections.audio[chooseMedia(session, sections)], session);
+        const std::string ofMedia =
+            readLines(sections.audio[chooseMedia(session, sections)], session);
+        if (malformed.empty()) malformed = ofMedia;
     }
-    return session;
-}
-
-std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
-    const auto refuse = [&sdp, refusal](const std::string& why) {
-        if (refusal != nullptr) *refusal = why;
-        logRefusal(sdp, why);
-        return std::nullopt;
-    };
-
-    const Sections sections = splitSections(sdp);
-    SDPSession session;
-    std::string malformed = readLines(sections.session, session);
-    if (!malformed.empty()) return refuse(malformed);
-
-    // Without an audio media everything the stream is made of is still this
-    // struct's defaults, which nobody described.
-    if (sections.audio.empty()) return refuse("no audio media (m=audio)");
-
-    malformed = readLines(sections.audio[chooseMedia(session, sections)], session);
-    if (!malformed.empty()) return refuse(malformed);
 
     // Only incl names a source; excl lists who is not to be heard. Asked here,
     // because a filter can come before the address it has to be about.
@@ -228,6 +208,29 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
         session.sourceAddress = *named;
         break;
     }
+    return session;
+}
+
+SDPSession SDPParser::parseReadable(const std::string& sdp) {
+    std::string malformed;
+    return readSections(splitSections(sdp), malformed);
+}
+
+std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
+    const auto refuse = [&sdp, refusal](const std::string& why) {
+        if (refusal != nullptr) *refusal = why;
+        logRefusal(sdp, why);
+        return std::nullopt;
+    };
+
+    const Sections sections = splitSections(sdp);
+    std::string malformed;
+    SDPSession session = readSections(sections, malformed);
+    if (!malformed.empty()) return refuse(malformed);
+
+    // Without an audio media everything the stream is made of is still this
+    // struct's defaults, which nobody described.
+    if (sections.audio.empty()) return refuse("no audio media (m=audio)");
 
     const auto errors = session.getValidationErrors();
     if (!errors.empty()) return refuse(printable(errors.front()));
