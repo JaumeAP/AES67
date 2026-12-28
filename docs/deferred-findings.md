@@ -138,7 +138,39 @@ fixes it.
   announces. It has to be logged, and the stream loaded with `sourceChosen`
   false.
 
+- **Channels that are level can be corrected.** `RingsInStep` takes a difference
+  that stays 5 ms for a real one. When a packet is a whole number of Core Audio
+  blocks and the two clocks are nearly in phase, every look can fall in the
+  middle of the writing of a block, and the correction puts the channels out of
+  step: up to 564 ms in a simulation with packets of 192 frames, blocks of 64
+  and a block that takes 8 us to write; none with packets of 48 and blocks of
+  64, 128 or 512. With packets of 5 ms or more two looks are enough. The writer
+  has to publish a counter that is odd while it writes, and the rings be
+  compared only when it is even and has not changed.
+
+- **What protects a settings file written over has gaps.** It matters only in a
+  folder that takes no new file.
+  - coreaudiod runs as `_coreaudiod`, whose home is `/var/empty`, so there the
+    installed driver can make neither the `.whole` copy nor the copies of a
+    damaged file. A second place that this user can write is missing.
+  - After a write that was cut short, the next save puts its text in `.whole`
+    before the file is complete again. A second crash at that moment loses the
+    list. The file has to be completed first. The same holds for the old text
+    put back after a write that failed.
+  - A path of about 220 characters or more makes a name too long for the file
+    system, and no copy can be made. The end of the path and a hash of the whole
+    would do.
+  - When the old text cannot be put back, the log says it may be lost, also when
+    it is whole in the copy; and a copy that cannot be removed is not logged.
+
 ## Code to tidy
+
+- **Small ones in the saving, the rings and the repeating task.**
+  `StreamConfigManager::backUpIfOwed` writes files inside the predicate of a
+  `none_of`: a plain loop is clearer. `RingsInStep::isTheSameFor` reads as a
+  question and changes state. `RepeatingTask` has two waits and a `later_` flag
+  where one point in time would do, so `wakeLater()` called while the task runs
+  waits twice; and a task that throws is logged without its reason.
 
 - **Which source a moved receiver hears is decided in several places.**
   `resolveAutoLeg`, `legOf`, `activateReceiver` and `followSdpToLeg`
