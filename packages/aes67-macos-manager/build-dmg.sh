@@ -16,13 +16,11 @@
 # /Library, asking for privileges once, and registers the daemon with macOS,
 # which runs it from inside the app.
 #
-# Three applications, one image, because they are one delivery and three jobs:
-# the Manager is about this machine, the Controller about the network, and the
-# Uninstaller about getting the first one off again. The Controller needs
-# nothing installed to be useful, and whoever only routes a plant drags that
-# one and never presses Install. The Uninstaller is separate on purpose:
-# removing should not require opening the thing being removed, or having it
-# still there at all.
+# Two applications in the installer, because they are one delivery and two jobs:
+# the Manager is about this machine and the Controller about the network. The
+# Controller needs no driver to be useful, and whoever only routes a plant ticks
+# that one alone. The Uninstaller is separate on purpose: removing should not
+# require opening the thing being removed, or having it still there at all.
 #
 set -e
 
@@ -52,9 +50,10 @@ fi
 # another version or build than VERSION.txt says, it is not made. The
 # uninstaller beside it is only warned of below: the installer removes too.
 MANAGER="$APP/Contents/Resources/AES67Manager.app"
+CONTROLLER="$APP/Contents/Resources/AES67Controller.app"
 DRIVER="$MANAGER/Contents/Resources/AES67Driver.driver"
 MISSING=0
-for carried in "$MANAGER" "$APP/Contents/Resources/AES67Controller.app" "$DRIVER" \
+for carried in "$MANAGER" "$CONTROLLER" "$DRIVER" \
                "$MANAGER/Contents/MacOS/aes67ptpd" \
                "$MANAGER/Contents/Library/LaunchDaemons/com.aes67driver.ptpd.plist"; do
     if [ ! -e "$carried" ]; then
@@ -113,6 +112,10 @@ echo "Both are inside the installer, and so is removal: its own button takes"
 echo "everything off, driver and PTP daemon included. AES67Uninstall.app rides"
 echo "along for whoever wants the removal on its own."
 echo ""
-echo "This image is UNSIGNED. To sign the apps before packaging them:"
-echo "  codesign --force --deep --sign \"Developer ID Application: Your Name\" \"$APP\""
-echo "  codesign --force --deep --sign \"Developer ID Application: Your Name\" \"$UNINSTALL_APP\""
+echo "The apps are signed ad hoc, with no identity. To sign them with yours, do it"
+echo "from the inside out, as build.sh does and not with --deep, and run this script"
+echo "again:"
+for signed in "$DRIVER" "$MANAGER/Contents/MacOS/aes67ptpd" "$MANAGER" "$CONTROLLER" \
+              "$APP" "$UNINSTALL_APP"; do
+    echo "  codesign --force --options runtime --timestamp --sign \"Developer ID Application: Your Name\" \"$signed\""
+done

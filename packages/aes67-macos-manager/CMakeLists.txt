@@ -51,7 +51,7 @@ endif()
 # The installer: the program the image holds. It carries the Manager and the
 # Controller inside its own bundle, so it has to be built after both.
 add_custom_target(InstallerApp ALL
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/build-installer.sh --force
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/build-installer.sh
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Building AES67 Install (SwiftUI)"
     VERBATIM

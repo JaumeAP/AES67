@@ -21,9 +21,10 @@ PTPD_PLIST="Resources/com.aes67driver.ptpd.plist"
 # Incremental build: only the compilation is skipped, when no Swift source is
 # newer than the start of the last one that ended well. That start is the date
 # of a file of its own: the binary's is that of its signature, later than a
-# source that was saved while it was being compiled. What the app carries is put in it every time. The app
-# is in the source tree, where every build folder shares it, so a date cannot
-# tell whose driver it has. One that is not there is reported further down.
+# source that was saved while it was being compiled. What the app carries is
+# put in it every time. The app is in the source tree, where every build folder
+# shares it, so a date cannot tell whose driver it has. One that is not there
+# is reported further down.
 BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
 STAMP=".AES67Manager.stamp"
 COMPILE=1
@@ -42,7 +43,6 @@ if [ "$COMPILE" -eq 1 ]; then
     touch "$STAMP.new"
 
     # Compile Swift files - include all Views and Models
-    # Note: SDPProcessor.swift disabled - needs compatibility fixes
     swiftc -o AES67Manager \
       -target arm64-apple-macos13.0 \
       `# A warning here is a warning nobody sees: this is the build that ships,` \
@@ -83,7 +83,9 @@ if [ "$COMPILE" -eq 1 ]; then
       Views/RoutingMatrixView.swift \
       AES67ManagerApp.swift
 
-    # Move executable
+    # Move executable. The old date goes first, so that a build interrupted
+    # here is never taken for one that ended.
+    rm -f "$STAMP"
     mv AES67Manager AES67Manager.app/Contents/MacOS/
     mv "$STAMP.new" "$STAMP"
 fi

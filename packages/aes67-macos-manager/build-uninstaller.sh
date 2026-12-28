@@ -12,20 +12,6 @@ set -e
 
 cd "$(dirname "$0")"
 
-FORCE=0
-if [ "$1" = "--force" ]; then
-    FORCE=1
-fi
-
-BINARY="AES67Uninstall.app/Contents/MacOS/AES67Uninstall"
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find Uninstaller Models/PrivilegedScript.swift -name '*.swift' -newer "$BINARY" 2>/dev/null)
-    if [ -z "$CHANGED" ]; then
-        echo "AES67 Uninstall: Up to date"
-        exit 0
-    fi
-fi
-
 echo "Building AES67 Uninstall..."
 
 swiftc -o AES67Uninstall \

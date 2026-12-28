@@ -12,47 +12,27 @@ set -e
 
 cd "$(dirname "$0")"
 
-FORCE=0
-if [ "$1" = "--force" ]; then
-    FORCE=1
-fi
-
 CONTROLLER_APP=../aes67-macos-controller/AES67Controller.app
-
-# As in build.sh: only the compilation is skipped, by the date it last started,
-# and what the app carries is put in it every time.
-BINARY="AES67Install.app/Contents/MacOS/AES67Install"
-STAMP=".AES67Install.stamp"
-COMPILE=1
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] && [ -f "$STAMP" ] &&
-   [ -z "$(find Installer Uninstaller Models/PrivilegedScript.swift -name '*.swift' -newer "$STAMP" 2>/dev/null)" ]; then
-    COMPILE=0
-    echo "AES67 Install: Up to date, not compiled again"
-fi
 
 mkdir -p AES67Install.app/Contents/MacOS
 mkdir -p AES67Install.app/Contents/Resources
 
-if [ "$COMPILE" -eq 1 ]; then
-    echo "Building AES67 Install..."
-    touch "$STAMP.new"
+echo "Building AES67 Install..."
 
-    swiftc -o AES67Install \
-      -target arm64-apple-macos13.0 \
-      -warnings-as-errors \
-      -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
-      -framework SwiftUI \
-      -framework Foundation \
-      -framework AppKit \
-      Models/PrivilegedScript.swift \
-      Uninstaller/UninstallPlan.swift \
-      Installer/InstallPlan.swift \
-      Installer/InstallerView.swift \
-      Installer/AES67InstallApp.swift
+swiftc -o AES67Install \
+  -target arm64-apple-macos13.0 \
+  -warnings-as-errors \
+  -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
+  -framework SwiftUI \
+  -framework Foundation \
+  -framework AppKit \
+  Models/PrivilegedScript.swift \
+  Uninstaller/UninstallPlan.swift \
+  Installer/InstallPlan.swift \
+  Installer/InstallerView.swift \
+  Installer/AES67InstallApp.swift
 
-    mv AES67Install AES67Install.app/Contents/MacOS/
-    mv "$STAMP.new" "$STAMP"
-fi
+mv AES67Install AES67Install.app/Contents/MacOS/
 
 cp Resources/InstallInfo.plist AES67Install.app/Contents/Info.plist
 cp Resources/AES67Install.icns AES67Install.app/Contents/Resources/

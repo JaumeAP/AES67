@@ -31,7 +31,7 @@ if ! AES67_BUILD_DIR=build ./run-tests.sh; then
 fi
 
 echo "==> Uninstaller"
-if ! ./build-uninstaller.sh --force > build/uninstaller.log 2>&1; then
+if ! ./build-uninstaller.sh > build/uninstaller.log 2>&1; then
   tail -20 build/uninstaller.log >&2
   echo "FAIL: build-uninstaller.sh" >&2
   exit 1
@@ -72,7 +72,7 @@ test -x AES67Manager.app/Contents/MacOS/AES67Manager || {
 #   coverage     line coverage of the tested Swift, printed only
 # ---------------------------------------------------------------------------
 echo "==> Installer"
-if ! ./build-installer.sh --force > build/installer.log 2>&1; then
+if ! ./build-installer.sh > build/installer.log 2>&1; then
   tail -20 build/installer.log >&2
   echo "FAIL: build-installer.sh" >&2
   exit 1
