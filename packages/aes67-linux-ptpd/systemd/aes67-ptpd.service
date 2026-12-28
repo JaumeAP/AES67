@@ -1,6 +1,6 @@
 [Unit]
 Description=AES67 PTP grandmaster
-Documentation=https://github.com/JaumeAP/AES67
+Documentation=https://github.com/JaumeAP/AES67-macOS-Linux
 After=network-online.target
 Wants=network-online.target
 # Without this systemd gives up after five quick failures, and an interface may

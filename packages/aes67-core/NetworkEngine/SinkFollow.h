@@ -94,7 +94,8 @@ inline SDPSession asFollowedBy(const SDPSession& stored, const SDPSession& annou
 ///   NotBound    - announcement isn't this sink's source
 ///   OtherOrigin - it has the source's name and not its origin: a stranger, or
 ///                 the source on a new address, and nothing tells which
-///   Unchanged   - same source, identical transport and channel count
+///   Unchanged   - same source, identical transport, channel count and PTP
+///                 domain
 ///   Follow      - the source changed; re-subscribe, or say why not
 enum class SinkFollowDecision { NotBound, OtherOrigin, Unchanged, Follow };
 
@@ -128,7 +129,8 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
         return SinkFollowDecision::NotBound;
     }
     return sameTransport(stored, asFollowedBy(stored, announced)) &&
-                   stored.numChannels == announced.numChannels
+                   stored.numChannels == announced.numChannels &&
+                   stored.ptpDomain == announced.ptpDomain
                ? SinkFollowDecision::Unchanged
                : SinkFollowDecision::Follow;
 }

@@ -62,22 +62,23 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# The resampler and its rate loop, which other programs can take on their own.
+if(NOT TARGET aes67_resampler)
+    add_subdirectory(src/resampler)
+endif()
+
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.
 add_library(aes67_linux_audio STATIC
-    src/BlockResampler.cpp
     src/CaptureStream.cpp
     src/CardRunner.cpp
     src/DescriptionSource.cpp
     src/Engines.cpp
-    src/FilterTable.cpp
     src/JsonKeys.cpp
     src/Options.cpp
     src/PlaybackStream.cpp
     src/PtpStreamClock.cpp
-    src/RateLoop.cpp
     src/ReceiverStream.cpp
-    src/Resampler.cpp
     src/Rings.cpp
     src/SampleFormat.cpp
     src/SenderStream.cpp
@@ -92,11 +93,8 @@ target_include_directories(aes67_linux_audio PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${AES67_DRIVER_DIR})
 target_link_libraries(aes67_linux_audio PUBLIC
-    aes67_net_portable aes67_ravenna aes67_core Threads::Threads)
+    aes67_resampler aes67_net_portable aes67_ravenna aes67_core Threads::Threads)
 target_compile_options(aes67_linux_audio PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
-# The dot products of the resampler, and nothing in them that -O3 may not do.
-set_source_files_properties(src/Resampler.cpp src/FilterTable.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:-O3>")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(ALSA REQUIRED)
@@ -123,7 +121,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_PACKAGE_VENDOR "JaumeAP")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "AES67 streams in and out of an ALSA sound card")
-    set(CPACK_PACKAGE_CONTACT "https://github.com/JaumeAP/AES67")
+    set(CPACK_PACKAGE_CONTACT "https://github.com/JaumeAP/AES67-macOS-Linux")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr/local")
     set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};aes67-audiod;audiod;/")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
@@ -161,7 +159,9 @@ if(BUILD_TESTS)
             set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 1800)
         endfunction()
 
-        foreach(suite SampleFormat Resampler RateLoop Streams Settings DescriptionSource Status)
+        # On its library alone, which has to do without the rest.
+        add_audiod_test(Resampler unit aes67_resampler)
+        foreach(suite SampleFormat RateLoop Streams Settings DescriptionSource Status)
             add_audiod_test(${suite} unit aes67_linux_audio)
         endforeach()
         target_compile_definitions(TestAudiodSettings PRIVATE

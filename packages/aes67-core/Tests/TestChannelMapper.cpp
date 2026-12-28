@@ -543,12 +543,11 @@ TEST_CASE("A routed mapping cannot take a device channel another stream owns") {
 }
 
 TEST_CASE("mappingFitsDevice checks the block the two RTP classes actually read") {
-    // Its two callers are RTPReceiver::updateMapping and
-    // RTPTransmitter::updateMapping, and in the no-routes case both read
-    // deviceChannelStart + sdp_.numChannels (the stream's own width), never
-    // deviceChannelCount. A mapping whose declared deviceChannelCount is
-    // larger than the stream, but whose start-plus-stream-width still fits,
-    // is one those two would apply correctly -- and this used to reject it.
+    // In the no-routes case both carry deviceChannelStart + sdp_.numChannels
+    // (the stream's own width), never deviceChannelCount. A mapping whose
+    // declared deviceChannelCount is larger than the stream, but whose
+    // start-plus-stream-width still fits, is one those two would apply
+    // correctly -- and this used to reject it.
     ChannelMapping generous;
     generous.deviceChannelStart = 100;
     generous.deviceChannelCount = 28; // would end at 128 if read
@@ -577,6 +576,34 @@ TEST_CASE("mappingFitsDevice still checks every route by itself") {
     ChannelMapping streamOutOfRange;
     streamOutOfRange.routes = {{5, 0}};
     CHECK_FALSE(mappingFitsDevice(streamOutOfRange, /*streamChannelCount=*/2));
+}
+
+TEST_CASE("carriedDeviceChannels names what a stream writes, and nothing that is not there") {
+    using Channels = std::vector<size_t>;
+    ChannelMapping block;
+    block.deviceChannelStart = 126;
+    block.deviceChannelCount = 1;   // the stream's own width counts
+    CHECK(carriedDeviceChannels(block, 2) == Channels{126, 127});
+    CHECK(carriedDeviceChannels(block, 3).empty());
+
+    ChannelMapping routed = block;
+    routed.routes = {{0, 9}, {1, 5}, {0, 128}, {2, 7}};
+    CHECK(carriedDeviceChannels(routed, 2) == Channels{9, 5});
+}
+
+TEST_CASE("deviceChannelsRead names one source for each channel, or none") {
+    using Sources = std::vector<std::optional<size_t>>;
+    ChannelMapping block;
+    block.deviceChannelStart = 126;
+    block.deviceChannelCount = 1;
+    CHECK(deviceChannelsRead(block, 2) == Sources{126, 127});
+    CHECK(deviceChannelsRead(block, 3) == Sources(3));   // silence, all of it
+
+    // The first of two routes, none for a channel without any, and none that
+    // names what one of the two does not have.
+    ChannelMapping routed = block;
+    routed.routes = {{3, 128}, {0, 9}, {2, 5}, {0, 7}, {3, 6}, {4, 8}};
+    CHECK(deviceChannelsRead(routed, 4) == Sources{9, std::nullopt, 5, 6});
 }
 
 } // namespace Tests

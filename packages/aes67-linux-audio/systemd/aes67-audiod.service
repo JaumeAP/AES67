@@ -1,6 +1,6 @@
 [Unit]
 Description=AES67 audio through an ALSA card
-Documentation=https://github.com/JaumeAP/AES67
+Documentation=https://github.com/JaumeAP/AES67-macOS-Linux
 After=network-online.target sound.target
 Wants=network-online.target
 # Nothing to do before somebody has written one; the package brings an example.

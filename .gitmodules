@@ -6,5 +6,5 @@
 	url = https://github.com/JaumeAP/t41-ptp.git
 [submodule "external/aes67-linux-daemon"]
 	path = external/aes67-linux-daemon
-	url = https://github.com/bondagit/aes67-linux-daemon.git
+	url = https://github.com/JaumeAP/aes67-linux-daemon.git
 	branch = master

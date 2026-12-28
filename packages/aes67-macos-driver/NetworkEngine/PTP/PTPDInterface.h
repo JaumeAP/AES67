@@ -14,6 +14,7 @@
 #include "NetworkEngine/PTP/PTPSettingsMapping.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPLockedOffset.h"
+#include "NetworkEngine/RepeatingTask.h"
 #include "PTPService.h"
 
 namespace AES67 {
@@ -60,10 +61,9 @@ public:
     // means anything once two threads are involved.
     PTPDiagnostics getDiagnostics();
 
-    // Returns true if running in stub mode: asked for in the constructor, or
-    // because the arbitrator could not start. Nothing measures the network's
-    // clock then, nor will. A slave that could not start is tried again, and is
-    // not this.
+    // Returns true if running in stub mode, which the constructor is asked for.
+    // Nothing measures the network's clock then, nor will. A slave or an
+    // arbitrator that could not start is tried again, and is not this.
     bool isStubMode() const { return stubMode_; }
 
     // --- Shared PTP daemon -------------------------------------------------
@@ -81,10 +81,10 @@ public:
     //   one stops, and closes its sockets.
     // - One that says nothing for two seconds, is of another version or measures
     //   another domain is not: the slave starts at once.
-    // - One that answers and has no lock keeps its place for kSlavePause, and
-    //   then the slave starts. It does not take the place of a slave that runs,
-    //   locked or not.
-    // - A slave that cannot start is tried again every kSlavePause.
+    // - One that answers and has no lock keeps its place for kDaemonLockGrace,
+    //   and then the slave starts. It does not take the place of a slave that
+    //   runs, locked or not.
+    // - A slave that cannot start is tried again every kStartRetryPause.
     //
     // So the slave runs while it is the source and at no other time, and a
     // change needs a daemon that locks, or one that has lost its lock for that
@@ -113,6 +113,14 @@ public:
         loopbackPorts_ = {eventPort, generalPort};
     }
 
+    /// How long a daemon that answers may go without a lock.
+    static constexpr std::chrono::milliseconds kDaemonLockGrace{5000};
+    /// How long after one attempt to start the slave or the arbitrator the next
+    /// one comes.
+    static constexpr std::chrono::milliseconds kStartRetryPause{5000};
+    /// Call before init(), for a test that does not wait that long.
+    void setStartRetryPause(std::chrono::milliseconds pause) { startRetryPause_ = pause; }
+
     // Set PTP domain (default 0, per AES67)
     void setDomain(int domain) { domain_ = domain; }
     int getDomain() const { return domain_; }
@@ -123,7 +131,8 @@ public:
     // PTPSlave wrapper. Calling this before init() switches it to a
     // PTPArbitrator instead — BMCA-driven, capable of becoming grandmaster
     // when nothing better is on the wire, falling back to slave when there
-    // is. See PTPArbitrator.h.
+    // is. See PTPArbitrator.h. One that cannot start is tried again every
+    // kStartRetryPause, as a slave is.
 
     /// Must be called before init(). clockSourceKind/lockToDeviceID pick
     /// what a Master role would advertise as its own clock (see
@@ -148,19 +157,20 @@ private:
     /// With an arbitrator, and in stub mode, always None.
     enum class Source { None, Slave, Daemon };
 
-    /// How long a daemon may go without a lock, and how long after one attempt
-    /// to start the slave the next one comes.
-    static constexpr std::chrono::seconds kSlavePause{5};
-
     /// No lock, and nothing left over from the master it was with: offset,
-    /// drift, identity, class or accuracy, here or in the diagnostics.
-    void clearLock();
+    /// drift, identity, class or accuracy, here or in the diagnostics, which
+    /// say `master` for one.
+    void clearLock(const char* master = "");
     /// The same, and says that nothing measures the network's clock.
     void reportStartFailed();
     /// These two are for serviceLoop(), and for stop() once that has ended. The
     /// source changes to and from Slave in them only.
     bool startSlave();
     void stopSlave();
+    /// For start(), and for arbitratorRetry_ after it. Says when it failed.
+    bool startArbitrator();
+    /// Logs how a start went, a failure the first time only, and hands it back.
+    bool noteStart(const char* what, bool started);
 
     PTPState state_;
     PTPDiagnostics diagnostics_;
@@ -174,7 +184,8 @@ private:
     // It runs while it is the source.
     std::unique_ptr<PTPSlave> ptpSlave_;
     std::atomic<Source> source_{Source::None};
-    bool slaveStartFailed_{false};  // the last time, so it has been said
+    bool startFailed_{false};  // the last time, so it has been said
+    std::chrono::milliseconds startRetryPause_{kStartRetryPause};
     std::optional<std::pair<uint16_t, uint16_t>> loopbackPorts_;  // event, general
 
     // Master-capable path (null unless enableMasterCapability() was called)
@@ -183,6 +194,7 @@ private:
     PTPClockSourceKind masterClockSourceKind_{PTPClockSourceKind::Internal};
     AudioDeviceID masterLockToDeviceID_{kAudioObjectUnknown};
     std::unique_ptr<PTPArbitrator> ptpArbitrator_;
+    std::optional<RepeatingTask> arbitratorRetry_;  // from a start that failed until stop()
 
     // Reader for the privileged daemon's status socket, and the thread that
     // turns its statuses into measurements for the rest of the driver, and

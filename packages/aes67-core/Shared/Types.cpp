@@ -33,7 +33,8 @@ StreamID::StreamID(const std::string& uuidString) {
     std::string cleaned = uuidString;
     cleaned.erase(std::remove(cleaned.begin(), cleaned.end(), '-'), cleaned.end());
 
-    if (cleaned.length() != 32) {
+    if (cleaned.length() != 32 ||
+        cleaned.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
         std::memset(uuid_.data(), 0, 16);
         return;
     }

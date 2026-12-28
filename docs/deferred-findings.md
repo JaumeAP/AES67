@@ -78,15 +78,32 @@ fixes it.
   the device itself. The id has to come from the stream's own, which is saved
   with it; ids that controllers already hold for existing streams change once.
 
-- **Saving loses the streams that were not loaded.**
-  `StreamManager::loadSavedStreams` passes over a stream that is disabled or
-  that it cannot use, and `saveAllStreamsInternal` writes
-  only the ones that run, so the next save removes it from the file. It needs
-  nobody to change anything: when no stream at all loads,
-  `AES67Device::Initialize` adds its two test streams, and the automatic save
-  after the first of them writes over the file in that same start. What was
-  not loaded has to be kept and written back, and test streams must not stand
-  in for a list that is there and could not be used.
+- **A saved stream that was not loaded is tried again only at the next start.**
+  `StreamManager` keeps it in the file and lists it in `getUnloadedStreams`, and
+  does nothing more with it when what was in its way changes: the device's
+  sample rate, the profile, the channels another stream had. The device starts
+  at 48 kHz, so one of 96 kHz is refused at every start. Try them again when one
+  of those changes.
+
+- **Nobody outside the driver is told what a stream is doing.** Whether it
+  waits for a lock or could not start is in `StreamInfo::state`, and which saved
+  ones were not loaded, and why, in `getUnloadedStreams`; no property publishes
+  either. So a user cannot see them, nor remove one that was not loaded but by
+  editing the file. An entry with no id cannot be removed any other way at all:
+  `removeStream` takes an id.
+
+- **A stream that could not start is silent until the audio restarts.** When its
+  clock locks (`StreamManager::startLockedStreams`) or the audio starts
+  (`setIOActive`) and it cannot have its socket, its state is `Failed` and nobody
+  tries again before the next `setIOActive`. `setIOActive` does not raise the
+  status callback either, for any change of state.
+
+- **A sender with a receiver of the same name cannot be patched.**
+  `AES67Device::applySenderConnectionPatch` finds the sender of a patch among the
+  transmit sessions, and then its id by name among all streams, so it can get
+  the receiver's: a move is refused, and `master_enable` false removes the
+  receiver. `StreamManager` has to give the transmit sessions with their ids, as
+  `getReceiveStreams` does.
 
 - **`AES67_CONFIG_PATH` is not used while its file does not exist.** When it
   names a file still to be made and another settings file exists in one of the
@@ -108,13 +125,12 @@ fixes it.
   `streamsMutex_` held.
 
 - **A settings file edited by hand can still lose streams.** With a stray quote
-  and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
-  streams or none: the description `5" Mix 1]` gives 0 of 3 and counts as a
-  success, so no `.bak` is written and the next save replaces the file. Two stray
-  quotes on one line are not noticed either. The writer puts one field on each
-  line, so every bracket between the first and the last quote of a value can be
-  escaped, and a list that is not empty and yields no stream has to leave a
-  `.bak`.
+  and a bracket in one string, `StreamConfigManager::entriesFromJSON` takes the
+  bracket for the end of the list: the description `5" Mix 1]` hides its own
+  entry and the ones after it. The file is copied to `.bak`, but the next save
+  leaves them out of `streams.json`. Two stray quotes on one line are not
+  noticed at all. The writer puts one field on each line, so every bracket
+  between the first and the last quote of a value can be escaped.
 
 - **A source filter that cannot be read opens the stream to any source.** An
   entry of `sourceFilters` with a stray quote is dropped with nothing logged, and
@@ -122,7 +138,39 @@ fixes it.
   announces. It has to be logged, and the stream loaded with `sourceChosen`
   false.
 
+- **Channels that are level can be corrected.** `RingsInStep` takes a difference
+  that stays 5 ms for a real one. When a packet is a whole number of Core Audio
+  blocks and the two clocks are nearly in phase, every look can fall in the
+  middle of the writing of a block, and the correction puts the channels out of
+  step: up to 564 ms in a simulation with packets of 192 frames, blocks of 64
+  and a block that takes 8 us to write; none with packets of 48 and blocks of
+  64, 128 or 512. With packets of 5 ms or more two looks are enough. The writer
+  has to publish a counter that is odd while it writes, and the rings be
+  compared only when it is even and has not changed.
+
+- **What protects a settings file written over has gaps.** It matters only in a
+  folder that takes no new file.
+  - coreaudiod runs as `_coreaudiod`, whose home is `/var/empty`, so there the
+    installed driver can make neither the `.whole` copy nor the copies of a
+    damaged file. A second place that this user can write is missing.
+  - After a write that was cut short, the next save puts its text in `.whole`
+    before the file is complete again. A second crash at that moment loses the
+    list. The file has to be completed first. The same holds for the old text
+    put back after a write that failed.
+  - A path of about 220 characters or more makes a name too long for the file
+    system, and no copy can be made. The end of the path and a hash of the whole
+    would do.
+  - When the old text cannot be put back, the log says it may be lost, also when
+    it is whole in the copy; and a copy that cannot be removed is not logged.
+
 ## Code to tidy
+
+- **Small ones in the saving, the rings and the repeating task.**
+  `StreamConfigManager::backUpIfOwed` writes files inside the predicate of a
+  `none_of`: a plain loop is clearer. `RingsInStep::isTheSameFor` reads as a
+  question and changes state. `RepeatingTask` has two waits and a `later_` flag
+  where one point in time would do, so `wakeLater()` called while the task runs
+  waits twice; and a task that throws is logged without its reason.
 
 - **Which source a moved receiver hears is decided in several places.**
   `resolveAutoLeg`, `legOf`, `activateReceiver` and `followSdpToLeg`
@@ -169,6 +217,26 @@ fixes it.
   whether the device can carry the format, whether there are channels left for
   one more, and whether its clock agrees with a given one. A new stream asks
   the three, and one that moves asks the first and the last.
+
+- **What decides whether a stream is admitted is in `StreamManager`.**
+  `canCarry`, `validateSampleRate`, `validateChannelAvailability`,
+  `validatePacketBudget` and `validateNetworkConfig` read a few settings and
+  start nothing. A class of their own, given those settings, can be tested
+  without a manager.
+
+- **Adding a stream and loading one repeat the same steps.**
+  `StreamManager::addNew`, and `loadSavedStream` with its caller, each ask
+  whether the stream is admitted, insert it, keep its `StreamInfo`, let the lock
+  go, settle the clocks and say that it is there. One function for a list of
+  streams serves both.
+
+- **A saved stream that was not loaded is parsed again.** `UnloadedStream` keeps
+  the text of its entry and drops what was parsed from it, and `addNew` parses
+  the text to see whether the stream it adds is that one. Keep the parsed entry.
+
+- **`StreamConfig.h` declares what nobody uses.** `loadConfig`, `fromJSON` and
+  the helper `readable` have callers in tests only, and `saveStream` and
+  `removeStream` are declared and not defined.
 
 - **`ManagedStream` copies the saved configuration field by field.**
   What is not copied is lost at the next save: the
@@ -223,8 +291,12 @@ fixes it.
 
 - **The receiver expands its channel list twice.** `RTPReceiver::prepareRings`
   lists the device channels it writes and `mapChannelsToDevice` works them out
-  again from the mapping for each packet, with bounds checks of its own. Let the first keep pairs of stream and device channel, in stream
-  order, and the second go through them.
+  again from the mapping for each packet, with bounds checks of its own. And
+  `carriedDeviceChannels` and `deviceChannelsRead` in `StreamChannelMapper.cpp`
+  walk the same block or routes with the same checks, and differ in the shape of
+  what they return. Let one function return the `ChannelRoute` pairs of a mapping
+  and a width that exist, in stream order: the receiver goes through them, and
+  the transmitter takes the first of each stream channel.
 
 - **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
   makes both sets of rings, hands them to the engines and to the streams, and
@@ -542,7 +614,7 @@ the doubt to end before its first packet.
 
 **What happens:** which of the daemon and the slave is the source is decided
 inside the loop that reads the socket. `TestPTPDInterface.cpp` covers the rules in
-about 80 s of real time, so the sanitizer runs take it and the plain gate, which
+about 70 s of real time, so the sanitizer runs take it and the plain gate, which
 leaves out `timing`, does not.
 
 **Suggested fix:** a small class with no clock and no sockets, given the time and
@@ -562,22 +634,17 @@ Core Audio restarts.
 **Suggested fix:** fail the start when an interface is named and has no address.
 The attempt every five seconds does the rest.
 
-### An installation that requires a PTP lock never starts the clock it waits for
+### The clocks of domains that no stream uses any more pile up
 
-**Where:** `StreamManager::canCarry` and `ensurePTPClockForDomain`
-(`packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`).
+**Where:** `StreamClocks::need`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`).
 
-**What happens:** the clock of a domain is started when a stream on that domain
-is accepted, and with "require PTP lock" a stream is accepted only when that
-clock is locked. Nothing else starts it, so the refusal, "is not locked yet",
-does not end by waiting, and no first stream of any domain is ever accepted. A
-stream to send and one restored from `streams.json` are refused in the same way.
-Only one that states that it has no PTP, domain -1, gets in.
+**What happens:** a clock runs from the first stream of its domain until PTP is
+disabled or the driver ends. Each change of a stream to a domain that has none
+yet leaves the one before running, with two descriptors and four threads.
 
-**Suggested fix:** start the clock of the domain that is asked for before
-refusing, and stop it when nothing has used it for a while. That is not enough
-for the saved streams, which are tried once, when the driver starts and no clock
-can be locked yet: the refused ones have to stay pending until the lock comes.
+**Suggested fix:** after a while without a stream, stop a clock that is not
+master capable. One that is may have other devices following it.
 
 ### The election and the parsing of an Announce are written per port
 
@@ -633,7 +700,9 @@ changes, and a reference that does nothing in place of a null pointer.
 - The slave says once why it cannot start, and `PTPDInterface` once that it could
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a
-  daemon has measured since.
+  daemon has measured since. `PTPMaster::start` has a copy of how the slave says
+  it once (`startFailed_`, and a stream that writes nowhere): let `createSockets`
+  of both give the reason back, and one shared helper log it.
 - The comment on `PTPDInterface` in its header says that a change of source needs
   a daemon that locks or loses its lock; one that goes silent changes it too, and
   a slave waits two seconds at the start if there is a socket.
@@ -643,7 +712,7 @@ changes, and a reference that does nothing in place of a null pointer.
   and a `REQUIRE` that fails in `TestPTPDInterface.cpp` while stderr is caught
   leaves it pointing at a buffer that is gone.
 - The comment on timeouts in the driver's `Tests/CMakeLists.txt` names a slowest
-  suite of 2.2 s; `PTPDInterface` takes about 80.
+  suite of 2.2 s; `PTPDInterface` takes about 70.
 - `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
   production, and does not lock to a clock seconds away: remove it.
 - `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
@@ -667,6 +736,18 @@ changes, and a reference that does nothing in place of a null pointer.
   that are in `Tests/support/PtpMessages.h`, whose header says that every builder
   is compared with the library's output; `delayReq`, `delayResp` and
   `version1Sync` are not.
+- `Tests/support/PtpMessages.h:75` always sets the ptpTimescale flag of an
+  Announce. t41-ptp clears it for the classes 13, 14, 58 and 193, so the cases
+  of a locked box in `TestPTPMasterBoxInterop.cpp` replay an Announce that the
+  library no longer sends. `aes67-linux-ptpd/src/PtpWire.cpp:80` sets it always
+  too, and `Grandmaster.cpp` announces class 13 when locked.
+- `PtpMessages.h:8` names `ptp-base.cpp`; the builders are in `ptp-send.cpp`.
+  `TestPTPMasterBoxInterop.cpp` names `src/profiles.cpp` and `src/main.cpp`
+  without saying that they are the box's own files.
+- `DaemonSap.h`, `DaemonRtsp.h`, `DaemonRtsp.cpp` and `TestDaemonSAPInterop.cpp`
+  say that the daemon is not carried here; it is `external/aes67-linux-daemon`.
+- The driver's `CMakeLists.txt:229` and `scripts/gate.sh:110` still speak of the
+  core as `external/aes67-core` and as a repository of its own.
 - Half of `TestPTPDelayExchange.cpp` is about whom the master defers to and wants
   a suite of its own.
 - `PTPPeerObserver.cpp:144`, `Discovery/RTCPMonitor.cpp:153` and

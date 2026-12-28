@@ -19,6 +19,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/Discovery/MDNSBrowser.h"
+#include "support/WaitFor.h"
 
 #include <dns_sd.h>
 
@@ -29,6 +30,7 @@
 #include <thread>
 
 using namespace AES67;
+using AES67::TestSupport::waitFor;
 
 namespace {
 
@@ -37,16 +39,6 @@ namespace {
 std::string uniqueInstanceName() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     return "AES67DriverTest-" + std::to_string(now % 1000000);
-}
-
-template <typename Predicate>
-bool waitFor(Predicate&& done, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    return done();
 }
 
 /// Registers a service with the system responder for as long as it lives.

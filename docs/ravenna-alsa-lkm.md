@@ -43,7 +43,10 @@ There are two of those, and this tree uses the second:
   git -C external/aes67-linux-daemon/3rdparty/ravenna-alsa-lkm sparse-checkout disable
   ```
 - **[`bondagit/aes67-linux-daemon`](https://github.com/bondagit/aes67-linux-daemon)**,
-  GPL-3.0, which drives the same module over the same netlink interface
+  taken from the fork
+  [`JaumeAP/aes67-linux-daemon`](https://github.com/JaumeAP/aes67-linux-daemon),
+  whose `master` has corrections that upstream has not merged yet. It is
+  GPL-3.0, and it drives the same module over the same netlink interface
   (`daemon/netlink.hpp`, `daemon/driver_handler.cpp`) and implements the same
   session layer in the open. No channel limit, and the source is readable --
   which is what let `packages/aes67-macos-driver` mirror its SAP receive path

@@ -12,9 +12,10 @@
 #include <string>
 #include <vector>
 #include "NetworkEngine/JsonFields.h"
+#include "NetworkEngine/TextStore.h"
 
+#include <memory>
 #include <optional>
-#include <filesystem>
 
 namespace AES67 {
 
@@ -64,6 +65,29 @@ struct PersistedStreamConfig {
     bool isValid() const;
 };
 
+/// One entry of the settings file: what it says, and what was understood of it,
+/// if anything was.
+struct SavedStream {
+    std::string text;
+    std::optional<PersistedStreamConfig> config;
+};
+
+struct SavedStreamList {
+    std::vector<SavedStream> streams;
+    /// Whether all of the list was read. When not, there is more in the file
+    /// than in `streams`.
+    bool whole{true};
+};
+
+/// What is saved. Unreadable is something that is there and is no list of
+/// streams, or that cannot be seen: not a machine that has never saved any.
+enum class SavedStatus { NothingSaved, Unreadable, Read };
+
+struct SavedStreams {
+    SavedStatus status{SavedStatus::NothingSaved};
+    std::vector<SavedStream> entries;
+};
+
 //
 // Stream Configuration Manager
 //
@@ -73,7 +97,14 @@ struct PersistedStreamConfig {
 //
 class StreamConfigManager {
 public:
+    /// On the settings file, wherever the search finds it, and its copies: see
+    /// setConfigPath().
     StreamConfigManager();
+    /// On another place. `backup` takes the text of `store` when that is not
+    /// understood, before it is written over, or `damaged` does when `backup`
+    /// has a good list, which a damaged one may not replace.
+    StreamConfigManager(std::unique_ptr<TextStore> store, std::unique_ptr<TextStore> backup,
+                        std::unique_ptr<TextStore> damaged);
     ~StreamConfigManager();
 
     //
@@ -81,13 +112,14 @@ public:
     //
 
     /// Get the active configuration file path (first found in search order).
+    /// Empty on another place than a file.
     const std::string& getConfigPath() const;
 
-    /// Set a custom configuration file path (overrides search).
+    /// Set a custom configuration file path (overrides search). Its .bak and
+    /// .damaged are next to it. When those cannot be written they are in the
+    /// home directory's settings folder, as its .whole always is (see TextFile),
+    /// under a name that has all of `path` in it.
     void setConfigPath(const std::string& path);
-
-    /// Ensure the configuration directory exists.
-    bool ensureConfigDirectoryExists();
 
     /// Get all config search paths in order of priority.
     /// Search order:
@@ -104,10 +136,19 @@ public:
     // Save/Load Operations
     //
 
-    // Save all stream configurations to file
-    bool saveConfig(const std::vector<PersistedStreamConfig>& configs);
+    /// Writes these streams, and after them the entries of `kept` as they are
+    /// (SavedStream::text). False, with what was saved as it was, when it
+    /// cannot be written, before the first load(), as nobody knows then what
+    /// would be lost, or when load() did not understand it and it cannot be
+    /// backed up either.
+    bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
+                    const std::vector<std::string>& kept = {});
 
-    // Load all stream configurations from file
+    /// Every entry of what is saved. What is not understood whole is backed up,
+    /// and stays where it is until the next save.
+    SavedStreams load();
+
+    /// The streams of the file that could be read.
     std::optional<std::vector<PersistedStreamConfig>> loadConfig();
 
     // Save a single stream configuration (append or update)
@@ -120,8 +161,15 @@ public:
     // JSON Serialization
     //
 
-    // Convert stream configs to JSON string
-    static std::string toJSON(const std::vector<PersistedStreamConfig>& configs);
+    // Convert stream configs to JSON string, with the entries of `kept` after them
+    static std::string toJSON(const std::vector<PersistedStreamConfig>& configs,
+                              const std::vector<std::string>& kept = {});
+
+    /// The entries of a settings file, or nothing when it has no list of them.
+    static std::optional<SavedStreamList> entriesFromJSON(const std::string& text);
+
+    /// One of them, from its own text.
+    static SavedStream entryFromJSON(std::string text);
 
     // Parse stream configs from JSON string
     static std::optional<std::vector<PersistedStreamConfig>> fromJSON(const std::string& text);
@@ -149,6 +197,22 @@ public:
 private:
     std::string configPath_;
     std::string defaultConfigFile_{"streams.json"};
+    std::unique_ptr<TextStore> store_;
+    /// Where the store's text is copied to, the first that takes it: `damaged`
+    /// when `backup` has a good list and this is none.
+    struct Copies {
+        std::unique_ptr<TextStore> backup;
+        std::unique_ptr<TextStore> damaged;
+    };
+    std::vector<Copies> copies_;
+
+    /// load() has run on these stores.
+    bool loaded_{false};
+    /// The store has something that load() did not understand and that none of
+    /// the copies has.
+    bool backupOwed_{false};
+    /// Copies it there if that is owed. False when it cannot.
+    bool backUpIfOwed();
 
     // Helper methods for JSON serialization. The escaper is AES67::jsonEscape
     // in JsonEscape.h: this class used to carry a second copy that omitted

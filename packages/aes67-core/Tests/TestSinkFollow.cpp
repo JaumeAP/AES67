@@ -29,6 +29,11 @@ TEST_CASE("Sink Follow Match And Move") {
     CHECK(evaluateSinkFollow(stored, reRate) == SFD::Follow);
     SDPSession rePtime = stored; rePtime.ptimeUs = 125;
     CHECK(evaluateSinkFollow(stored, rePtime) == SFD::Follow);
+
+    // So does another clock, though the packets are the same.
+    SDPSession reClocked = stored; reClocked.ptpDomain = stored.ptpDomain + 1;
+    CHECK(evaluateSinkFollow(stored, reClocked) == SFD::Follow);
+    CHECK(sameTransport(stored, reClocked));
 }
 
 TEST_CASE("Sink Follow Unchanged Is No Op") {

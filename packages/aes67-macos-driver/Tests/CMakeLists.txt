@@ -81,6 +81,26 @@ target_compile_features(TestRTPTransmitter PRIVATE cxx_std_17)
 
 target_link_libraries(TestRTPTransmitter PRIVATE "-framework Accelerate")
 
+# Test: a receiver, a sender and a clock that run out of memory while they
+# start. On its own because it replaces operator new.
+add_executable(TestStreamStart
+    TestStreamStart.cpp
+    ../NetworkEngine/PTP/PTPArbitrator.cpp
+    ../NetworkEngine/PTP/PTPMaster.cpp
+    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
+    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/PCMCodec.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+)
+target_include_directories(TestStreamStart PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestStreamStart PRIVATE aes67_net doctest_headers "-framework Accelerate"
+    "-framework CoreAudio" "-framework CoreFoundation")
+target_compile_features(TestStreamStart PRIVATE cxx_std_17)
+
 # Test: PTP Clock
 add_executable(TestPTPClock
     TestPTPClock.cpp
@@ -136,6 +156,7 @@ target_compile_features(TestDeviceActivation PRIVATE cxx_std_17)
 if(ASPL_FOUND)
     add_executable(TestAES67DeviceOffline
         TestAES67DeviceOffline.cpp
+        support/FakeRegistry.cpp
         ../Driver/AES67Device.cpp
         ../Driver/AES67IOHandler.cpp
         ../Driver/AudioThreadPriority.cpp
@@ -728,7 +749,7 @@ target_link_libraries(TestPTPDInterface PRIVATE doctest_headers)
 target_compile_features(TestPTPDInterface PRIVATE cxx_std_17)
 
 # The suites that make a StreamManager, with what the engine pulls in.
-foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
+foreach(suite StreamManager SinkRepoint SinkRepointNetwork SenderRepoint MultiStream WaitingStreams SavedStreams)
     add_executable(Test${suite}
         Test${suite}.cpp
         ../NetworkEngine/PTP/PTPClock.cpp
@@ -749,6 +770,15 @@ foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
         # PCMCodec converts samples with vDSP.
         "-framework Accelerate"
     )
+    target_compile_features(Test${suite} PRIVATE cxx_std_17)
+endforeach()
+
+# What it takes from a class each: which clocks run for the streams, and the
+# thread that looks whether one has locked.
+foreach(suite StreamClocks RepeatingTask)
+    add_executable(Test${suite} Test${suite}.cpp)
+    target_include_directories(Test${suite} PRIVATE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(Test${suite} PRIVATE aes67_net doctest_headers)
     target_compile_features(Test${suite} PRIVATE cxx_std_17)
 endforeach()
 
@@ -914,6 +944,7 @@ target_link_libraries(TestPCMCodec PRIVATE "-framework Accelerate")
 enable_testing()
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
+add_test(NAME StreamStart COMMAND TestStreamStart)
 add_test(NAME PTPClock COMMAND TestPTPClock)
 add_test(NAME PTPMaster COMMAND TestPTPMaster)
 add_test(NAME PTPArbitrator COMMAND TestPTPArbitrator)
@@ -962,6 +993,11 @@ add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
 add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME SinkRepoint COMMAND TestSinkRepoint)
 add_test(NAME SinkRepointNetwork COMMAND TestSinkRepointNetwork)
+add_test(NAME SenderRepoint COMMAND TestSenderRepoint)
+add_test(NAME WaitingStreams COMMAND TestWaitingStreams)
+add_test(NAME SavedStreams COMMAND TestSavedStreams)
+add_test(NAME StreamClocks COMMAND TestStreamClocks)
+add_test(NAME RepeatingTask COMMAND TestRepeatingTask)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
@@ -989,6 +1025,7 @@ endif()
 # of magnitude and still bounded.
 set_tests_properties(RTPReceiver PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(RTPTransmitter PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(StreamStart PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPClock PROPERTIES LABELS "unit;timing" TIMEOUT 60)
 # The cadence case in this suite sleeps five seconds by the wall clock and
 # sends to the PTP group, so the suite carries both labels now: the gate skips
@@ -1003,6 +1040,11 @@ set_tests_properties(DeviceActivation PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamManager PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepointNetwork PROPERTIES LABELS "unit;network" TIMEOUT 60)
+set_tests_properties(SenderRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(WaitingStreams PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SavedStreams PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(StreamClocks PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(RepeatingTask PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PCMCodec PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SDPFetcher PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)
@@ -1047,6 +1089,7 @@ message(STATUS "  - TestSDPParser")
 message(STATUS "  - TestChannelMapper")
 message(STATUS "  - TestRTPReceiver")
 message(STATUS "  - TestRTPTransmitter")
+message(STATUS "  - TestStreamStart")
 message(STATUS "  - TestPTPClock")
 message(STATUS "  - TestPTPMaster")
 message(STATUS "  - TestCompatibilityProfile")

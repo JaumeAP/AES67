@@ -559,7 +559,7 @@ struct PTPDiagnosticView: View {
                             set: { driverManager.ptpRequireLock = $0; driverManager.savePTPMasterSettings() }
                         ))
                         .disabled(!driverManager.ptpEnabled)
-                        .help("Streams are rejected while the PTP clock is unlocked. Stricter, and what the AES67 Linux daemon does unconditionally — but on a working system this can only ever take audio away.")
+                        .help("A stream stays silent until the PTP clock has locked, and then starts by itself. Losing the lock later does not stop it. On a working system this can only ever take audio away.")
 
                         Divider()
 

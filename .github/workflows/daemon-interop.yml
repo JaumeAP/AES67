@@ -1,4 +1,7 @@
-# Live interop against a real, running bondagit/aes67-linux-daemon.
+# Live interop against a real, running aes67-linux-daemon: the fork
+# JaumeAP/aes67-linux-daemon, upstream 4.1.1 (bondagit) plus the corrections
+# sent there as pull requests 286 to 290. Upstream without them is not what
+# this tests.
 #
 # Tests/support/DaemonSap and Tests/support/DaemonRtsp mirror that daemon's
 # SAP and RTSP from its source, read once and reproduced by hand -- a strong

@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,6 +37,10 @@ public:
     FakeRegistry(std::vector<std::string> inOrder, std::string answer)
         : answer_(std::move(answer)), scripted_(std::move(inOrder)) {}
     ~FakeRegistry() { stop(); }
+
+    /// Called with each request before it is answered: who sent it waits
+    /// meanwhile. To be set before start().
+    std::function<void(const std::string&)> onRequest;
 
     bool start() {
         if (!listener_.open()) return false;
@@ -56,6 +61,7 @@ public:
                     requests_.push_back(request);
                     arrivals_.push_back(std::chrono::steady_clock::now());
                 }
+                if (onRequest) onRequest(request);
                 std::string reply = answer_;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
