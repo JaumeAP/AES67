@@ -142,6 +142,16 @@ bool RTPReceiver::start() {
         return false;
     }
 
+    try {
+        return openAndRun();
+    } catch (const std::exception& e) {
+        stop();   // it may have its socket, and one of its threads
+        AES67_LOGF("RTPReceiver::start: %s (stream=%s)", e.what(), sdp_.sessionName.c_str());
+        return false;
+    }
+}
+
+bool RTPReceiver::openAndRun() {
     // Open RTP receiver socket, optionally bound to a specific interface
     const char* ifaceIP = resolvedInterfaceIP_.empty() ? nullptr : resolvedInterfaceIP_.c_str();
     if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, ifaceIP)) {
@@ -190,7 +200,7 @@ bool RTPReceiver::start() {
 }
 
 void RTPReceiver::stop() {
-    // A start() that threw leaves the socket open, and maybe one thread.
+    // Without a thread, the socket may be open: openAndRun() threw.
     if (!running_ && !rtpSocket_.isOpen()) {
         return;
     }
@@ -257,28 +267,6 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
         now.time_since_epoch()).count();
 
     return (nowNs - lastNs) / 1000000; // ns to ms
-}
-
-bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
-    // Every channel this would write to has to be one the device has, whether
-    // the mapping routes them itself or takes the block it was given.
-    if (!mappingFitsDevice(newMapping, sdp_.numChannels)) {
-        return false;
-    }
-
-    // Stop, update, restart
-    const bool wasRunning = running_;
-    if (wasRunning) {
-        stop();
-    }
-
-    mapping_ = newMapping;
-
-    if (wasRunning) {
-        return start();
-    }
-
-    return true;
 }
 
 void RTPReceiver::receiveLoop() {

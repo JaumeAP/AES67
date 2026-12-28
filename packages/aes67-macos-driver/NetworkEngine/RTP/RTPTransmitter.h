@@ -69,6 +69,7 @@ public:
     // Control
     //
 
+    /// False when it cannot, with nothing of it left open or running.
     bool start();
     void stop();
     bool isRunning() const { return running_.load(); }
@@ -84,7 +85,9 @@ public:
     // Configuration
     //
 
-    bool updateMapping(const ChannelMapping& newMapping);
+    /// From the next start() on; not while it runs. Whether every channel of it
+    /// exists is for whoever gives it: see mappingFitsDevice().
+    void setMapping(const ChannelMapping& mapping) { mapping_ = mapping; }
     const SDPSession& getSDPSession() const { return sdp_; }
     const ChannelMapping& getMapping() const { return mapping_; }
 

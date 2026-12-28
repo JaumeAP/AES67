@@ -485,13 +485,9 @@ TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
 }
 
 TEST_CASE("A Refused Update Leaves The Stored Mapping Untouched") {
-    // updateMapping() used to commit the mapper's own bookkeeping and
-    // it->second.mapping before the receiver or transmitter's own
-    // updateMapping had a chance to refuse the same mapping -- so a refusal
-    // there left StreamManager's records naming a mapping neither RTP object
-    // was actually running under. This is the gate before that one: a
-    // mapping StreamChannelMapper itself refuses (declared with no channels
-    // at all) must not reach either commit.
+    // A mapping that is refused, here by StreamChannelMapper for having no
+    // channels at all, is refused before anything has changed: neither the
+    // mapper nor the stream may name one that nothing runs under.
     std::cout << "Test: a mapping the mapper refuses leaves getMapping() unchanged... ";
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
@@ -520,9 +516,8 @@ TEST_CASE("A Refused Update Leaves The Stored Mapping Untouched") {
 }
 
 TEST_CASE("An Accepted Update Commits To Both The Mapper And The Stream") {
-    // The happy path through the same reordering: mapper_, the receiver or
-    // transmitter, and it->second.mapping all have to agree once
-    // updateMapping() returns true.
+    // The mapper, the receiver or transmitter and the stream all have to
+    // agree once updateMapping() returns true.
     std::cout << "Test: a valid update is visible through getMapping() afterwards... ";
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);

@@ -543,12 +543,11 @@ TEST_CASE("A routed mapping cannot take a device channel another stream owns") {
 }
 
 TEST_CASE("mappingFitsDevice checks the block the two RTP classes actually read") {
-    // Its two callers are RTPReceiver::updateMapping and
-    // RTPTransmitter::updateMapping, and in the no-routes case both read
-    // deviceChannelStart + sdp_.numChannels (the stream's own width), never
-    // deviceChannelCount. A mapping whose declared deviceChannelCount is
-    // larger than the stream, but whose start-plus-stream-width still fits,
-    // is one those two would apply correctly -- and this used to reject it.
+    // In the no-routes case both carry deviceChannelStart + sdp_.numChannels
+    // (the stream's own width), never deviceChannelCount. A mapping whose
+    // declared deviceChannelCount is larger than the stream, but whose
+    // start-plus-stream-width still fits, is one those two would apply
+    // correctly -- and this used to reject it.
     ChannelMapping generous;
     generous.deviceChannelStart = 100;
     generous.deviceChannelCount = 28; // would end at 128 if read

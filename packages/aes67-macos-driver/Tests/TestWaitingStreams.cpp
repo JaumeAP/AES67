@@ -413,6 +413,44 @@ TEST_CASE("A Start That Throws Is One That Failed, And Is Tried Again With The A
     CHECK(mac.clocks.askedForTime() == std::set<int>{domain});
 }
 
+TEST_CASE("A Stream That Cannot Start Again On Its New Channels Has Them, And Failed") {
+    Installation mac;
+    mac.manager.setIOActive(true);
+    const uint16_t port = freePort();
+    const StreamID id = mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
+                                                   createTestMapping(2, 0), port);
+    REQUIRE_FALSE(id.isNull());
+
+    // One that waits goes on waiting.
+    REQUIRE(mac.manager.updateMapping(id, createTestMapping(2, 6)));
+    CHECK(mac.waits(id));
+    CHECK_FALSE(isTaken(port));
+    mac.clocks.lock(mac.manager.getTransmitSessions().front().ptpDomain);
+    REQUIRE(waitFor([&] { return mac.state(id) == StreamState::Running; }, 5s));
+    REQUIRE(mac.manager.updateMapping(id, createTestMapping(2, 8)));
+    CHECK(mac.state(id) == StreamState::Running);
+    CHECK(isTaken(port));
+
+    mac.clocks.breakThem(true, std::this_thread::get_id());
+    CHECK(mac.manager.updateMapping(id, createTestMapping(2, 4)));
+    CHECK(mac.state(id) == StreamState::Failed);
+    CHECK_FALSE(isTaken(port));
+    CHECK(mac.manager.getMapping(id)->deviceChannelStart == 4);
+
+    mac.clocks.breakThem(false);
+    mac.manager.setIOActive(false);
+    mac.manager.setIOActive(true);
+    CHECK(mac.state(id) == StreamState::Running);
+    CHECK(isTaken(port));
+
+    // One that is refused changes nothing.
+    ChannelMapping outside = createTestMapping(2, 0);
+    outside.routes = {{0, 3}, {1, 128}};
+    CHECK_FALSE(mac.manager.updateMapping(id, outside));
+    CHECK(mac.state(id) == StreamState::Running);
+    CHECK(mac.manager.getMapping(id)->deviceChannelStart == 4);
+}
+
 TEST_CASE("A Sender Sent Elsewhere Goes On, Or Goes On Waiting") {
     Installation mac;
     mac.manager.setIOActive(true);

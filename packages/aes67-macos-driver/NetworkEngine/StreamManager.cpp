@@ -112,14 +112,7 @@ bool StreamManager::startIfDue(ManagedStream& managed) {
         managed.info.state = StreamState::Idle;
         return true;
     }
-    bool runs = false;
-    try {
-        runs = managed.isTransmit ? managed.transmitter->start() : managed.receiver->start();
-    } catch (const std::exception& e) {
-        AES67_LOGF("StreamManager: starting '%s' threw: %s", managed.sdp.sessionName.c_str(),
-                   e.what());
-        stop(managed);   // it may have its socket
-    }
+    const bool runs = managed.isTransmit ? managed.transmitter->start() : managed.receiver->start();
     managed.info.state = runs ? StreamState::Running : StreamState::Failed;
     return runs;
 }
@@ -694,47 +687,27 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return false;
     }
 
-    // Update mapper
-    const ChannelMapping oldMapping = it->second.mapping;
+    ManagedStream& managed = it->second;
     ChannelMapping completeMapping = newMapping;
     completeMapping.streamID = id;
-    completeMapping.streamName = it->second.mapping.streamName;
-    completeMapping.streamChannelCount = it->second.sdp.numChannels;
+    completeMapping.streamName = managed.mapping.streamName;
+    completeMapping.streamChannelCount = managed.sdp.numChannels;
 
-    if (!mapper_.updateMapping(completeMapping)) {
+    // Whatever refuses it does so before anything has changed.
+    if (!mappingFitsDevice(completeMapping, managed.sdp.numChannels) ||
+        !mapper_.updateMapping(completeMapping)) {
         return false;
     }
 
-    // Update receiver/transmitter before committing anything the caller can
-    // read back: mapper_.updateMapping() above already replaced this
-    // stream's entry in the mapper's own bookkeeping, and if the RTP
-    // object's own updateMapping refuses the same mapping, that commit has
-    // to be undone rather than left standing while it->second.mapping still
-    // names the mapping the live receiver or transmitter is actually
-    // running under -- StreamManager's records and the RTP object's own
-    // state disagreeing, with the false return the only sign anything went
-    // wrong.
-    bool updated = false;
-    if (it->second.receiver) {
-        updated = it->second.receiver->updateMapping(completeMapping);
-    } else if (it->second.transmitter) {
-        updated = it->second.transmitter->updateMapping(completeMapping);
-    }
+    // One that cannot start again has its new mapping all the same, and its
+    // state says that it failed.
+    stop(managed);
+    if (managed.receiver) managed.receiver->setMapping(completeMapping);
+    if (managed.transmitter) managed.transmitter->setMapping(completeMapping);
+    managed.mapping = completeMapping;
+    startIfDue(managed);
 
-    if (!updated) {
-        // oldMapping was accepted once already, so this call is expected to
-        // succeed; if it somehow does not, the mapper's bookkeeping is left
-        // pointing at a mapping neither RTP object is running, which is the
-        // pre-existing failure mode this restores rather than worsens.
-        mapper_.updateMapping(oldMapping);
-        return false;
-    }
-
-    // Only now: the mapper and the RTP object agree, so this is safe to hand
-    // back to whoever reads it->second.mapping next.
-    it->second.mapping = completeMapping;
-
-    const StreamInfo changed = it->second.info;
+    const StreamInfo changed = managed.info;
     lock.unlock();   // see addNew
 
     notifyStreamStatusChanged(changed);
