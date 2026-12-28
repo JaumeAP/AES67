@@ -32,9 +32,10 @@ public:
     // the announcer's own thread, off the real-time path.
     using SessionProvider = std::function<std::vector<std::string>()>;
 
-    // How often to repeat each announcement. 30 s is the usual RFC 2974
-    // result in practice, far inside the hour a receiver waits for the next
-    // one at the least (SAPSessionTimeout).
+    // How often to repeat each announcement. 30 s is what most equipment does,
+    // so that a receiver just started knows of a stream soon. RFC 2974 sec 3.1
+    // has 300 s at the least, and a receiver waits an hour or more for the
+    // next one (SAPSessionTimeout).
     static constexpr std::chrono::seconds kAnnounceInterval{30};
 
     SAPAnnouncer();

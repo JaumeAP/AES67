@@ -368,7 +368,7 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     // does not recognise; the description a UI shows, or a file writes,
     // began with "application/sdp". An SDP starts with "v=", so a payload
     // that does not is looked at for a type first.
-    // Line 436 already refused anything shorter than five bytes, so the two
+    // The check above refused anything shorter than five bytes, so the two
     // this reads are there.
     // That of a deletion is an "o=" line, whose own terminator is no type's.
     const bool startsAsText = data[payloadStart + 1] == '=' &&

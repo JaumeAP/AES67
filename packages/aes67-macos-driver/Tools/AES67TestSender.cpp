@@ -199,9 +199,10 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
     // session sits in a receiver's list until the timeout runs out -- an hour
     // at the least (RFC 2974 sec 4), an afternoon's worth of stale entries
     // after a few runs of a tool whose default duration is 60 s.
-    // Same message id hash: RFC 2974 SS 6 identifies the session by it, so the
-    // withdrawal has to carry the value the announcement went out with, which
-    // is what building it from the same SDP gives.
+    // Same message id hash: with the originating source it identifies the
+    // announcement (RFC 2974 SS 3), so the withdrawal has to carry the value
+    // the announcement went out with, which is what building it from the same
+    // SDP gives.
     sendPacket(buildSAPPacket(sdp, originatingSource, true));
 
     close(sockfd);
