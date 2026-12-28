@@ -54,9 +54,10 @@ for app in AES67Manager.app AES67Controller.app; do
         echo "WARNING: the installer carries no $app — that tick will do nothing."
     fi
 done
-for resource in AES67Driver.driver aes67ptpd com.aes67driver.ptpd.plist; do
-    if [ ! -e "$APP/Contents/Resources/AES67Manager.app/Contents/Resources/$resource" ]; then
-        echo "WARNING: the Manager inside carries no $resource — its Install button will not install it."
+for carried in Resources/AES67Driver.driver MacOS/aes67ptpd \
+               Library/LaunchDaemons/com.aes67driver.ptpd.plist; do
+    if [ ! -e "$APP/Contents/Resources/AES67Manager.app/Contents/$carried" ]; then
+        echo "WARNING: the Manager inside carries no $(basename "$carried") — its Install button will not install it."
     fi
 done
 
@@ -94,8 +95,8 @@ echo ""
 echo "AES67Manager.app is this machine's: once installed, its own Install button"
 echo "asks for an administrator password once and puts down:"
 echo "  /Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-echo "  /usr/local/libexec/aes67ptpd"
-echo "  /Library/LaunchDaemons/com.aes67driver.ptpd.plist"
+echo "The PTP daemon stays inside the app, and macOS runs it from there once it is"
+echo "allowed in System Settings > General > Login Items & Extensions."
 echo ""
 echo ""
 echo "AES67Controller.app is the network's: sessions and NMOS crosspoints, for"

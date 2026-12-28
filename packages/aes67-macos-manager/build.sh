@@ -10,10 +10,20 @@ if [ "$1" = "--force" ]; then
     FORCE=1
 fi
 
-# Incremental build: skip if binary is newer than all Swift sources
+# What the app carries, from the driver's build. The directory comes from CMake
+# (AES67_BUILD_DIR); the fallback is the driver package's own build/, next door,
+# which is where those artifacts land when that package is built on its own.
+BUILD_DIR="${AES67_BUILD_DIR:-../aes67-macos-driver/build}"
+DRIVER_BUNDLE="$BUILD_DIR/AES67Driver.driver"
+PTPD_BINARY="$BUILD_DIR/aes67ptpd"
+PTPD_PLIST="Resources/com.aes67driver.ptpd.plist"
+
+# Incremental build: skip if binary is newer than all Swift sources and than
+# the driver and the daemon. One that is not there is reported further down.
 BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
 if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find . -name '*.swift' -newer "$BINARY" 2>/dev/null)
+    CHANGED=$(find . -name '*.swift' -newer "$BINARY" 2>/dev/null
+              find "$DRIVER_BUNDLE" "$PTPD_BINARY" "$PTPD_PLIST" -newer "$BINARY" 2>/dev/null || true)
     if [ -z "$CHANGED" ]; then
         echo "AES67 Manager: Up to date"
         exit 0
@@ -82,13 +92,8 @@ cp Resources/AES67Manager.icns AES67Manager.app/Contents/Resources/
 # DriverManager.installDriver/uninstallDriver — so anything missing here is
 # something the Install button cannot put down.
 #
-# The build directory comes from CMake (AES67_BUILD_DIR); the fallback is the
-# driver package's own build/, next door, which is where those artifacts land
-# when that package is built on its own. Missing artifacts are a warning, not
-# an error: the app still builds, and says what it could not embed.
-BUILD_DIR="${AES67_BUILD_DIR:-../aes67-macos-driver/build}"
-
-DRIVER_BUNDLE="$BUILD_DIR/AES67Driver.driver"
+# Missing artifacts are a warning, not an error: the app still builds, and says
+# what it could not embed.
 if [ -d "$DRIVER_BUNDLE" ]; then
     echo "Embedding AES67Driver.driver..."
     rm -rf "AES67Manager.app/Contents/Resources/AES67Driver.driver"
@@ -105,13 +110,12 @@ fi
 # plist in Contents/Library/LaunchDaemons and the executable inside the bundle,
 # named by BundleProgram. Nothing is copied to /Library or /usr/local -- launchd
 # runs it from in here, and unregistering is what removes it.
-PTPD_BINARY="$BUILD_DIR/aes67ptpd"
 if [ -f "$PTPD_BINARY" ]; then
     echo "Embedding aes67ptpd..."
     mkdir -p "AES67Manager.app/Contents/Library/LaunchDaemons"
     rm -f "AES67Manager.app/Contents/MacOS/aes67ptpd"
     ditto "$PTPD_BINARY" "AES67Manager.app/Contents/MacOS/aes67ptpd"
-    ditto "Resources/com.aes67driver.ptpd.plist" \
+    ditto "$PTPD_PLIST" \
           "AES67Manager.app/Contents/Library/LaunchDaemons/com.aes67driver.ptpd.plist"
 else
     echo "WARNING: $PTPD_BINARY not found — building without the PTP daemon."
