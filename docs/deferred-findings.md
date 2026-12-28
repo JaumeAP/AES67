@@ -186,6 +186,26 @@ fixes it.
   one more, and whether its clock agrees with a given one. A new stream asks
   the three, and one that moves asks the first and the last.
 
+- **What decides whether a stream is admitted is in `StreamManager`.**
+  `canCarry`, `validateSampleRate`, `validateChannelAvailability`,
+  `validatePacketBudget` and `validateNetworkConfig` read a few settings and
+  start nothing. A class of their own, given those settings, can be tested
+  without a manager.
+
+- **Adding a stream and loading one repeat the same steps.**
+  `StreamManager::addNew`, and `loadSavedStream` with its caller, each ask
+  whether the stream is admitted, insert it, keep its `StreamInfo`, let the lock
+  go, settle the clocks and say that it is there. One function for a list of
+  streams serves both.
+
+- **A saved stream that was not loaded is parsed again.** `UnloadedStream` keeps
+  the text of its entry and drops what was parsed from it, and `addNew` parses
+  the text to see whether the stream it adds is that one. Keep the parsed entry.
+
+- **`StreamConfig.h` declares what nobody uses.** `loadConfig`, `fromJSON` and
+  the helper `readable` have callers in tests only, and `saveStream` and
+  `removeStream` are declared and not defined.
+
 - **`ManagedStream` copies the saved configuration field by field.**
   What is not copied is lost at the next save: the
   `description` becomes the session's `i=` line, `createdTimestamp` becomes the
@@ -602,22 +622,17 @@ Core Audio restarts.
 **Suggested fix:** fail the start when an interface is named and has no address.
 The attempt every five seconds does the rest.
 
-### An installation that requires a PTP lock never starts the clock it waits for
+### The clocks of domains that no stream uses any more pile up
 
-**Where:** `StreamManager::canCarry` and `ensurePTPClockForDomain`
-(`packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`).
+**Where:** `StreamClocks::need`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`).
 
-**What happens:** the clock of a domain is started when a stream on that domain
-is accepted, and with "require PTP lock" a stream is accepted only when that
-clock is locked. Nothing else starts it, so the refusal, "is not locked yet",
-does not end by waiting, and no first stream of any domain is ever accepted. A
-stream to send and one restored from `streams.json` are refused in the same way.
-Only one that states that it has no PTP, domain -1, gets in.
+**What happens:** a clock runs from the first stream of its domain until PTP is
+disabled or the driver ends. Each change of a stream to a domain that has none
+yet leaves the one before running, with two descriptors and four threads.
 
-**Suggested fix:** start the clock of the domain that is asked for before
-refusing, and stop it when nothing has used it for a while. That is not enough
-for the saved streams, which are tried once, when the driver starts and no clock
-can be locked yet: the refused ones have to stay pending until the lock comes.
+**Suggested fix:** after a while without a stream, stop a clock that is not
+master capable. One that is may have other devices following it.
 
 ### Smaller ones in PTP
 
