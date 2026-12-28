@@ -426,6 +426,36 @@ TEST_CASE("After the machine stood still the packets that wait are played at onc
     }
 }
 
+TEST_CASE("Packets that come in parts after a stall are played at once too") {
+    // Ten turns find nothing. Four packets come, are played and the next turn
+    // finds the ring as it should be; the other six come 8 ms later.
+    PlayoutSchedule schedule(1, kSlots, std::chrono::nanoseconds(1'000'000));
+    uint64_t newest = 0;
+    for (int i = 0; i < 1000; ++i) schedule.next(++newest, 1);
+    for (int i = 0; i < 10; ++i) schedule.next(newest, 1);
+    newest += 4;
+    const auto turn = [&] {
+        while (schedule.next(newest, 1).untilNext.count() == 0) {}
+        return newest + 1 - schedule.playing();
+    };
+    for (int i = 0; i < 8; ++i) {
+        ++newest;
+        CHECK(turn() == 0);
+    }
+    newest += 7;
+    CHECK(turn() == 0);
+}
+
+TEST_CASE("Packets that come late long after a stall are left to the rate") {
+    PlayoutSchedule schedule(1, kSlots, std::chrono::nanoseconds(1'000'000));
+    uint64_t newest = 0;
+    for (int i = 0; i < 1000; ++i) schedule.next(++newest, 1);
+    for (int i = 0; i < 10; ++i) schedule.next(newest, 1);
+    for (int i = 0; i < 101; ++i) schedule.next(++newest, 1);
+    newest += 4;
+    CHECK(schedule.next(newest, 1).untilNext.count() > 0);
+}
+
 TEST_CASE("Packets that are gone are not made good for by playing the others faster") {
     // The sender stood still and leaves out what it did not send.
     PlayoutSchedule schedule(1, kSlots, std::chrono::nanoseconds(1'000'000));

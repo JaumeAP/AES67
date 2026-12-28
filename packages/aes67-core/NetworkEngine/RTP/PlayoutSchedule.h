@@ -45,13 +45,17 @@ public:
         // many are played at once. Half a per cent faster would do the same in
         // ten seconds for 50 ms, and a reader that resamples for the difference
         // of two crystals can neither follow that nor tell it from a drift.
+        // They may come in parts, so that the ring looks right in between; what
+        // has not come after kLate is not taken for late any more.
         if (turn.step.action == PlayoutCursor::Action::Underrun) {
             owed_ = std::min(owed_ + 1, capacity_);
-        } else if (turn.step.waiting <= cushion_) {
-            owed_ = 0;
-        } else if (owed_ > 0) {
+            sinceEmpty_ = std::chrono::nanoseconds(0);
+        } else if (owed_ > 0 && turn.step.waiting > cushion_) {
             --owed_;
             return turn;  // the next turn is due when this one was
+        } else if (owed_ > 0) {
+            sinceEmpty_ += packetTime_;
+            if (sinceEmpty_ >= kLate) owed_ = 0;
         }
         // A cushion that is still filling says nothing about the rate.
         if (turn.step.action != PlayoutCursor::Action::Wait) rate_.observe(turn.step.waiting);
@@ -64,11 +68,15 @@ public:
     uint64_t playing() const { return cursor_.playing(); }
 
 private:
+    /// How long after a turn that found nothing its packet may still come.
+    static constexpr std::chrono::milliseconds kLate{100};
+
     PlayoutCursor cursor_;
     RateMatcher rate_;
     uint64_t cushion_;
     uint64_t capacity_;
-    uint64_t owed_{0};  ///< turns that found nothing, since the cushion was last right
+    uint64_t owed_{0};  ///< turns that found nothing and were not made up for
+    std::chrono::nanoseconds sinceEmpty_{0};  ///< since the last of them
     std::chrono::nanoseconds packetTime_;
 };
 
