@@ -697,6 +697,9 @@ changes, and a reference that does nothing in place of a null pointer.
   it passive for up to an hour. Double only if it gave way since the last stop.
 - `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: the count of lost Syncs
   survives a passive spell; clear `lostSyncs_.inARow` in `giveWayTo`.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: a Sync that fails to send
+  counts at once, so ten take about 1 s and not the 2 s the README gives. Ask
+  also that the run lasts that long, or document it.
 - `packages/aes67-linux-ptpd/src/Grandmaster.h`: the comment of `worksSince`
   says "when one last did", but it is set at the first stamp after failing.
 - `packages/aes67-linux-ptpd/Tests/TestGrandmaster.cpp` is at 1000 lines: move
