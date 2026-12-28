@@ -312,6 +312,15 @@ request. The RTSP client escapes its path; this one does not.
   with one that is not.
 - The Manager installs the driver with `ditto` over the bundle that is there,
   which leaves the files that the new version no longer has.
+- `packages/aes67-macos-manager/build.sh`, as its `CMakeLists.txt` calls it,
+  leaves an app that is newer than the Swift files as it is, with the driver it
+  carries, though `VERSION.txt` or the driver changed since; `build-dmg.sh` names
+  the image by `VERSION.txt` all the same. Build a release from a clean checkout
+  or with `--force`. Comparing the driver and the daemon as well settles it.
+- `packages/aes67-macos-driver/CMakeLists.txt` reads `VERSION.txt` without naming
+  it in `CMAKE_CONFIGURE_DEPENDS`, as the Linux audio package does.
+- `SettingsView.swift` shows the Manager's own version as the driver's;
+  `DriverVersion` reads the driver's.
 - `DriverManager.swift` goes on growing, and no test sees the order in which it
   installs: the copy, the login item, the daemon, and what is said of each. A
   `DriverInstaller` that is given its steps can be tested without a password.
