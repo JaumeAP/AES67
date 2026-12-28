@@ -518,6 +518,17 @@ TEST_CASE("An announcement is listed under the PTP domain that it states") {
     const std::string refused =
         "v=0\r\ns=Odd\r\nc=IN IP4 239.1.1.1/32\r\nm=audio 5004 RTP/AVP 97\r\n";
     CHECK(domainOf(refused + clock + ":5\r\n") == 5);
+    // By the same rules, taken or not: a media's clock that states no domain
+    // does not leave the session's standing, and only an a= line is a clock.
+    for (const std::string& body : {kSDP, refused}) {
+        CAPTURE(body);
+        std::string replaced = body + clock + "\r\n";
+        replaced.insert(replaced.find("m=audio"), clock + ":9\r\n");
+        CHECK(domainOf(replaced) == 0);
+        std::string titled = body;
+        titled.insert(titled.find("c=IN"), "i=ts-refclk:ptp=IEEE1588-2008:x:44\r\n");
+        CHECK(domainOf(titled) == 0);
+    }
 
     // Where none is stated it is 0, as it always was.
     CHECK(domainOf(kSDP) == 0);

@@ -275,9 +275,6 @@ request. The RTSP client escapes its path; this one does not.
 - `SDPWriter.cpp` writes `a=source-filter: incl IN IP4` for an IPv6 session too.
 - The linear-time case of `TestSDPStandards.cpp` measures wall-clock time in a
   suite labelled `unit` only; it belongs in one labelled `timing`.
-- `SAPListener` reads `s=`, `c=` and `m=` itself, through two functions
-  `SDPParser` exposes only for that. One function that returns what could be
-  read of a refused description would do.
 - The `generate*` helpers are declared in `SDPParser.h` though only
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that

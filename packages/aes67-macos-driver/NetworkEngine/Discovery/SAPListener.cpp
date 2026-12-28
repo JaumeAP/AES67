@@ -248,39 +248,14 @@ namespace {
 /// SDPParser's answer when it has one, so that what is listed is what would be
 /// opened. A description it refuses -- no rtpmap, an encoding this driver does
 /// not carry -- is still a session somebody announced, and is listed under the
-/// fields it does have, read from the same lines: the session's and the first
-/// audio media's.
+/// fields that can be read of it, by the parser's own rules.
 void parseSDPInfo(const std::string& sdp, SAPAnnouncement& announcement) {
-    if (const auto session = SDPParser::parseString(sdp)) {
-        announcement.sessionName = session->sessionName;
-        announcement.multicastAddress = session->connectionAddress;
-        announcement.port = session->port;
-        announcement.ptpDomain = session->ptpDomain;
-        return;
-    }
-
-    SDPSession clock;  // of every a=ts-refclk so far: the last domain stated
-    for (const std::string& line : SDPParser::streamLines(sdp)) {
-        if (line.size() < 2 || line[1] != '=') continue;
-        const std::string value = line.substr(2);
-        if (line[0] == 's') {
-            announcement.sessionName = value;
-        } else if (line[0] == 'c') {
-            // Empty when it cannot be read, and not what an earlier line
-            // said: that one is not where this stream is.
-            SDPSession connection;
-            announcement.multicastAddress = SDPParser::parseConnectionLine(value, connection)
-                                                ? connection.connectionAddress
-                                                : std::string{};
-        } else if (line[0] == 'm') {
-            const auto fields = SDPFields::fieldsOf(value);
-            announcement.port =
-                fields.size() > 1 ? SDPFields::mediaPort(fields[1]).value_or(0) : 0;
-        } else if (value.rfind("ts-refclk:", 0) == 0) {
-            (void)SDPParser::parsePTPRefClockAttribute(value, clock);
-            announcement.ptpDomain = clock.ptpDomain;
-        }
-    }
+    const auto opened = SDPParser::parseString(sdp);
+    const SDPSession session = opened ? *opened : SDPParser::parseReadable(sdp);
+    announcement.sessionName = session.sessionName;
+    announcement.multicastAddress = session.connectionAddress;
+    announcement.port = session.port;
+    announcement.ptpDomain = session.ptpDomain;
 }
 
 } // namespace
