@@ -301,6 +301,16 @@ request. The RTSP client escapes its path; this one does not.
 - The TTL of a stream added in the Manager is lost at the next start:
   `StreamConfig`, what `config.json` holds of each, has no field for it. It goes
   with that file when the list comes from the driver.
+- `SDPLines.swift` and `SDPImport.swift` take addresses and numbers that the
+  driver refuses: `239.1.1.999`, `239.01.1.1`, port `+5004`, and whatever follows
+  the `/` of a port or of a TTL. Numbers have to be digits only, and an address
+  what `isInternetAddress` of `SDPFields.cpp` takes.
+- `SDPImport.swift` puts the whole address in the text of
+  `invalidMulticastAddress`, however long. The other errors cut it at 120
+  characters.
+- `SDPImport.swift` and `SDPLines.isUsable` each have the list of what makes an
+  audio usable. One property of `SDPLines` that says the problem would serve both.
+- `SDPImport.swift`: `invalidSampleRate` carries a rate that can only be 0.
 - The `generate*` helpers are declared in `SDPParser.h` though only
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
