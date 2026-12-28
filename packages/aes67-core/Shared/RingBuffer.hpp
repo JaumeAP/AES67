@@ -112,6 +112,17 @@ public:
         readIndex_.store(writeIndex_.load(std::memory_order_acquire), std::memory_order_release);
     }
 
+    /// Drops the oldest elements (consumer thread only). RT-safe.
+    /// @param count Number of elements to drop.
+    /// @return Number of elements actually dropped (may be less if buffer has less).
+    size_t discard(size_t count) noexcept {
+        const size_t readIdx = readIndex_.load(std::memory_order_relaxed);
+        const size_t writeIdx = writeIndex_.load(std::memory_order_acquire);
+        const size_t toDrop = std::min(count, getAvailableRead(readIdx, writeIdx));
+        readIndex_.store(wrap(readIdx + toDrop), std::memory_order_release);
+        return toDrop;
+    }
+
     /// Number of elements available for reading. Thread-safe, RT-safe.
     size_t available() const noexcept {
         const size_t writeIdx = writeIndex_.load(std::memory_order_acquire);

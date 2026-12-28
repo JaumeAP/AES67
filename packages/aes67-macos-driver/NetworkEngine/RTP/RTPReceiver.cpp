@@ -580,7 +580,7 @@ void RTPReceiver::decodeL24(const uint8_t* payload, size_t payloadSize) {
 }
 
 void RTPReceiver::prepareRings() {
-    writtenChannels_ = deviceChannelsOf(mapping_, sdp_.numChannels);
+    writtenChannels_ = carriedDeviceChannels(mapping_, sdp_.numChannels);
 
     size_t capacity = 0;
     if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();

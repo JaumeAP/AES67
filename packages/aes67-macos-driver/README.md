@@ -70,7 +70,9 @@ look for it.
 - The device appears as "AES67 Device" in Audio MIDI Setup
 - 128 input + 128 output channels are reported to the system
 - RTP receiver: joins multicast, decodes L16/L24, writes to ring buffers
-- RTP transmitter: reads from ring buffers, encodes L16/L24, sends multicast
+- RTP transmitter: reads from ring buffers, encodes L16/L24, sends multicast. It
+  reads as much from one channel as from the others, and puts them level when an
+  overrun has left some of them ahead (`RingsInStep`)
 - Lock-free SPSC ring buffers bridge network and Core Audio IO threads
 - IO handler reads/writes Core Audio buffers in the real-time callback
 - Lock-free jitter buffer absorbs network timing variation (configurable depth, 32–4096 slots)

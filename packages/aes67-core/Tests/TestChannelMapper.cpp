@@ -579,17 +579,32 @@ TEST_CASE("mappingFitsDevice still checks every route by itself") {
     CHECK_FALSE(mappingFitsDevice(streamOutOfRange, /*streamChannelCount=*/2));
 }
 
-TEST_CASE("deviceChannelsOf names what a stream carries, and nothing that is not there") {
+TEST_CASE("carriedDeviceChannels names what a stream writes, and nothing that is not there") {
     using Channels = std::vector<size_t>;
     ChannelMapping block;
     block.deviceChannelStart = 126;
     block.deviceChannelCount = 1;   // the stream's own width counts
-    CHECK(deviceChannelsOf(block, 2) == Channels{126, 127});
-    CHECK(deviceChannelsOf(block, 3).empty());
+    CHECK(carriedDeviceChannels(block, 2) == Channels{126, 127});
+    CHECK(carriedDeviceChannels(block, 3).empty());
 
     ChannelMapping routed = block;
     routed.routes = {{0, 9}, {1, 5}, {0, 128}, {2, 7}};
-    CHECK(deviceChannelsOf(routed, 2) == Channels{9, 5});
+    CHECK(carriedDeviceChannels(routed, 2) == Channels{9, 5});
+}
+
+TEST_CASE("deviceChannelsRead names one source for each channel, or none") {
+    using Sources = std::vector<std::optional<size_t>>;
+    ChannelMapping block;
+    block.deviceChannelStart = 126;
+    block.deviceChannelCount = 1;
+    CHECK(deviceChannelsRead(block, 2) == Sources{126, 127});
+    CHECK(deviceChannelsRead(block, 3) == Sources(3));   // silence, all of it
+
+    // The first of two routes, none for a channel without any, and none that
+    // names what one of the two does not have.
+    ChannelMapping routed = block;
+    routed.routes = {{3, 128}, {0, 9}, {2, 5}, {0, 7}, {3, 6}, {4, 8}};
+    CHECK(deviceChannelsRead(routed, 4) == Sources{9, std::nullopt, 5, 6});
 }
 
 } // namespace Tests

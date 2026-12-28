@@ -172,12 +172,26 @@ TEST_CASE("A Sender Takes As Much From One Channel As From The Others") {
         REQUIRE_FALSE(id.isNull());
         REQUIRE(manager.getStreamInfo(id)->state == StreamState::Running);
 
-        // Two packets.
+        // Two packets, of one channel only. Nothing is taken of them, and when
+        // the other goes on without they are dropped, both at once: what is
+        // left there would be a delay between the two for as long as it sends.
         const std::vector<float> block(96, 0.5f);
         auto& first = out[routed ? 9 : 4];
         first.write(block.data(), block.size());
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        CHECK(first.available() == block.size());
+        size_t between = 0;
+        CHECK(waitFor([&] {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+            size_t held = first.available();
+            while (held != 0 && std::chrono::steady_clock::now() < end) {
+                if (held != block.size()) between = held;
+                held = first.available();
+            }
+            return held == 0;
+        }, std::chrono::seconds(5)));
+        CHECK(between == 0);
+
+        // In step again, they are sent as before.
+        first.write(block.data(), block.size());
         out[5].write(block.data(), block.size());
         CHECK(waitFor([&] { return first.isEmpty() && out[5].isEmpty(); },
                       std::chrono::seconds(5)));

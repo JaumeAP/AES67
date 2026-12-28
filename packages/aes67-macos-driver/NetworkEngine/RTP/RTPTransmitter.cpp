@@ -130,8 +130,7 @@ bool RTPTransmitter::start() {
     }
 
     sequenceNumber_ = 0;
-    readChannels_ = deviceChannelsOf(mapping_, sdp_.numChannels);
-    discardOldAudio();
+    prepareRings();
 
     // Record start time for precise packet timing, and next to it what the
     // media clock shows. a=mediaclk:direct ties the RTP timestamp to the
@@ -181,6 +180,10 @@ void RTPTransmitter::stop() {
                    "while sending, the last by %lld samples (stream=%s)",
                    changes, static_cast<long long>(timestamp_.correction()),
                    sdp_.sessionName.c_str());
+    }
+    if (const uint32_t corrections = rings_.corrections()) {
+        AES67_LOGF("RTPTransmitter: channels out of step put level %u times while sending "
+                   "(stream=%s)", corrections, sdp_.sessionName.c_str());
     }
 
     rtpSocket_.close();
@@ -299,90 +302,52 @@ void RTPTransmitter::followReferenceClock(std::chrono::steady_clock::time_point 
     }
 }
 
-void RTPTransmitter::discardOldAudio() {
+void RTPTransmitter::prepareRings() {
+    sources_ = deviceChannelsRead(mapping_, sdp_.numChannels);
+    std::vector<size_t> channels;
+    for (const std::optional<size_t>& source : sources_) {
+        if (source) channels.push_back(*source);
+    }
+
     // Core Audio writes all channels of a block in much less than this.
     const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
-    if (!RTP::discardTogether(deviceChannels_, readChannels_, pause)) {
+    if (!RTP::discardTogether(deviceChannels_, channels, pause)) {
         AES67_LOGF("RTPTransmitter: the channels could not be started in step (stream=%s)",
                    sdp_.sessionName.c_str());
     }
+
+    // And in less than this too, or than three packets when those are longer.
+    constexpr std::chrono::milliseconds kBlockWrite{5};
+    const auto packets = static_cast<uint32_t>(kBlockWrite / packetInterval_);
+    rings_ = RTP::RingsInStep(std::move(channels), std::max<uint32_t>(packets, 3));
 }
 
-bool RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCount) {
-    // Validate mapping. Only meaningful for the sequential case: a routed
-    // mapping names its device channels one by one and each is checked below,
-    // exactly as RTPReceiver does.
-    if (mapping_.routes.empty()) {
-        const size_t deviceChannelEnd = mapping_.deviceChannelStart + sdp_.numChannels;
-        if (deviceChannelEnd > 128) {
-            return false;
-        }
-    }
-
+void RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCount) {
     // Stack-allocated temporary buffer for reading each channel
     constexpr size_t kMaxFrames = 512;
     if (frameCount > kMaxFrames) {
-        return false;
+        return;
     }
 
     float channelBuffer[kMaxFrames];
 
-    // As much from each as the emptiest one has. Core Audio writes a block one
-    // channel after the other: when this comes in the middle of one, those that
-    // have it already would be read ahead of the others, and stay ahead.
-    size_t frames = frameCount;
-    for (const size_t channel : readChannels_) {
-        frames = std::min(frames, deviceChannels_[channel].available());
-    }
-
-    // The mirror of RTPReceiver::mapChannelsToDevice. This used to read the
-    // sequential block unconditionally and ignore ChannelMapping::routes
-    // altogether, while StreamChannelMapper recorded ownership against the
-    // routes and RTPReceiver honoured them: a stream persisted with
-    // deviceChannelStart=64 and routes onto 0-7 had its channels marked as
-    // owned at 0-7 and was transmitted from 64-71 -- a block it does not own
-    // and another stream may be driving. Wrong audio on the wire, no error.
-    const auto readFrom = [&](size_t deviceChannel) {
-        if (deviceChannel >= 128) {
-            std::memset(channelBuffer, 0, frameCount * sizeof(float));
-            return;
-        }
-        const size_t samplesRead = deviceChannels_[deviceChannel].read(channelBuffer, frames);
-        // Ring buffer underrun - fill remainder with silence
-        std::memset(&channelBuffer[samplesRead], 0, (frameCount - samplesRead) * sizeof(float));
-    };
+    // The same number from each. Core Audio writes a block one channel after
+    // the other: when this comes in the middle of one, those that have it
+    // already would be read ahead of the others, and stay ahead.
+    const size_t frames = rings_.level(deviceChannels_, frameCount);
 
     // Read each device channel and interleave into output
     // Result: [ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]
-    for (size_t streamChannel = 0; streamChannel < sdp_.numChannels; ++streamChannel) {
-        if (mapping_.routes.empty()) {
-            readFrom(mapping_.deviceChannelStart + streamChannel);
-            interleaveChannel(channelBuffer, interleavedAudio, frameCount,
-                              sdp_.numChannels, streamChannel);
-            continue;
-        }
-
-        // A stream channel with no route carries silence: there is no device
-        // channel to take it from, and the slot still has to be filled or the
-        // interleaved packet keeps whatever was in the buffer. The first route
-        // wins if a controller gave a stream channel more than one source --
-        // the other direction is a mix, which this driver does not do.
-        bool routed = false;
-        for (const ChannelRoute& route : mapping_.routes) {
-            if (route.streamChannel != streamChannel) continue;
-            readFrom(route.deviceChannel);
-            routed = true;
-            break;
-        }
-        if (!routed) {
-            std::memset(channelBuffer, 0, frameCount * sizeof(float));
-        }
+    for (size_t streamChannel = 0; streamChannel < sources_.size(); ++streamChannel) {
+        // Silence for what the ring does not have, and for a stream channel
+        // that comes from none: its place in the packet has to be filled too.
+        const std::optional<size_t>& source = sources_[streamChannel];
+        const size_t samplesRead =
+            source ? deviceChannels_[*source].read(channelBuffer, frames) : 0;
+        std::memset(&channelBuffer[samplesRead], 0, (frameCount - samplesRead) * sizeof(float));
         interleaveChannel(channelBuffer, interleavedAudio, frameCount,
                           sdp_.numChannels, streamChannel);
     }
-
-    // Return false if we had underrun (indicates audio not ready)
-    return frames == frameCount;
 }
 
 void RTPTransmitter::encodeL16(const float* audio, size_t frameCount, uint8_t* payload) {

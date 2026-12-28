@@ -8,6 +8,7 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "SimpleRTP.h"
+#include "NetworkEngine/RTP/RingsInStep.h"
 #include "NetworkEngine/RTP/SenderTimestamp.h"
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
@@ -95,15 +96,19 @@ private:
     /// reference clock. On the transmit thread, at a packet boundary.
     void followReferenceClock(std::chrono::steady_clock::time_point due);
 
-    /// Drops what the device channels it reads hold, before its thread exists.
-    /// Core Audio goes on writing them while nobody reads, until they are full:
-    /// sent from there, the audio would be late by all of that for ever.
-    void discardOldAudio();
+    /// What start() does once it may; it can throw with the socket open.
+    bool openAndRun();
+
+    /// Works out which rings this stream reads and drops what they hold, before
+    /// its thread exists. Core Audio goes on writing them while nobody reads,
+    /// until they are full: sent from there, the audio would be late by all of
+    /// that for ever.
+    void prepareRings();
 
     /// Reads audio from the device channels and interleaves it: the same number
     /// of frames from each, so that none gets ahead of the others, and silence
-    /// for the rest. False when there was any.
-    bool readDeviceChannels(float* interleavedAudio, size_t frameCount);
+    /// for the rest.
+    void readDeviceChannels(float* interleavedAudio, size_t frameCount);
 
     // Audio encoding
     void encodeL16(const float* audio, size_t frameCount, uint8_t* payload);
@@ -116,7 +121,6 @@ private:
     SDPSession sdp_;
     ChannelMapping mapping_;
     DeviceChannelBuffers& deviceChannels_;
-    std::vector<size_t> readChannels_;   // those of mapping_, set before the thread exists
     std::string networkInterface_;
     uint16_t sourcePort_{0};
     int dscp_{-1};
@@ -144,6 +148,11 @@ private:
     /// Samples per packet, derived alongside packetInterval_ so the two
     /// always agree — see the constructor.
     uint32_t samplesPerPacket_{48};
+
+    // The device channel of each stream channel, nothing for silence, and what
+    // keeps those channels in step. The transmit thread's alone while it runs.
+    std::vector<std::optional<size_t>> sources_;
+    RTP::RingsInStep rings_{{}, 1};
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;

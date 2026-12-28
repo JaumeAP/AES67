@@ -73,6 +73,26 @@ TEST_CASE("Batch Write Read") {
     std::cout << "PASS" << std::endl;
 }
 
+TEST_CASE("Some Of The Oldest Can Be Dropped, Over The End Of The Buffer Too") {
+    SPSCRingBuffer<float> buffer(8);
+    const float samples[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    CHECK(buffer.discard(3) == 0);
+    REQUIRE(buffer.write(samples, 8) == 8);
+    CHECK(buffer.discard(3) == 3);
+    float next = -1.0f;
+    CHECK(buffer.read(&next, 1) == 1);
+    CHECK(next == 3.0f);
+    CHECK(buffer.available() == 4);
+
+    REQUIRE(buffer.write(samples, 4) == 4);   // 4 to 7, and 0 to 3 round the end
+    CHECK(buffer.discard(6) == 6);
+    CHECK(buffer.read(&next, 1) == 1);
+    CHECK(next == 2.0f);
+    CHECK(buffer.discard(100) == 1);
+    CHECK(buffer.isEmpty());
+    CHECK(buffer.write(samples, 8) == 8);
+}
+
 TEST_CASE("Buffer Wrap Around") {
     std::cout << "Test: Buffer wrap-around... ";
 

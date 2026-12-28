@@ -68,20 +68,13 @@ std::string ChannelMapping::getValidationError() const {
 bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCount) {
     if (mapping.routes.empty()) {
         // The block it was given, sized by the stream's own width -- which
-        // is exactly what RTPReceiver and RTPTransmitter's audio-copy loops
-        // read in this case (deviceChannelStart + sdp_.numChannels; neither
-        // ever reads deviceChannelCount when routes is empty). An earlier
-        // version of this check also weighed deviceChannelCount, on the
-        // reasoning that ChannelMapping::deviceChannels() emits
+        // is what RTPReceiver and RTPTransmitter carry in this case; neither
+        // reads deviceChannelCount when routes is empty. An earlier version
+        // of this check also weighed that count, as deviceChannels() emits
         // deviceChannelStart..+deviceChannelCount and could run off the end
-        // of StreamChannelMapper's owner table -- true of that method, but
-        // this function's only two callers are RTPReceiver::updateMapping
-        // and RTPTransmitter::updateMapping, and by the time either runs,
-        // StreamManager::updateMapping has already asked
-        // StreamChannelMapper::updateMapping to validate and commit the same
-        // mapping, which is what actually owns deviceChannelCount and
-        // overlap correctness. Weighing it again here rejected an update the
-        // two real callers would have applied safely.
+        // of StreamChannelMapper's owner table. But that is for
+        // StreamChannelMapper to validate, which it does with every mapping
+        // it takes; weighing it here too refused updates that were safe.
         return mapping.deviceChannelStart + streamChannelCount <=
                StreamChannelMapper::kMaxDeviceChannels;
     }
@@ -93,7 +86,25 @@ bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCoun
     return true;
 }
 
-std::vector<size_t> deviceChannelsOf(const ChannelMapping& mapping, uint16_t streamChannelCount) {
+std::vector<std::optional<size_t>> deviceChannelsRead(const ChannelMapping& mapping,
+                                                      uint16_t streamChannelCount) {
+    std::vector<std::optional<size_t>> sources(streamChannelCount);
+    if (mapping.routes.empty()) {
+        if (!mappingFitsDevice(mapping, streamChannelCount)) return sources;
+        std::iota(sources.begin(), sources.end(), size_t{mapping.deviceChannelStart});
+        return sources;
+    }
+    for (const ChannelRoute& route : mapping.routes) {
+        if (route.deviceChannel < StreamChannelMapper::kMaxDeviceChannels &&
+            route.streamChannel < streamChannelCount && !sources[route.streamChannel]) {
+            sources[route.streamChannel] = route.deviceChannel;
+        }
+    }
+    return sources;
+}
+
+std::vector<size_t> carriedDeviceChannels(const ChannelMapping& mapping,
+                                          uint16_t streamChannelCount) {
     std::vector<size_t> channels;
     if (mapping.routes.empty()) {
         if (!mappingFitsDevice(mapping, streamChannelCount)) return channels;
