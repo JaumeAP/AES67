@@ -110,10 +110,75 @@ TEST_CASE("A frequency learned wrong is measured again") {
     }
     CHECK(late == 0);
 
-    // One cold start in a thousand ends its first slew 0.7 ppm off, which is
-    // too little for the servo to correct and too much for it to get nearer.
-    Bench rare(kSomeTime + 2419 * 25925924ULL, 2419);
-    CHECK(rare.locksWithin(60));
+    // A clock 0.7 ppm off, with nothing else inexact: too little for the servo
+    // to correct, and too much for it to get within its reach.
+    Bench rare(kSomeTime, 1, -18700);
+    rare.phc.jitterNs = 0;
+    rare.phc.frequencyNsps = -18700;
+    rare.phc.shift(20000 - static_cast<int64_t>(rare.phc.truePhaseError()));
+    rare.run(2);
+    REQUIRE(rare.phc.steps == 0);
+    REQUIRE(rare.loop.status().edges == 1);
+    REQUIRE(rare.phc.crystalNsps + rare.loop.status().driftNsps == doctest::Approx(-700));
+    CHECK(rare.locksWithin(40));
+}
+
+TEST_CASE("It locks with some of the pulses missing, in a pattern or not") {
+    // A correction that always falls on the same gap lasts too long every
+    // time, and the clock swung from one side of the pulse to the other.
+    struct Pattern {
+        int missing;
+        int ofEvery;
+    };
+    for (const Pattern& p : {Pattern{1, 2}, Pattern{1, 3}, Pattern{1, 4}, Pattern{2, 4},
+                             Pattern{2, 3}, Pattern{2, 5}, Pattern{1, 8}}) {
+        INFO(p.missing, " missing of every ", p.ofEvery);
+        int late = 0;
+        int notBack = 0;
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            Bench cold(kSomeTime + seed * 24691357ULL, seed);
+            cold.phc.missing = p.missing;
+            cold.phc.ofEvery = p.ofEvery;
+            cold.phc.pulses = static_cast<int>(seed);
+            late += cold.locksWithin(150) ? 0 : 1;
+
+            Bench locked(kSomeTime + seed * 24691357ULL, seed);
+            REQUIRE(locked.locksWithin(60));
+            locked.phc.missing = p.missing;
+            locked.phc.ofEvery = p.ofEvery;
+            locked.phc.pulses = static_cast<int>(seed);
+            locked.run(20);
+            locked.phc.shift(50000);
+            locked.run(150);
+            notBack += locked.loop.status().locked ? 0 : 1;
+        }
+        CHECK(late == 0);
+        CHECK(notBack == 0);
+    }
+}
+
+TEST_CASE("An absurd frequency is given up again after a lock, and after silence") {
+    for (const bool afterLock : {true, false}) {
+        INFO("after a lock: ", afterLock);
+        Bench bench(kSomeTime, 1, 100000);
+        bench.phc.crystalNsps = 40000;
+        bench.phc.frequencyNsps = 100000;
+        while (std::abs(bench.loop.status().driftNsps + 40000) > 500) {
+            REQUIRE(bench.phc.pulses < 60);
+            bench.run(1);
+        }
+        CHECK(bench.loop.status().rejected >= 10);
+        REQUIRE_FALSE(bench.loop.status().locked);
+        if (afterLock) REQUIRE(bench.locksWithin(60));
+
+        // What it knows is wrong by more than any two edges may be apart.
+        bench.phc.pulse = afterLock;
+        bench.phc.crystalNsps = -65000;
+        bench.run(5);
+        CHECK_FALSE(bench.loop.status().locked);
+        bench.phc.pulse = true;
+        CHECK(bench.locksWithin(150));
+    }
 }
 
 TEST_CASE("Near the pulse the clock is slewed and not stepped") {
@@ -163,17 +228,21 @@ TEST_CASE("The frequency is in force after a step and after a restart") {
 TEST_CASE("What was learned under the lock is kept when the pulse moves") {
     Bench bench;
     REQUIRE(bench.locksWithin(60));
-    // Slow enough for the servo to follow in its integral.
-    for (int i = 0; i < 400; ++i) {
+    // Slow enough for the servo to follow in its integral, and less than the
+    // 1 ppm at which it takes what is there for a new frequency.
+    for (int i = 0; i < 160; ++i) {
         bench.phc.crystalNsps += 5;
         bench.run(1);
     }
     REQUIRE(bench.loop.status().locked);
     bench.run(30);
-    REQUIRE(bench.loop.status().driftNsps == doctest::Approx(-20000).epsilon(0.005));
+    REQUIRE(bench.loop.status().driftNsps == doctest::Approx(-18800).epsilon(0.005));
     bench.phc.shift(20000);
-    bench.run(4);
-    CHECK(bench.loop.status().driftNsps == doctest::Approx(-20000).epsilon(0.005));
+    // At every edge: a second later it would have been measured again.
+    for (int second = 0; second < 6; ++second) {
+        bench.run(1);
+        CHECK(bench.loop.status().driftNsps == doctest::Approx(-18800).epsilon(0.005));
+    }
 }
 
 TEST_CASE("A clock that refuses a step has not fallen short of it") {

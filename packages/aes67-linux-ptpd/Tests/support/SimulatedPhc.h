@@ -50,6 +50,9 @@ public:
     double periodNs = 1e9;
     double jitterNs = 10;       ///< standard deviation
     double lossProbability = 0;
+    int missing = 0;            ///< so many in a row are not there...
+    int ofEvery = 0;            ///< ...of every so many; 0: they all are
+    int pulses = 0;             ///< so far, there or not: where in the pattern it is
     double doubleProbability = 0;
     int64_t doubleAfterNs = 300000000;
     int64_t displaceNextNs = 0;  ///< the next edge only, by this much
@@ -154,7 +157,8 @@ private:
         displaceNextNs = 0;
         edgeAt_ = static_cast<int64_t>(ideal_ + edgeJitter_);
         std::uniform_real_distribution<double> chance(0, 1);
-        if (!pulse) return;
+        const int count = pulses++;
+        if (!pulse || (ofEvery > 0 && count % ofEvery < missing)) return;
         if (chance(random_) < doubleProbability) extraEdgeAt_ = now_ + doubleAfterNs;
         if (chance(random_) < lossProbability) return;
         capture();

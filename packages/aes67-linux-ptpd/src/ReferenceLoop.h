@@ -126,7 +126,9 @@ private:
     void accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorNs, TimePoint now);
     void countInWindow(int64_t offsetNs, TimePoint now);
     void setGains(double proportional, double integral);
-    void comeNearer(int64_t offsetNs);
+    void allowForGaps(int64_t wholeSeconds);
+    void learn(double nsps);
+    void comeNearer(int64_t offsetNs, int64_t wholeSeconds);
     void step(int64_t offsetNs);
     void slew(int64_t offsetNs);
     void measureAgain();
@@ -148,17 +150,24 @@ private:
 
     double commandedNsps_ = 0;  ///< what the clock was last told to run at
 
+    struct Slew {
+        int64_t fromNs;       ///< the offset there was
+        int64_t nsPerSecond;  ///< and how much of it was to go in each second
+    };
+
     /// What is known of the pulse, all of it forgotten by restart().
     struct Search {
         std::optional<uint64_t> lastEdge;   ///< the last edge believed
         std::optional<uint64_t> candidate;  ///< out of place, or the first of a new place
         std::optional<TimePoint> armAt;
-        /// The offset that the last slew was to take away in a second.
-        std::optional<int64_t> slewedFrom;
+        std::optional<Slew> slew;           ///< the one the clock is in
+        /// Seconds between two edges, the most there have been of late: more
+        /// than one when some are missing. A correction may last as long.
+        int64_t longestGap = 1;
+        int edgesSinceLongestGap = 0;
         int inWindow = 0;
         int extraEdges = 0;  ///< +2 for one out of place, -1 for a good one
         int rejectedInARow = 0;
-        bool frequencyReset = false;
         bool stepped = false;  ///< the last step's result is still to be seen
     };
     Search search_{};

@@ -28,14 +28,18 @@ constexpr int64_t kLargestSlewNs = 2000000;
 /// A step that falls short by more than this was not measured right.
 constexpr int64_t kLargestShortfallNs = 20000000;
 
-/// Bad edges in a row, before a first lock, that put the frequency this clock
-/// was found at in doubt.
+/// Bad edges in a row, without a lock, that put the frequency this clock is
+/// held at in doubt.
 constexpr int kRejectedToDoubtFrequency = 10;
+
+/// How many edges the longest gap between two of them is remembered for.
+constexpr int kEdgesToForgetGap = 8;
 
 /// The gains until it locks are the box's: a word clock through a divider is
 /// the same kind of reference here as it is there. Once locked they are lower,
 /// because here an edge can be lost: a correction meant for one second then
 /// lasts two or three, and at the full gain it overshoots the lock window.
+/// Before the lock allowForGaps() lowers them when edges are missing.
 constexpr double kProportional = 1.0;
 constexpr double kIntegral = 0.5;
 constexpr double kProportionalLocked = 0.5;
@@ -49,7 +53,7 @@ constexpr double kLargestSmallChangeNsps = 500;
 /// The part of a change of frequency that may be missing from that second.
 constexpr double kLateShare = 0.3;
 
-/// extraEdges_ at which the input is no pulse per second.
+/// Search::extraEdges at which the input is no pulse per second.
 constexpr int kTooManyExtraEdges = 10;
 
 }  // namespace
@@ -213,10 +217,11 @@ void ReferenceLoop::reject(uint64_t edgeNs, TimePoint now) {
         if (search_.extraEdges >= kTooManyExtraEdges) unlock("more than one edge a second");
         return;
     }
-    if (search_.rejectedInARow >= kRejectedToDoubtFrequency && !search_.frequencyReset) {
+    if (search_.rejectedInARow >= kRejectedToDoubtFrequency) {
         // Whoever ran this clock before may have left it far from its own
-        // frequency, where no two edges look a second apart. Once.
-        search_.frequencyReset = true;
+        // frequency, where no two edges look a second apart; or it was learned
+        // from edges that were out of place, and that can happen again.
+        search_.rejectedInARow = 0;
         std::fprintf(stderr, "[ptpd] the reference edges are not one second apart\n");
         servo_ = {};
         search_.candidate.reset();
@@ -234,6 +239,7 @@ void ReferenceLoop::accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorN
 
     const int64_t offsetNs = offsetFromSecondBoundary(edgeNs);
     status_.offsetNs = offsetNs;
+    allowForGaps(wholeSeconds);
 
     // The servo is told how far the clock is from the frequency it holds, so
     // its own corrections come out of the measurement first. Left in, a phase
@@ -249,17 +255,15 @@ void ReferenceLoop::accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorN
         t41ptp::servoUpdate(servo_, tuning_, reference, local, offsetNs);
 
     if (outcome.stepClock) {
-        // The servo has let go of its integral, which is part of what the
-        // clock needs to keep pace, and does not learn a frequency less than
-        // 1 ppm away while the offset is this large. It has to be learned
-        // here: the offset may be that large because of it.
+        // The servo does not learn a frequency less than 1 ppm away while the
+        // offset is this large. It has to be learned here: the offset may be
+        // that large because of it.
         const double error =
             measured ? static_cast<double>(errorNs) / static_cast<double>(wholeSeconds) : 0;
-        servo_.driftNsps =
-            std::clamp(before - error, -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
-        comeNearer(offsetNs);
+        learn(before - error);
+        comeNearer(offsetNs, wholeSeconds);
     } else if (outcome.adjustFrequency) {
-        search_.slewedFrom.reset();
+        search_.slew.reset();
         command(outcome.freqAdjustNsps);
         if (outcome.mode == t41ptp::ServoMode::Frequency &&
             std::abs(frequency() - before) > kLargestSmallChangeNsps) {
@@ -292,20 +296,47 @@ void ReferenceLoop::setGains(double proportional, double integral) {
     tuning_.ki = integral;
 }
 
-/// What an offset too large for the servo asks for.
-void ReferenceLoop::comeNearer(int64_t offsetNs) {
+/// A correction lasts until the next edge, and what is meant for one second
+/// overshoots by as much again in two. With edges missing in a pattern every
+/// correction can fall on the same gap and none get nearer, so before the lock
+/// each is made for the longest gap there has been of late.
+void ReferenceLoop::allowForGaps(int64_t wholeSeconds) {
+    if (wholeSeconds >= search_.longestGap ||
+        ++search_.edgesSinceLongestGap >= kEdgesToForgetGap) {
+        search_.longestGap = wholeSeconds;
+        search_.edgesSinceLongestGap = 0;
+    }
+    if (status_.locked) return;
+    const auto seconds = static_cast<double>(search_.longestGap);
+    setGains(kProportional / seconds, kIntegral / (seconds * seconds));
+}
+
+/// What the clock needs to keep pace is this, and there is no integral on top.
+void ReferenceLoop::learn(double nsps) {
+    servo_.driftNsps = std::clamp(nsps, -tuning_.maxFreqAdjustNsps, tuning_.maxFreqAdjustNsps);
+    servo_.offsetAccumulator = 0;
+}
+
+/// What an offset too large for the servo asks for, `wholeSeconds` after the
+/// edge before.
+void ReferenceLoop::comeNearer(int64_t offsetNs, int64_t wholeSeconds) {
     if (std::llabs(offsetNs) > kLargestSlewNs) {
         step(offsetNs);
-    } else if (search_.slewedFrom &&
-               std::llabs(offsetNs) > std::llabs(*search_.slewedFrom) / 2) {
-        // A second of slewing should have left a quarter of it. What is left
-        // is then the error of the frequency, which that slew only balances
-        // and every other one would too: nothing is measured while the clock
-        // is being pulled.
-        measureAgain();
-    } else {
-        slew(offsetNs);
+        return;
     }
+    if (search_.slew) {
+        // A quarter of what a slew was to take away may be missing, or too
+        // much. When it is more than half, that is the error of the frequency,
+        // which the slew only balances and every other one would too: nothing
+        // is measured while the clock is being pulled.
+        const int64_t meant = search_.slew->nsPerSecond * wholeSeconds;
+        const int64_t gone = search_.slew->fromNs - offsetNs;
+        if (std::llabs(gone - meant) > std::llabs(meant) / 2) {
+            measureAgain();
+            return;
+        }
+    }
+    slew(offsetNs);
 }
 
 /// Moves the clock onto the second. On the CM5's PHY a step is a read and a
@@ -316,7 +347,7 @@ void ReferenceLoop::step(int64_t offsetNs) {
     // A refusal leaves everything as it was, and the next edge asks again.
     if (!input_.stepClock(stepShortfallNs_ - offsetNs)) return;
     search_.stepped = true;
-    search_.slewedFrom.reset();
+    search_.slew.reset();
     search_.lastEdge.reset();
     // After it and not before: the CM5's driver writes the time into the
     // register that says whether the frequency is in force, and clears that.
@@ -325,17 +356,18 @@ void ReferenceLoop::step(int64_t offsetNs) {
 
 /// Moves the clock by running it faster or slower until the next edge.
 void ReferenceLoop::slew(int64_t offsetNs) {
-    command(frequency() - static_cast<double>(offsetNs));
+    const int64_t nsPerSecond = offsetNs / search_.longestGap;
+    command(frequency() - static_cast<double>(nsPerSecond));
     // At the end of its range the clock gets nearer more slowly than it was
     // asked to, and that says nothing about its frequency.
-    search_.slewedFrom.reset();
-    if (std::llround(phasePull()) == -offsetNs) search_.slewedFrom = offsetNs;
+    search_.slew.reset();
+    if (std::llround(phasePull()) == -nsPerSecond) search_.slew = Slew{offsetNs, nsPerSecond};
 }
 
 /// The next two edges are to be a second of this frequency and nothing else.
 void ReferenceLoop::measureAgain() {
     search_.lastEdge.reset();
-    search_.slewedFrom.reset();
+    search_.slew.reset();
     if (phasePull() != 0) command(frequency());
 }
 
