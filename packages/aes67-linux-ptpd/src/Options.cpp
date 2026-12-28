@@ -14,6 +14,7 @@ void usage() {
                  "                  [--phc /dev/ptpN] [--reference]\n"
                  "                  [--reference-channel N] [--reference-pin N]\n"
                  "                  [--tx-timeout-ms N]\n"
+                 "                  [--ingress-latency NS] [--egress-latency NS]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
                  "profiles: aes67, aes67-tight, default1588, gptp\n"
@@ -61,6 +62,12 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
         } else if (option == "--tx-timeout-ms") {
             if (!needInt(argc, argv, i, 1, 1000)) return CommandLineResult::Bad;
             out.config.txTimeoutMs = static_cast<int>(number);
+        } else if (option == "--ingress-latency") {
+            if (!needInt(argc, argv, i, -1000000, 1000000)) return CommandLineResult::Bad;
+            out.config.ingressLatencyNs = number;
+        } else if (option == "--egress-latency") {
+            if (!needInt(argc, argv, i, -1000000, 1000000)) return CommandLineResult::Bad;
+            out.config.egressLatencyNs = number;
         } else if (option == "--interface") {
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
             out.config.interfaceName = value;

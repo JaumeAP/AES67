@@ -168,6 +168,18 @@ TEST_CASE("The Wait For A Transmit Timestamp Has Bounds") {
     CHECK(parse({"--tx-timeout-ms", "1001"}, cli) == CommandLineResult::Bad);
 }
 
+TEST_CASE("The Latencies Are Nanoseconds And Not Mixed Up") {
+    CommandLine cli;
+    CHECK(cli.config.ingressLatencyNs == 0);
+    CHECK(cli.config.egressLatencyNs == 0);
+    REQUIRE(parse({"--ingress-latency", "265", "--egress-latency", "-7"}, cli) ==
+            CommandLineResult::Ok);
+    CHECK(cli.config.ingressLatencyNs == 265);
+    CHECK(cli.config.egressLatencyNs == -7);
+    CHECK(parse({"--ingress-latency", "1000001"}, cli) == CommandLineResult::Bad);
+    CHECK(parse({"--egress-latency", "2us"}, cli) == CommandLineResult::Bad);
+}
+
 TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {
     CommandLine cli;
 

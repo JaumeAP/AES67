@@ -36,6 +36,13 @@ void advance(Clock::time_point& deadline, std::chrono::nanoseconds period, Clock
     if (deadline < now) deadline = now + period;
 }
 
+/// A stamp as it would have been at the wire (IEEE 1588-2008 sec 7.3.4.2): the
+/// egress latency is added to when a message left, the ingress latency taken
+/// from when one arrived.
+uint64_t moved(uint64_t stampNs, int64_t byNs) {
+    return stampNs + static_cast<uint64_t>(byNs);
+}
+
 unsigned long long printable(uint64_t count) { return static_cast<unsigned long long>(count); }
 
 }  // namespace
@@ -127,7 +134,8 @@ void Grandmaster::sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs) {
     uint8_t followUp[kFollowUpSize];
     const size_t length =
         buildFollowUp(followUp, sizeof(followUp), port_, sequenceId,
-                      profile_->settings.logSyncInterval, transmitTimeNs);
+                      profile_->settings.logSyncInterval,
+                      moved(transmitTimeNs, config_.egressLatencyNs));
     std::string error;
     if (!transport_.sendGeneral(followUp, length, error)) {
         std::fprintf(stderr, "[ptpd] follow_up: %s\n", error.c_str());
@@ -212,7 +220,7 @@ void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs
     const size_t length =
         buildDelayResp(response, sizeof(response), port_, header.sourcePortIdentity,
                        header.sequenceId, profile_->settings.logMinDelayReqInterval,
-                       receiveTimeNs, header.correctionField);
+                       moved(receiveTimeNs, -config_.ingressLatencyNs), header.correctionField);
 
     std::string error;
     if (!transport_.sendGeneral(response, length, error)) {

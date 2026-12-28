@@ -28,6 +28,11 @@ struct GrandmasterConfig {
     /// How long to wait for the time a Sync left. The NIC of most machines
     /// answers at once; the CM5's, over a slow bus, takes its time.
     int txTimeoutMs = 200;
+    /// How long a message is between the wire and the place where it is
+    /// stamped, coming in and going out (IEEE 1588-2008 sec 7.3.4.2). A
+    /// constant of the hardware; zero leaves the timestamps as they are.
+    int64_t ingressLatencyNs = 0;
+    int64_t egressLatencyNs = 0;
     bool verbose = false;
 };
 

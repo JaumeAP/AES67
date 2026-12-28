@@ -136,6 +136,24 @@ TEST_CASE("A Delay_Resp says when the request arrived") {
     CHECK(std::memcmp(response->bytes.data() + 44, kSlave.id.data(), 8) == 0);
 }
 
+TEST_CASE("Latencies move the stamps to the wire") {
+    // sec 7.3.4.2: egressTimestamp = measured + egressLatency,
+    // ingressTimestamp = measured - ingressLatency.
+    GrandmasterConfig config;
+    config.ingressLatencyNs = 265;
+    config.egressLatencyNs = 40;
+    Bench bench(config);
+    REQUIRE(bench.start());
+    bench.run(500);
+    const uint64_t arrived = bench.clock.nowNs;
+    bench.net.deliver(Channel::Event, request(PTPMessageType::Delay_Req, 1));
+    bench.run(5);
+    CHECK(timestampOf(bench.net.last(PTPMessageType::Delay_Resp)->bytes) == arrived - 265);
+
+    const FakeTransport::Sent* followUp = bench.net.last(PTPMessageType::Follow_Up);
+    CHECK(timestampOf(followUp->bytes) % 1000000 == 40);
+}
+
 TEST_CASE("A request the hardware did not stamp is not answered with another clock") {
     // linuxptp 4 sends PTP 2.1, which the PHY of a Compute Module 5 does not
     // recognise.
