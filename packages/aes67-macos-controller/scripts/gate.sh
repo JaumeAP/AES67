@@ -29,7 +29,7 @@ fi
 mkdir -p build
 
 echo "==> App"
-if ! ./build.sh --force > build/build.log 2>&1; then
+if ! ./build.sh > build/build.log 2>&1; then
   tail -20 build/build.log >&2
   echo "FAIL: build.sh" >&2
   exit 1

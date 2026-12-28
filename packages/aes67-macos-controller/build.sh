@@ -15,26 +15,12 @@ set -e
 
 cd "$(dirname "$0")"
 
-FORCE=0
-if [ "$1" = "--force" ]; then
-    FORCE=1
-fi
-
 MANAGER=../aes67-macos-manager
 DRIVER=../aes67-macos-driver
 # Where the driver package's libraries are. CMake passes its own binary
 # directory; the fallback is that package's build/, which is what its own gate
 # fills.
 DRIVER_BUILD="${AES67_DRIVER_BUILD_DIR:-$DRIVER/build}"
-
-BINARY="AES67Controller.app/Contents/MacOS/AES67Controller"
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find . "$MANAGER/Models" "$MANAGER/Views" -name '*.swift' -newer "$BINARY" 2>/dev/null)
-    if [ -z "$CHANGED" ]; then
-        echo "AES67 Controller: Up to date"
-        exit 0
-    fi
-fi
 
 LIBS=(
   "$DRIVER_BUILD/libaes67_net.a"
@@ -68,6 +54,7 @@ swiftc -o AES67Controller \
   "$MANAGER/Models/NmosResources.swift" \
   "$MANAGER/Models/NmosController.swift" \
   "$MANAGER/Models/SessionList.swift" \
+  "$MANAGER/Models/SDPLines.swift" \
   "$MANAGER/Views/RoutingMatrixView.swift" \
   "$MANAGER/Views/NoticeView.swift" \
   Models/DiscoveryService.swift \

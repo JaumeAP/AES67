@@ -189,35 +189,15 @@ size_t SDPParser::chooseMedia(const SDPSession& base, const Sections& sections) 
     return second.value_or(0);
 }
 
-std::vector<std::string> SDPParser::streamLines(const std::string& sdp) {
-    Sections sections = splitSections(sdp);
-    if (!sections.audio.empty()) {
-        SDPSession base;
-        (void)readLines(sections.session, base);
-        const auto& chosen = sections.audio[chooseMedia(base, sections)];
-        sections.session.insert(sections.session.end(), chosen.begin(), chosen.end());
-    }
-    return std::move(sections.session);
-}
-
-std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
-    const auto refuse = [&sdp, refusal](const std::string& why) {
-        if (refusal != nullptr) *refusal = why;
-        logRefusal(sdp, why);
-        return std::nullopt;
-    };
-
-    const Sections sections = splitSections(sdp);
+SDPSession SDPParser::readSections(const Sections& sections, std::string& malformed) {
     SDPSession session;
-    std::string malformed = readLines(sections.session, session);
-    if (!malformed.empty()) return refuse(malformed);
-
-    // Without an audio media everything the stream is made of is still this
-    // struct's defaults, which nobody described.
-    if (sections.audio.empty()) return refuse("no audio media (m=audio)");
-
-    malformed = readLines(sections.audio[chooseMedia(session, sections)], session);
-    if (!malformed.empty()) return refuse(malformed);
+    session.port = 0;  // the default is a port nobody has announced
+    malformed = readLines(sections.session, session);
+    if (!sections.audio.empty()) {
+        const std::string ofMedia =
+            readLines(sections.audio[chooseMedia(session, sections)], session);
+        if (malformed.empty()) malformed = ofMedia;
+    }
 
     // Only incl names a source; excl lists who is not to be heard. Asked here,
     // because a filter can come before the address it has to be about.
@@ -228,6 +208,29 @@ std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::st
         session.sourceAddress = *named;
         break;
     }
+    return session;
+}
+
+SDPSession SDPParser::parseReadable(const std::string& sdp) {
+    std::string malformed;
+    return readSections(splitSections(sdp), malformed);
+}
+
+std::optional<SDPSession> SDPParser::parseString(const std::string& sdp, std::string* refusal) {
+    const auto refuse = [&sdp, refusal](const std::string& why) {
+        if (refusal != nullptr) *refusal = why;
+        logRefusal(sdp, why);
+        return std::nullopt;
+    };
+
+    const Sections sections = splitSections(sdp);
+    std::string malformed;
+    SDPSession session = readSections(sections, malformed);
+    if (!malformed.empty()) return refuse(malformed);
+
+    // Without an audio media everything the stream is made of is still this
+    // struct's defaults, which nobody described.
+    if (sections.audio.empty()) return refuse("no audio media (m=audio)");
 
     const auto errors = session.getValidationErrors();
     if (!errors.empty()) return refuse(printable(errors.front()));
@@ -348,6 +351,10 @@ bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
 bool SDPParser::parseConnectionLine(const std::string& line, SDPSession& session) {
     // Format: c=<nettype> <addrtype> <connection-address>
     // Example: c=IN IP4 239.69.83.171/32
+    //
+    // Empty when it cannot be read, and not what an earlier line said: that
+    // one is not where this stream is. See parseReadable().
+    session.connectionAddress.clear();
     const auto parts = fieldsOf(line);
     if (parts.size() != 3) {
         return false;
@@ -403,11 +410,6 @@ bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     // Format: m=<media> <port> <proto> <fmt> ...
     // Example: m=audio 5004 RTP/AVP 96
     const auto parts = fieldsOf(line);
-    if (parts.size() < 4) {
-        return false;
-    }
-
-    session.mediaType = parts[0];
 
     // Both of these narrow -- port into uint16_t, payloadType into uint8_t --
     // and an unchecked assignment is a silent reduction modulo the width:
@@ -416,10 +418,11 @@ bool SDPParser::parseMediaLine(const std::string& line, SDPSession& session) {
     //
     // The port may be <port>/<number of ports> (RFC 4566 sec 5.14): several
     // streams on consecutive ports, of which this takes the first.
-    const auto port = mediaPort(parts[1]);
-    if (!port) return false;
-    session.port = *port;
+    const auto port = parts.size() > 1 ? mediaPort(parts[1]) : std::nullopt;
+    session.port = port.value_or(0);
+    if (!port || parts.size() < 4) return false;
 
+    session.mediaType = parts[0];
     session.transport = parts[2];
 
     const auto payloadType = parseDecimal(parts[3], 127); // RFC 3550 sec 5.1

@@ -57,7 +57,7 @@ source:
 
 ```bash
 cd ../aes67-macos-driver && cmake -S . -B build && cmake --build build   # once
-cd ../aes67-macos-controller && ./build.sh --force
+cd ../aes67-macos-controller && ./build.sh
 open AES67Controller.app
 ```
 

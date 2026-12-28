@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(aes67_macos_manager LANGUAGES NONE)
 
-# The SwiftUI manager app: the thing a person double-clicks. It installs the
-# driver, the PTP daemon and the daemon's LaunchDaemon plist, which it carries
-# as resources, so it is how the rest of the macOS half reaches the system.
+# The SwiftUI manager app: the thing a person double-clicks. It carries the
+# driver, the PTP daemon and the daemon's LaunchDaemon plist. It copies the
+# driver into the system and registers the daemon, which macOS runs from inside
+# the app, so it is how the rest of the macOS half reaches the system.
 #
 # It was a directory inside packages/aes67-macos-driver until it was not. The
 # two are one delivery and two programs: an AudioServerPlugIn that coreaudiod
@@ -50,7 +51,7 @@ endif()
 # The installer: the program the image holds. It carries the Manager and the
 # Controller inside its own bundle, so it has to be built after both.
 add_custom_target(InstallerApp ALL
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/build-installer.sh --force
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/build-installer.sh
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Building AES67 Install (SwiftUI)"
     VERBATIM
@@ -83,8 +84,8 @@ if(BUILD_TESTS)
 endif()
 
 # Disk image, explicit only: not part of ALL. This is the whole delivery -- the
-# app installs the driver, the daemon and the LaunchDaemon itself, so there is
-# no package to build and no installer to run.
+# app installs the driver and registers the daemon itself, so there is no
+# package to build.
 add_custom_target(dmg
     COMMAND ${CMAKE_COMMAND} -E env AES67_BUILD_DIR=${AES67_MACOS_DRIVER_BUILD_DIR}
             ${CMAKE_CURRENT_SOURCE_DIR}/build-dmg.sh
@@ -95,9 +96,8 @@ add_custom_target(dmg
 )
 
 # The image carries the Controller too, so it has to be built first when this
-# build knows about it. Standalone there is no such target and build-dmg.sh
-# says what it could not find, the same way it does for the driver's
-# artifacts.
+# build knows about it. Standalone there is no such target, and build-dmg.sh
+# makes no image if it does not find one that was built before.
 if(TARGET ControllerApp)
     add_dependencies(dmg ControllerApp)
 endif()

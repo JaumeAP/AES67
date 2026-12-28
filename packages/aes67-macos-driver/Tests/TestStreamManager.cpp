@@ -7,6 +7,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/StreamManager.h"
 #include "NetworkEngine/PTP/PTPClock.h"
 #include "NetworkEngine/StreamConfig.h"
@@ -16,6 +17,7 @@
 #include "support/ConfigFile.h"
 #include "support/ManagerFixture.h"
 #include "support/PortHolder.h"
+#include "support/SapPacket.h"
 #include "support/SdpFixture.h"
 #include <algorithm>
 #include <cstdlib>
@@ -583,6 +585,55 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
     // One that has a name keeps it.
     CHECK(fixture.manager.getStreamInfo(
               fixture.manager.addStream(createTestSDP("Cam1", 5004, 2, 48000)))->name == "Cam1");
+}
+
+TEST_CASE("A Session Heard Over SAP Is Taken Or Refused By The PTP Domain It States") {
+    // From the datagram to a stream made with the domain that is listed. Nobody
+    // makes that stream from the list yet: what the Manager's Add button adds
+    // stays in the Manager (docs/deferred-findings.md).
+    const auto listed = [](const std::string& clock) {
+        const std::string packet = TestSupport::sapPacket(
+            7, "v=0\r\no=- 77 1 IN IP4 127.0.0.1\r\ns=Stage\r\nc=IN IP4 239.69.1.1/32\r\n"
+               "t=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n" + clock);
+        SAPAnnouncement heard =
+            SAPListener::parseAnnouncement(packet.data(), packet.size(), "127.0.0.1");
+        heard.lastSeen = std::chrono::steady_clock::now();
+        SessionDirectory directory;
+        offerAnnouncement(directory, heard);
+        REQUIRE(directory.size() == 1);
+        const DiscoveredSessionEntry entry = directory.sessions().front();
+        SDPSession wanted = createTestSDP(entry.sessionName);
+        wanted.connectionAddress = entry.multicastAddress;
+        wanted.ptpDomain = entry.ptpDomain;
+        return wanted;
+    };
+    const std::string clock = "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56";
+    const SDPSession onFive = listed(clock + ":5\r\n");
+    const SDPSession onNone = listed("");
+    const SDPSession onUnsaid = listed(clock + "\r\n");
+
+    TestSupport::ManagerFixture fixture;
+    std::string why;
+    SUBCASE("a profile that fixes the domain") {
+        fixture.manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
+        CHECK_FALSE(fixture.manager.canAddStream(onFive, false, &why));
+        CHECK(why.find("PTP domain 5 not permitted") != std::string::npos);
+        CHECK(why.find("fixed at 0") != std::string::npos);
+    }
+    SUBCASE("a profile that does not, and an installation that wants a lock") {
+        fixture.manager.setCompatibilityProfile(CompatibilityProfileKind::RAVENNA);
+        CHECK(fixture.manager.canAddStream(onFive, false, &why));
+        fixture.manager.setPTPEnabled(true);
+        fixture.manager.setRequirePTPLock(true);
+        CHECK_FALSE(fixture.manager.canAddStream(onFive, false, &why));
+        CHECK(why.find("PTP clock for domain 5 is not locked") != std::string::npos);
+        // One that states no domain waits for the lock of domain 0, as before.
+        CHECK_FALSE(fixture.manager.canAddStream(onNone, false, &why));
+        CHECK(why.find("PTP clock for domain 0 is not locked") != std::string::npos);
+        fixture.manager.setRequirePTPLock(false);
+    }
+    CHECK(fixture.manager.canAddStream(onNone, false, &why));
+    CHECK(fixture.manager.canAddStream(onUnsaid, false, &why));
 }
 
 TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {
