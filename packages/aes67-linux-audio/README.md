@@ -176,13 +176,34 @@ What the resampler does to a signal, by `Tests/TestResampler.cpp`:
 | THD+N, 20 Hz to 20 kHz | -150 dB, which is the rounding of the floats around it |
 | THD+N, 44.1 to 48 kHz and back | -150 dB |
 | Pass band to 20 kHz at 48 kHz | flat within 0.0001 dB |
-| THD+N, 1 kHz, with the loop at work on a clock 100 ppm off | -150 dB |
+
+With the loop at work the ratio moves a little, and how much depends on what it
+has to go by. THD+N of 1 kHz in simulated time, the worst tenth of a second of
+the eleventh and twelfth minute, with periods of 256, by
+`Tests/TestStreams.cpp`:
+
+| Packets | Clocks apart | Card's thread | |
+|---|---|---|---|
+| 1 ms | 100 ppm | on time | -151 dB |
+| 1 ms | 100 ppm | up to 0.5 ms late | -150 dB |
+| 1 ms | 3 ppm | on time | -132 dB |
+| 4 ms | 100 ppm | on time | -144 dB |
+
+The clocks that are nearly alike are the hard case: packet and period then slip
+past each other once in two minutes, and the loop takes that for drift. Until it
+has settled it is worse as well: with packets of 1 ms at 100 ppm, -119 dB in the
+second minute, and from the fifth on -147 or better.
 
 The loop finds a drift slowly and on purpose, as every change of the ratio is a
 change of pitch: most of it within twenty seconds of the start, the rest over
 minutes. In six simulated hours at up to 200 ppm either way the ring stays
 within one packet of its level (`Tests/TestRateLoop.cpp`), and the shared
-receiver's emergency brake, `RingGuard`, never has to act.
+receiver's emergency brake, `RingGuard`, never has to act. When a clock steps,
+the loop is quicker the further the level has gone. A step of 200 ppm at once,
+with packets of 1 ms or 0.125 and `"period": 64`, moves the ring by 80 frames of
+the 192 it has to spare, and interrupts nothing even when the thread is 2 ms
+late. Packets of 4 ms leave less to spare: there such a step can interrupt what
+is playing, once.
 
 ### Latency
 
@@ -196,7 +217,7 @@ before it is heard. In frames, from card in to card out, for packets of 48:
 | Playback: one packet and 4 ms in the ring, and the card's buffer | 1008 | 2288 |
 | Two resamplers | 128 | 128 |
 | Together, at 48 kHz | 43 ms | 96 ms |
-| Measured on snd-aloop | 46 ms | 100 ms |
+| Measured on snd-aloop, with the filter of 96 taps there was before, 0.7 ms less for the two | 46 ms | 100 ms |
 
 `"period": 64` brings the default down to a quarter for the card's share, for
 hardware and a kernel that keep up with it. The ring's part does not go below
