@@ -1,6 +1,7 @@
 #include "PTPPeerObserver.h"
 #include "NetworkEngine/MulticastRejoiner.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
+#include "NetworkEngine/PTP/PTPProtocolTypes.h"
 #include "NetworkEngine/SelectWait.h"
 
 #include <arpa/inet.h>
@@ -165,7 +166,7 @@ private:
 
 public:
     void deliverMessage(const uint8_t* data, size_t length, const std::string& sourceIp) {
-        if (length < 34) return; // shorter than a PTP header — ignore
+        if (length < kPtpHeaderSize) return;
 
         const uint8_t messageType = data[0] & 0x0F;
         const int domain = data[4];

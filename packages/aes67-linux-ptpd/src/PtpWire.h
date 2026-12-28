@@ -17,6 +17,7 @@
 //
 #pragma once
 
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
 #include <cstddef>
@@ -76,7 +77,7 @@ struct AnnounceDataset {
 /// What every message this daemon sends has in common.
 struct PortContext {
     PTPClockIdentity clockIdentity;
-    uint16_t portNumber = 1;
+    uint16_t portNumber = kMasterCapablePortNumber;
     uint8_t domainNumber = 0;
     uint8_t majorSdoId = 0;
 };
@@ -87,7 +88,8 @@ struct PortContext {
 bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out);
 
 /// Whether a message is for this port to read: of its domain, of its profile
-/// (ptpIsForMasterOf) and not of its own clock.
+/// (ptpIsForMasterOf) and not of its own clock, whatever the port: a slave on
+/// this interface has the same one and is not served (README.md, "Running it").
 bool isForPort(const PTPHeader& header, const PortContext& port);
 
 /// The requesting port identity of a Delay_Req is its source port identity,
