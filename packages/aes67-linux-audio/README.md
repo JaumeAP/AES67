@@ -156,6 +156,7 @@ That folder is a library of its own, `aes67_resampler`, in standard C++ with no
 dependencies. Another CMake program takes it, and nothing else, with:
 
 ```cmake
+include(FetchContent)
 FetchContent_Declare(aes67_resampler
     GIT_REPOSITORY https://github.com/JaumeAP/AES67-macOS-Linux
     GIT_TAG        <commit>
