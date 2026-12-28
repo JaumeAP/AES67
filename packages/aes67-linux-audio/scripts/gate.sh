@@ -65,7 +65,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
       --inline-suppr --std=c++20 --language=c++ -U AES67_PROFILES_LOG_HEADER \
       --suppress=missingInclude --suppress=missingIncludeSystem \
       --suppress=normalCheckLevelMaxBranches \
-      -I src src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
+      -I src -I src/resampler src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
     echo "SKIP: no cppcheck found"
   fi
