@@ -12,7 +12,7 @@ the service around them.
 
 ## Installing
 
-Each [release](https://github.com/JaumeAP/AES67/releases) from 0.1.4 on carries a
+Each [release](https://github.com/JaumeAP/AES67-macOS-Linux/releases) from 0.1.4 on carries a
 `.deb` for arm64 and one for amd64, built inside Debian 12, beside the disk image
 for macOS. Between releases, each run of the `linux-audio` workflow keeps both for
 90 days, as the zip files `aes67-audiod-arm64` and `aes67-audiod-amd64`; their
@@ -32,8 +32,8 @@ not start either.
 To build it instead:
 
     sudo apt install build-essential cmake git libasound2-dev
-    git clone --recursive https://github.com/JaumeAP/AES67.git
-    cd AES67/packages/aes67-linux-audio
+    git clone --recursive https://github.com/JaumeAP/AES67-macOS-Linux.git
+    cd AES67-macOS-Linux/packages/aes67-linux-audio
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j
     sudo cmake --install build --component audiod
@@ -157,10 +157,27 @@ right in small steps, about one a minute.
 A sound card has a crystal of its own, and no two agree. At 100 ppm apart, 48
 kHz gains or loses 4.8 samples a second, and sooner or later any buffer between
 them is full or empty. So every stream goes through a resampler whose ratio
-follows the difference: `src/Resampler` (a windowed sinc, 96 taps, in
-polyphase) steered by `src/RateLoop` (a slow proportional and integral loop on
-how much waits between the network and the card). One for each stream and not
-one for the card, because two senders may follow two clocks.
+follows the difference: `src/resampler/Resampler` (a windowed sinc, 96 taps, in
+polyphase) steered by `src/resampler/RateLoop` (a slow proportional and
+integral loop on how much waits between the network and the card). One for each
+stream and not one for the card, because two senders may follow two clocks.
+
+That folder is a library of its own, `aes67_resampler`, in standard C++ with no
+dependencies. Another CMake program takes it, and nothing else, with:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(aes67_resampler
+    GIT_REPOSITORY https://github.com/JaumeAP/AES67-macOS-Linux
+    GIT_TAG        <commit>
+    GIT_SUBMODULES ""
+    SOURCE_SUBDIR  packages/aes67-linux-audio/src/resampler)
+FetchContent_MakeAvailable(aes67_resampler)
+target_link_libraries(my_program PRIVATE aes67_resampler)
+```
+
+It is built as Release where no build type is given; the inner loops get `-O3`
+in Release and RelWithDebInfo only.
 
 What the resampler does to a signal, by `Tests/TestResampler.cpp`:
 

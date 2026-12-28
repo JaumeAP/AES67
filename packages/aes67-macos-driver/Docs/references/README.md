@@ -8,11 +8,8 @@ to the original publisher (Dolby Laboratories).
 **The PDFs are no longer here.** They were kept locally until this repository
 was made public, which they cannot be part of: they are Dolby's manuals and
 publishing them would be redistributing them. They were removed from the
-history, not just from the tip, and they live in the private
-`JaumeAP/IAB_Render-` under `docs/dolby/`, indexed in its
-`docs/REFERENCES.md`. Every entry below still names the file, because that is
-what it is called there, and links Dolby's own copy where there is a public
-one.
+history, not just from the tip. Every entry below still names the file, and
+links Dolby's own copy where there is a public one.
 
 Each entry keeps its section numbers, so a claim can be checked against the
 manual without this file having to hold it.

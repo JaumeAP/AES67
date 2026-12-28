@@ -142,8 +142,8 @@ do if you are changing anything.
 ## Building on the Pi
 
     sudo apt install build-essential cmake git uuid-dev
-    git clone --recursive https://github.com/JaumeAP/AES67.git
-    cd AES67/packages/aes67-linux-ptpd
+    git clone --recursive https://github.com/JaumeAP/AES67-macOS-Linux.git
+    cd AES67-macOS-Linux/packages/aes67-linux-ptpd
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j
     sudo cmake --install build

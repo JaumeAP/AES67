@@ -545,13 +545,17 @@ std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
 }
 
 void PTPClockManager::removeClock(int domain) {
-    std::lock_guard<std::mutex> lock(clocksMutex_);
-
-    auto it = clocks_.find(domain);
-    if (it != clocks_.end()) {
-        it->second->stop();
+    std::shared_ptr<PTPClock> clock;
+    {
+        std::lock_guard<std::mutex> lock(clocksMutex_);
+        const auto it = clocks_.find(domain);
+        if (it == clocks_.end()) return;
+        clock = std::move(it->second);
         clocks_.erase(it);
     }
+    // Joins its threads, so without the lock: whoever asks about another clock
+    // would wait for them.
+    clock->stop();
 }
 
 std::vector<int> PTPClockManager::getActiveDomains() const {

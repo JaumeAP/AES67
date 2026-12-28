@@ -19,6 +19,7 @@
 #include "doctest.h"
 
 #include "support/PtpMessages.h"
+#include "support/WaitFor.h"
 
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
@@ -60,26 +61,19 @@ uint64_t systemNs() {
                                      .count());
 }
 
+/// The shared one, in the milliseconds this suite counts in.
 template <typename Predicate>
 bool waitFor(Predicate&& done, int milliseconds) {
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return done();
+    return TestSupport::waitFor(done, std::chrono::milliseconds(milliseconds));
 }
 
 /// Hands the slave the parent's Announce every 20 ms for a while.
 void keepAnnouncing(PTPSlave& slave, int milliseconds) {
-    waitFor(
-        [&] {
-            deliverGeneral(slave, announce(kParent, 6));
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            return false;
-        },
-        milliseconds);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    while (std::chrono::steady_clock::now() < end) {
+        deliverGeneral(slave, announce(kParent, 6));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 int delayReqsSent(const PTPSlave& slave) {
@@ -658,15 +652,14 @@ TEST_CASE("What the master hears of another one is not late, however long it has
 
     const Message competitor = announce(kParent, 6, 10);
     uint16_t sequence = 0;
-    waitFor(
-        [&] {
-            ++sequence;
-            station.send(sync(kParent, sequence), true);
-            station.send(followUp(kParent, sequence, 1000000000ULL), false);
-            if (sequence % 8 == 0) station.send(competitor, false);
-            return false;
-        },
-        2000);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < end) {
+        ++sequence;
+        station.send(sync(kParent, sequence), true);
+        station.send(followUp(kParent, sequence, 1000000000ULL), false);
+        if (sequence % 8 == 0) station.send(competitor, false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     REQUIRE(sequence > 500);
     REQUIRE(master.currentCompetitor().has_value());
 

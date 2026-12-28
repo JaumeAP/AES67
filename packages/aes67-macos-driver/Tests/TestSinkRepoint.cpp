@@ -52,17 +52,16 @@ TEST_CASE("A Followed Sink Keeps Its Routes, Interface And Buffer Depth") {
     PersistedStreamConfig config = StreamConfigManager::createConfig(saved, mapping);
     config.jitterBufferDepth = 512;
     config.networkInterface = "lo0";
-    REQUIRE(StreamConfigManager().saveConfig({config}));
 
     // As a version without the list of filters wrote it.
-    std::string text = file.text();
+    std::string text = StreamConfigManager::toJSON({config});
     const std::string field = "\"sourceFilters\": [],";
     REQUIRE(text.find(field) != std::string::npos);
     text.erase(text.find(field), field.size());
     file.write(text);
 
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     REQUIRE(restored.manager.getActiveStreams().size() == 1);
     const StreamID id = restored.manager.getActiveStreams().front().id;
 
@@ -264,6 +263,7 @@ TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
     second.connectionAddress = "239.69.6.2";
     {
         ManagerFixture fixture;
+        fixture.manager.loadSavedStreams();   // none: what comes next is saved
         const StreamID id = fixture.manager.addStream(first);
         REQUIRE_FALSE(id.isNull());
         REQUIRE(fixture.manager.repointReceiveStream(id, second));
@@ -276,7 +276,7 @@ TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
 
     // And after a restart.
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(follow(restored,first) == 0);
     second.connectionAddress = "239.69.6.4";
     CHECK(follow(restored,second) == 1);
@@ -300,6 +300,7 @@ TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Resta
     };
     {
         ManagerFixture fixture;
+        fixture.manager.loadSavedStreams();   // none: what comes next is saved
         const StreamID id = fixture.manager.addStream(announced);
         REQUIRE_FALSE(id.isNull());
         SDPSession wanted = announced;
@@ -311,7 +312,7 @@ TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Resta
         CHECK(source(fixture) == "192.168.1.61");
     }
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(follow(restored,announced) == 0);
     announced.setDestination("239.69.6.2");
     CHECK(follow(restored,announced) == 1);
@@ -499,6 +500,21 @@ TEST_CASE("A Sink Pointed At An Address Alone Stays There While Its Old Sender R
     SDPSession moved = mixSession(1);
     moved.connectionAddress = "239.69.6.9";
     CHECK(follow(fixture, moved) == 1);
+}
+
+TEST_CASE("What Somebody Chose Holds When The Sink Follows The Session They Chose") {
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const StreamID id = fixture.manager.addStream(mixSession(1));
+    REQUIRE(fixture.manager.followAnnounced({mixSession(1), mixSession(5)}) == 0);
+    REQUIRE(fixture.manager.repointReceiveStream(id, mixSession(5)));
+    SDPSession moved = mixSession(5);
+    moved.connectionAddress = "239.69.6.8";
+    CHECK(fixture.manager.followAnnounced({mixSession(1), moved}) == 1);
+    // The chosen one ends, and what it was taken from is not what was wanted.
+    CHECK(fixture.manager.followAnnounced({mixSession(1)}) == 0);
+    CHECK(fixture.manager.followAnnounced({mixSession(1), mixSession(2)}) == 1);
+    CHECK(fixture.manager.getStreamInfo(id)->multicast.ip == "239.69.6.2");
 }
 
 TEST_CASE("A Gap In What This Host Hears Moves No Sink") {

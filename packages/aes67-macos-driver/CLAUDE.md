@@ -62,8 +62,7 @@ sub-items are numbered too (e.g. `3.1`, `3.2`), never dashes/bullets.
 
 ## Workflow skills (user scope)
 
-These rules live in the `session-rules` plugin, installed at user scope as
-`session-rules@jaumeap` from the `jaumeap` marketplace (repo `JaumeAP/claude-plugins`), not
+These rules live in the `session-rules` plugin, installed at user scope, not
 in this repo — they are identical across every one of my repos, so they are installed once
 instead of vendored per project. Pointers only, not summaries; each skill is the authority
 on its own topic:

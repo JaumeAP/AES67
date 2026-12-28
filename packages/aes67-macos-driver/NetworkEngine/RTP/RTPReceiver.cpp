@@ -151,6 +151,16 @@ bool RTPReceiver::start() {
         return false;
     }
 
+    try {
+        return openAndRun();
+    } catch (const std::exception& e) {
+        stop();   // it may have its socket, and one of its threads
+        AES67_LOGF("RTPReceiver::start: %s (stream=%s)", e.what(), sdp_.sessionName.c_str());
+        return false;
+    }
+}
+
+bool RTPReceiver::openAndRun() {
     // Open RTP receiver socket, optionally bound to a specific interface
     const char* ifaceIP = resolvedInterfaceIP_.empty() ? nullptr : resolvedInterfaceIP_.c_str();
     if (!rtpSocket_.openReceiver(sdp_.connectionAddress.c_str(), sdp_.port, ifaceIP)) {
@@ -200,7 +210,8 @@ bool RTPReceiver::start() {
 }
 
 void RTPReceiver::stop() {
-    if (!running_) {
+    // Without a thread, the socket may be open: openAndRun() threw.
+    if (!running_ && !rtpSocket_.isOpen()) {
         return;
     }
 
@@ -273,28 +284,6 @@ SinkAudio RTPReceiver::audio() const {
     const auto lastPacket = at(lastPacketTimeNs_);
     const auto listeningSince = at(listeningSinceNs_);
     return SinkAudio::at(std::chrono::steady_clock::now(), listeningSince, lastPacket);
-}
-
-bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
-    // Every channel this would write to has to be one the device has, whether
-    // the mapping routes them itself or takes the block it was given.
-    if (!mappingFitsDevice(newMapping, sdp_.numChannels)) {
-        return false;
-    }
-
-    // Stop, update, restart
-    const bool wasRunning = running_;
-    if (wasRunning) {
-        stop();
-    }
-
-    mapping_ = newMapping;
-
-    if (wasRunning) {
-        return start();
-    }
-
-    return true;
 }
 
 void RTPReceiver::receiveLoop() {
@@ -595,19 +584,7 @@ void RTPReceiver::decodeL24(const uint8_t* payload, size_t payloadSize) {
 }
 
 void RTPReceiver::prepareRings() {
-    writtenChannels_.clear();
-    for (const ChannelRoute& route : mapping_.routes) {
-        if (route.deviceChannel < deviceChannels_.size() && route.streamChannel < sdp_.numChannels) {
-            writtenChannels_.push_back(route.deviceChannel);
-        }
-    }
-    if (mapping_.routes.empty()) {
-        const size_t end = mapping_.deviceChannelStart + sdp_.numChannels;
-        for (size_t channel = mapping_.deviceChannelStart;
-             end <= deviceChannels_.size() && channel < end; ++channel) {
-            writtenChannels_.push_back(channel);
-        }
-    }
+    writtenChannels_ = carriedDeviceChannels(mapping_, sdp_.numChannels);
 
     size_t capacity = 0;
     if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();

@@ -29,6 +29,11 @@ TEST_CASE("Sink Follow Match And Move") {
     CHECK(evaluateSinkFollow(stored, reRate) == SFD::Follow);
     SDPSession rePtime = stored; rePtime.ptimeUs = 125;
     CHECK(evaluateSinkFollow(stored, rePtime) == SFD::Follow);
+
+    // So does another clock, though the packets are the same.
+    SDPSession reClocked = stored; reClocked.ptpDomain = stored.ptpDomain + 1;
+    CHECK(evaluateSinkFollow(stored, reClocked) == SFD::Follow);
+    CHECK(sameTransport(stored, reClocked));
 }
 
 TEST_CASE("Sink Follow Unchanged Is No Op") {
@@ -595,6 +600,12 @@ TEST_CASE("A Session Somebody Took A Sink From By Its Address Takes It When It C
     CHECK(sink.ask(20, {sentTo(mix(1, 15), 8)}, kArriving) == 8);
     // And back: that is news too.
     CHECK(sink.ask(30, {mix(1, 25)}, kArriving) == 1);
+
+    // Another PTP clock is a change too, though the packets are the same.
+    sink.point(sentTo(mix(1), 99), {mix(1, 25)});
+    AnnouncedSession reClocked = mix(1, 35);
+    ++reClocked.ptpDomain;
+    CHECK(sink.ask(40, {reClocked}, kArriving) == 1);
 }
 
 TEST_CASE("What Somebody Chose Holds When The Session They Chose Changes") {

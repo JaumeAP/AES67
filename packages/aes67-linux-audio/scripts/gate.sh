@@ -24,6 +24,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null || {
 echo "==> Build"
 cmake --build build -j > /dev/null || { echo "FAIL: build" >&2; exit 1; }
 
+echo "==> The resampler on its own, as other programs take it"
+cmake -S src/resampler -B build/resampler-alone -DCMAKE_BUILD_TYPE=Release > /dev/null \
+    && cmake --build build/resampler-alone -j > /dev/null || {
+    echo "FAIL: the resampler does not build alone" >&2; exit 1; }
+
 echo "==> Tests"
 ctest --test-dir build --output-on-failure -R '^Audiod\.' -LE "$skipped" || {
     echo "FAIL: tests" >&2; exit 1; }
@@ -60,7 +65,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
       --inline-suppr --std=c++20 --language=c++ -U AES67_PROFILES_LOG_HEADER \
       --suppress=missingInclude --suppress=missingIncludeSystem \
       --suppress=normalCheckLevelMaxBranches \
-      -I src src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
+      -I src -I src/resampler src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
     echo "SKIP: no cppcheck found"
   fi

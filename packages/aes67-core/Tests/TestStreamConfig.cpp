@@ -9,10 +9,15 @@
 
 #include "NetworkEngine/StreamConfig.h"
 #include "Driver/SDPParser.h"
+#include "support/OwnHome.h"
 #include "support/SdpFixture.h"
+#include "support/TempFolder.h"
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <cassert>
 #include <cstring>
 
@@ -530,6 +535,326 @@ TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
     CHECK(unfiltered->sdp.sourceFilters.empty());
 
     std::cout << "PASS" << std::endl;
+}
+
+//
+// The file and what is lost of it
+//
+
+namespace {
+
+using AES67::TestSupport::OwnHome;
+using AES67::TestSupport::TempFolder;
+
+/// A manager on a file of its own, in a folder that goes with it.
+struct OwnFile {
+    TempFolder folder;
+    std::filesystem::path path{folder.path() / "streams.json"};
+    std::filesystem::path backup{folder.path() / "streams.json.bak"};
+    StreamConfigManager manager;
+
+    explicit OwnFile(const std::string& name) : folder("streamconfig-" + name) {
+        manager.setConfigPath(path.string());
+    }
+    void write(const std::string& text) const { std::ofstream(path) << text; }
+    static std::string read(const std::filesystem::path& from) {
+        std::ifstream file(from);
+        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    }
+};
+
+std::string twoStreams() {
+    return StreamConfigManager::toJSON(
+        {StreamConfigManager::createConfig(createTestSDP("One"), createTestMapping(2, 0)),
+         StreamConfigManager::createConfig(createTestSDP("Two"), createTestMapping(2, 2))});
+}
+
+} // namespace
+
+TEST_CASE("Entries are written back as they are, after the streams") {
+    const auto list = StreamConfigManager::entriesFromJSON(twoStreams());
+    REQUIRE(list.has_value());
+    CHECK(list->whole);
+    REQUIRE(list->streams.size() == 2);
+    const std::vector<std::string> kept{list->streams[1].text, "{\n      \"unknown\": 1\n    }"};
+
+    const auto again = StreamConfigManager::entriesFromJSON(
+        StreamConfigManager::toJSON({*list->streams[0].config}, kept));
+    REQUIRE(again.has_value());
+    CHECK(again->whole);
+    REQUIRE(again->streams.size() == 3);
+    CHECK(again->streams[0].config->sdp.sessionName == "One");
+    CHECK(again->streams[1].text == kept[0]);
+    CHECK(again->streams[1].config->sdp.sessionName == "Two");
+    CHECK(again->streams[2].text == kept[1]);
+    CHECK_FALSE(again->streams[2].config.has_value());
+
+    // With no stream before them, and with nothing at all.
+    CHECK(StreamConfigManager::entriesFromJSON(StreamConfigManager::toJSON({}, kept))
+              ->streams.size() == 2);
+    const auto none = StreamConfigManager::entriesFromJSON(StreamConfigManager::toJSON({}));
+    REQUIRE(none.has_value());
+    CHECK(none->whole);
+    CHECK(none->streams.empty());
+}
+
+TEST_CASE("A number out of range costs its entry and not the program") {
+    std::string text = twoStreams();
+    text.replace(text.find("\"routes\": []"), 12, "\"routes\": [99999999999, 1]");
+    const auto list = StreamConfigManager::entriesFromJSON(text);
+    REQUIRE(list.has_value());
+    REQUIRE(list->streams.size() == 2);
+    CHECK_FALSE(list->streams[0].config.has_value());
+    CHECK(list->streams[1].config.has_value());
+}
+
+TEST_CASE("A file that is no list of streams stays, with a copy, until a save") {
+    OwnFile file("corrupt");
+    CHECK(file.manager.load().status == SavedStatus::NothingSaved);
+    CHECK_FALSE(std::filesystem::exists(file.backup));
+
+    // At two starts in a row: the first may not leave the second without one.
+    file.write("{ \"streams\": [ half");
+    for (int start = 0; start < 2; ++start) {
+        CHECK(file.manager.load().status == SavedStatus::Unreadable);
+        CHECK(OwnFile::read(file.path) == "{ \"streams\": [ half");
+        CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+    }
+
+    REQUIRE(file.manager.saveConfig({}));
+    const SavedStreams none = file.manager.load();
+    CHECK(none.status == SavedStatus::Read);
+    CHECK(none.entries.empty());
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+
+    // An empty file is not one that was never written, and has nothing worth
+    // the place of that copy.
+    file.write("");
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+    CHECK(file.manager.saveConfig({}));
+}
+
+TEST_CASE("Nothing is saved over a file that nobody has read") {
+    OwnFile file("unread");
+    const std::string text = twoStreams();
+    file.write(text);
+    CHECK_FALSE(file.manager.saveConfig({}));
+    CHECK(OwnFile::read(file.path) == text);
+    CHECK(file.manager.load().entries.size() == 2);
+    CHECK(file.manager.saveConfig({}));
+
+    // Another file is another one to read.
+    file.write(text);
+    file.manager.setConfigPath(file.path.string());
+    CHECK_FALSE(file.manager.saveConfig({}));
+    CHECK(OwnFile::read(file.path) == text);
+}
+
+TEST_CASE("A damaged file is not put over the copy of a good one") {
+    OwnFile file("two-copies");
+    const std::string good = twoStreams();
+    std::ofstream(file.backup) << good;
+    file.write("{ \"streams\": [ half");
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(file.backup) == good);
+    CHECK(OwnFile::read(file.path.string() + ".damaged") == "{ \"streams\": [ half");
+
+    // Nor over one that cannot be read, which may be good.
+    std::filesystem::permissions(file.backup, std::filesystem::perms::owner_write);
+    if (std::ifstream(file.backup).is_open()) {
+        MESSAGE("SKIP: this user reads everything");
+        return;
+    }
+    file.write("{ \"streams\": [ other half");
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    std::filesystem::permissions(file.backup, std::filesystem::perms::owner_all);
+    CHECK(OwnFile::read(file.backup) == good);
+    CHECK(OwnFile::read(file.path.string() + ".damaged") == "{ \"streams\": [ other half");
+}
+
+TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
+    // A quote too many and a bracket on one line: which of them are in the
+    // string is not known, and the bracket ends the list.
+    std::string text = twoStreams();
+    text.replace(text.rfind("\"description\": \"\""), 17, "\"description\": \"5\" Mix 1]\"");
+    OwnFile file("half");
+    file.write(text);
+    const SavedStreams saved = file.manager.load();
+    CHECK(saved.status == SavedStatus::Read);
+    CHECK(saved.entries.size() == 1);
+    CHECK(OwnFile::read(file.backup) == text);
+}
+
+TEST_CASE("Nothing is written over what could be neither read nor copied") {
+    OwnFile file("unreadable");
+    file.write(twoStreams());
+    std::filesystem::permissions(file.path, std::filesystem::perms::owner_write);
+    if (std::ifstream(file.path).is_open()) {
+        MESSAGE("SKIP: this user reads everything");
+        return;
+    }
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK_FALSE(file.manager.saveConfig({}));
+
+    std::filesystem::permissions(file.path, std::filesystem::perms::owner_all);
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->size() == 2);
+
+    // Now that it can be copied, it is, and then the save goes ahead.
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.backup))->size() == 2);
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+}
+
+namespace {
+
+/// Closes the folder of a file, or opens it again. False for who writes
+/// everywhere.
+bool takesNoNewFile(const OwnFile& file, bool closed = true) {
+    using std::filesystem::perms;
+    std::filesystem::permissions(file.folder.path(), closed ? perms::owner_read | perms::owner_exec
+                                                            : perms::owner_all);
+    return !std::ofstream(file.folder.path() / "new").is_open();
+}
+
+/// The one file of `folder` whose name ends like that, or nothing.
+std::filesystem::path endingIn(const std::filesystem::path& folder, const std::string& end) {
+    std::filesystem::path found;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < end.size() || name.substr(name.size() - end.size()) != end) continue;
+        CHECK(found.empty());
+        found = entry.path();
+    }
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("In a folder that takes no new file the copies are in the home directory") {
+    const OwnHome home("streamconfig");
+    OwnFile file("closed");
+    const std::string good = twoStreams();
+    const std::string cut = good.substr(0, good.size() / 2);
+    file.manager.setConfigPath(file.path.string());
+    file.write(cut);
+    if (!takesNoNewFile(file)) {
+        MESSAGE("SKIP: this user writes everywhere");
+        return;
+    }
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    const std::filesystem::path copy = endingIn(home.settings(), "%2Fstreams.json.bak");
+    REQUIRE_FALSE(copy.empty());
+    CHECK(OwnFile::read(copy) == cut);
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+
+    // Another file of that name has its own, and neither is put over the other.
+    OwnFile other("closed-too");
+    other.manager.setConfigPath(other.path.string());
+    other.write("{ \"streams\": [ other");
+    REQUIRE(takesNoNewFile(other));
+    CHECK(other.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(copy) == cut);
+    CHECK(std::distance(std::filesystem::directory_iterator(home.settings()), {}) == 2);
+
+    // What a crash cut short is whole there, also for a start that finds the
+    // folder open again.
+    std::filesystem::path whole = copy;
+    whole.replace_extension(".whole");
+    std::ofstream(whole) << good;
+    file.write(cut);
+    CHECK(file.manager.load().entries.size() == 2);
+    takesNoNewFile(file, false);
+    file.manager.setConfigPath(file.path.string());
+    CHECK(file.manager.load().entries.size() == 2);
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+    CHECK_FALSE(std::filesystem::exists(whole));
+}
+
+TEST_CASE("A copy that is next to the file already is the one that is used") {
+    const OwnHome home("streamconfig");
+    OwnFile file("copy-there");
+    file.write("{ \"streams\": [ half");
+    std::ofstream(file.backup) << "older";
+    if (!takesNoNewFile(file)) {
+        MESSAGE("SKIP: this user writes everywhere");
+        return;
+    }
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+
+    // With a good list, or what may be one, it is left alone.
+    const std::string good = twoStreams();
+    for (const bool readable : {true, false}) {
+        CAPTURE(readable);
+        std::ofstream(file.backup) << good;
+        if (!readable) std::filesystem::permissions(file.backup, std::filesystem::perms::owner_write);
+        CHECK(file.manager.load().status == SavedStatus::Unreadable);
+        std::filesystem::permissions(file.backup, std::filesystem::perms::owner_all);
+        CHECK(OwnFile::read(file.backup) == good);
+        const std::filesystem::path copy = endingIn(home.settings(), ".bak");
+        REQUIRE_FALSE(copy.empty());
+        CHECK(OwnFile::read(copy) == "{ \"streams\": [ half");
+        std::filesystem::remove(copy);
+    }
+}
+
+TEST_CASE("A link to a file that is not there is something that is there") {
+    OwnFile file("link");
+    std::filesystem::create_symlink(file.folder.path() / "gone.json", file.path);
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+}
+
+namespace {
+
+/// A place that is no file, and that can be full.
+struct Shelf : TextStore {
+    struct Contents {
+        StoredText held;
+        bool full{false};
+    };
+    explicit Shelf(Contents& contents) : contents(contents) {}
+    StoredText read() const override { return contents.held; }
+    bool write(const std::string& text) override {
+        if (contents.full) return false;
+        contents.held = {StoredText::Status::Read, text};
+        return true;
+    }
+    Contents& contents;
+};
+
+} // namespace
+
+TEST_CASE("The streams are kept wherever the stores keep them") {
+    Shelf::Contents store;
+    Shelf::Contents backup;
+    Shelf::Contents damaged;
+    StreamConfigManager manager(std::make_unique<Shelf>(store), std::make_unique<Shelf>(backup),
+                                std::make_unique<Shelf>(damaged));
+    CHECK(manager.load().status == SavedStatus::NothingSaved);
+    REQUIRE(manager.saveConfig(
+        {StreamConfigManager::createConfig(createTestSDP("One"), createTestMapping(2, 0))}));
+    CHECK(manager.load().entries.size() == 1);
+
+    // Full: it says so, and what was there still is.
+    const std::string before = store.held.text;
+    store.full = true;
+    CHECK_FALSE(manager.saveConfig({}));
+    CHECK(store.held.text == before);
+    store.full = false;
+
+    // No room for the copy of what is not understood: nothing goes over it.
+    store.held.text = "half";
+    backup.full = true;
+    CHECK(manager.load().status == SavedStatus::Unreadable);
+    CHECK_FALSE(manager.saveConfig({}));
+    CHECK(store.held.text == "half");
+    backup.full = false;
+    CHECK(manager.saveConfig({}));
+    CHECK(backup.held.text == "half");
+    CHECK(damaged.held.text.empty());
 }
 
 //

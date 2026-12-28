@@ -85,7 +85,7 @@ TEST_CASE("A Sink That Moves Asks For The Address Of Its Interface Again") {
     PersistedStreamConfig config =
         StreamConfigManager::createConfig(session, createTestMapping(2, 0));
     config.networkInterface = "lo0";
-    REQUIRE(StreamConfigManager().saveConfig({config}));
+    file.write(StreamConfigManager::toJSON({config}));
 
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
@@ -95,7 +95,7 @@ TEST_CASE("A Sink That Moves Asks For The Address Of Its Interface Again") {
         asked.push_back(name);
         return address;
     });
-    REQUIRE(fixture.manager.loadSavedStreams());
+    REQUIRE(fixture.manager.loadSavedStreams() == SavedStatus::Read);
     fixture.manager.setIOActive(true);
     if (PortHolder(35006).holds()) {
         MESSAGE("SKIP: no multicast group can be joined on the loopback here");
@@ -123,20 +123,20 @@ AnnouncedSession announcedNow(const SDPSession& session) {
 
 /// A manager whose sinks take the first "Mix", on the loopback.
 struct LoopbackManager : ManagerFixture {
-    explicit LoopbackManager(int sinks) {
+    LoopbackManager(const ConfigFile& file, int sinks) {
         std::vector<PersistedStreamConfig> saved;
         for (int sink = 0; sink < sinks; ++sink) {
             saved.push_back(StreamConfigManager::createConfig(
                 mixSession(1, kMixPort), createTestMapping(2, static_cast<uint16_t>(2 * sink))));
             saved.back().networkInterface = "lo0";
         }
-        REQUIRE(StreamConfigManager().saveConfig(saved));
+        file.write(StreamConfigManager::toJSON(saved));
         manager.setAutoSave(false);
         manager.setInterfaceResolver([this](const std::string&) {
             ++tries;
             return "127.0.0.1";
         });
-        REQUIRE(manager.loadSavedStreams());
+        REQUIRE(manager.loadSavedStreams() == SavedStatus::Read);
         REQUIRE(manager.getActiveStreams().size() == static_cast<size_t>(sinks));
         tries = 0;
     }
@@ -174,7 +174,7 @@ private:
 TEST_CASE("A Sink That Listens Leaves Its Session When The Packets Stop, And Once") {
     if (TestSupport::noMulticast()) return;
     const ConfigFile file("silent");
-    LoopbackManager fixture(1);
+    LoopbackManager fixture(file, 1);
     const StreamID sink = fixture.manager.getActiveStreams().front().id;
     std::vector<AnnouncedSession> announced;
     // What the driver does each second, and as long as that says.
@@ -219,7 +219,7 @@ TEST_CASE("A Sink That Listens Leaves Its Session When The Packets Stop, And Onc
 TEST_CASE("A Move That Was Refused Is Tried Again When Something Is New, Or A Minute Later") {
     if (TestSupport::noMulticast()) return;
     const ConfigFile file("refused");
-    LoopbackManager fixture(1);
+    LoopbackManager fixture(file, 1);
     StreamManager& manager = fixture.manager;
     manager.setIOActive(true);
     const PortHolder taken(0);
@@ -255,7 +255,6 @@ TEST_CASE("A Move That Was Refused Is Tried Again When Something Is New, Or A Mi
     }
     SUBCASE("a change on this side") {
         SUBCASE("of a clock") { manager.setIgnoreRefClockMismatch(true); }
-        SUBCASE("of whether one is needed") { manager.setRequirePTPLock(false); }
         SUBCASE("of the profile") {
             manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
         }

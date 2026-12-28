@@ -2,7 +2,8 @@
 // AES67LiveDaemonInterop.cpp
 // AES67 macOS Driver - Tools
 // Protocol-level interop against a REAL, running aes67-linux-daemon --
-// bondagit/aes67-linux-daemon, built with -DFAKE_DRIVER=ON (no kernel
+// JaumeAP/aes67-linux-daemon, upstream 4.1.1 (bondagit) plus the corrections
+// sent there, so not upstream as it ships -- built with -DFAKE_DRIVER=ON (no kernel
 // module, no ALSA hardware) and started by the CI job that runs this, not
 // by anything here.
 //

@@ -8,12 +8,11 @@
 // The other PTP suites check this slave against itself: TestPTPLoopback
 // pairs it with our own PTPMaster, which agrees with it by construction.
 // That says nothing about the grandmaster this driver is meant to follow,
-// a Teensy 4.1 running JaumeAP/t41-ptp on the `integration/master-box`
-// branch, and until this file existed the two had only ever been compared
+// a Teensy 4.1 running JaumeAP/t41-ptp, and until this file existed the two had only ever been compared
 // by reading their source side by side.
 //
 // So the messages here are not invented: every byte is written where
-// `lib/t41-ptp/src/ptp/ptp-base.cpp` writes it -- `initPTPMessage` for the
+// `packages/t41-ptp/src/ptp/ptp-send.cpp` writes it -- `initPTPMessage` for the
 // common header, `announceMessage`, `syncMessage`, `followUpMessage` and
 // `delayResponseMessage` for the rest -- with the values the box's default
 // profile announces (`src/profiles.cpp`: domain 0, 8 sync per second,

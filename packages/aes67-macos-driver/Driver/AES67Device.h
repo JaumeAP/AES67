@@ -208,6 +208,10 @@ private:
     void InitializeStreams();
     void InitializeIOHandler();
 
+    /// Gives the stream manager its PTP settings and the streams the host had.
+    /// Before anything that can change a stream from outside is started.
+    void LoadStreams();
+
     // Calculate optimal ring buffer size based on sample rate
     // Returns size for desired latency (default: 3ms for network jitter tolerance)
     // Result is rounded up to a power of two

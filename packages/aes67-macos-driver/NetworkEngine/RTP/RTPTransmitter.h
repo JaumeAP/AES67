@@ -8,6 +8,7 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "SimpleRTP.h"
+#include "NetworkEngine/RTP/RingsInStep.h"
 #include "NetworkEngine/RTP/SenderTimestamp.h"
 #include "Driver/AudioThreadPriority.h"
 #include <thread>
@@ -68,6 +69,7 @@ public:
     // Control
     //
 
+    /// False when it cannot, with nothing of it left open or running.
     bool start();
     void stop();
     bool isRunning() const { return running_.load(); }
@@ -83,7 +85,9 @@ public:
     // Configuration
     //
 
-    bool updateMapping(const ChannelMapping& newMapping);
+    /// From the next start() on; not while it runs. Whether every channel of it
+    /// exists is for whoever gives it: see mappingFitsDevice().
+    void setMapping(const ChannelMapping& mapping) { mapping_ = mapping; }
     const SDPSession& getSDPSession() const { return sdp_; }
     const ChannelMapping& getMapping() const { return mapping_; }
 
@@ -95,8 +99,19 @@ private:
     /// reference clock. On the transmit thread, at a packet boundary.
     void followReferenceClock(std::chrono::steady_clock::time_point due);
 
-    // Read audio from device channels and interleave
-    bool readDeviceChannels(float* interleavedAudio, size_t frameCount);
+    /// What start() does once it may; it can throw with the socket open.
+    bool openAndRun();
+
+    /// Works out which rings this stream reads and drops what they hold, before
+    /// its thread exists. Core Audio goes on writing them while nobody reads,
+    /// until they are full: sent from there, the audio would be late by all of
+    /// that for ever.
+    void prepareRings();
+
+    /// Reads audio from the device channels and interleaves it: the same number
+    /// of frames from each, so that none gets ahead of the others, and silence
+    /// for the rest.
+    void readDeviceChannels(float* interleavedAudio, size_t frameCount);
 
     // Audio encoding
     void encodeL16(const float* audio, size_t frameCount, uint8_t* payload);
@@ -136,6 +151,11 @@ private:
     /// Samples per packet, derived alongside packetInterval_ so the two
     /// always agree — see the constructor.
     uint32_t samplesPerPacket_{48};
+
+    // The device channel of each stream channel, nothing for silence, and what
+    // keeps those channels in step. The transmit thread's alone while it runs.
+    std::vector<std::optional<size_t>> sources_;
+    RTP::RingsInStep rings_{{}, {}};
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;

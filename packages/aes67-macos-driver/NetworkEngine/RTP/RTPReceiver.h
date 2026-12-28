@@ -61,7 +61,8 @@ public:
     // Control
     //
 
-    // Start receiving
+    /// Starts receiving. False when it cannot, with nothing of it left open or
+    /// running.
     bool start();
 
     // Stop receiving
@@ -95,8 +96,9 @@ public:
     // Configuration
     //
 
-    // Update channel mapping (stops and restarts receiver)
-    bool updateMapping(const ChannelMapping& newMapping);
+    /// From the next start() on; not while it runs. Whether every channel of it
+    /// exists is for whoever gives it: see mappingFitsDevice().
+    void setMapping(const ChannelMapping& mapping) { mapping_ = mapping; }
 
     // Get current SDP session
     const SDPSession& getSDPSession() const { return sdp_; }
@@ -105,6 +107,10 @@ public:
     const ChannelMapping& getMapping() const { return mapping_; }
 
 private:
+    /// What start() does once it may; it can throw with the socket open, and
+    /// with one of the two threads.
+    bool openAndRun();
+
     // Network thread function (producer - adds packets to jitter buffer)
     void receiveLoop();
 
