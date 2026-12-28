@@ -156,8 +156,7 @@ void Grandmaster::servicePort(int fd) {
     while (sockets_.receive(fd, buffer, sizeof(buffer), length, receiveTimeNs)) {
         PTPHeader header{};
         if (!parseHeader(buffer, length, header)) continue;
-        if (header.domainNumber != port_.domainNumber) continue;
-        if (header.sourcePortIdentity.clockIdentity == port_.clockIdentity) continue;
+        if (!isForPort(header, port_)) continue;
 
         // A length that does not fit the type or the datagram, or a timestamp
         // that is not one: nothing in it can be answered.

@@ -178,6 +178,16 @@ enum class PTPMessageCheck : uint8_t {
 ///     carries a Timestamp at octet 34.
 PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength);
 
+/// Whether a message is of the profile a master serves, by its majorSdoId.
+///
+/// Equal, and a Delay_Req of the default profile may have a 1 there too: with
+/// UDP over IPv4 the lowest bit of transportSpecific said in 1588-2008 that the
+/// sender's hardware also serves version 1 (Annex D). It is not 802.1AS, whose
+/// ports send no Delay_Req, and unanswered it would never have a path delay.
+/// Not so an Announce: PTPSlave does not follow that one, and a master that
+/// gave way to it would leave the port with nobody.
+bool ptpIsForMasterOf(uint8_t ourMajorSdoId, PTPMessageType type, uint8_t majorSdoId);
+
 /// correctionField, octets 8 to 15: signed, nanoseconds times 2^16
 /// (sec 13.3.2.7).
 int64_t ptpReadCorrectionField(const uint8_t* message);

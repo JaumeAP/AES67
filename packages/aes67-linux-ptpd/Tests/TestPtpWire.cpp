@@ -211,6 +211,35 @@ TEST_CASE("parseHeader reads back what the builders wrote") {
     CHECK(header.sourcePortIdentity.clockIdentity == port.clockIdentity);
 }
 
+TEST_CASE("A port reads its own domain and profile, and not its own clock") {
+    // The messages of another clock of the domain, as they arrive.
+    const auto isRead = [](uint8_t messageType, uint8_t majorSdoId, uint8_t domain,
+                           const PTPClockIdentity& from) {
+        uint8_t message[kAnnounceSize] = {};
+        message[0] = static_cast<uint8_t>((majorSdoId << 4) | messageType);
+        message[1] = 2;
+        message[4] = domain;
+        std::memcpy(message + 20, from.id.data(), 8);
+        PTPHeader header{};
+        REQUIRE(parseHeader(message, sizeof(message), header));
+        return isForPort(header, testPort());
+    };
+    PTPClockIdentity other;
+    other.id = {1, 2, 3, 4, 5, 6, 7, 8};
+    constexpr uint8_t kDelayReq = 0x1;
+    constexpr uint8_t kAnnounce = 0xB;
+
+    for (const uint8_t type : {kDelayReq, kAnnounce}) {
+        CHECK(isRead(type, 0, 0, other));
+        CHECK_FALSE(isRead(type, 0, 1, other));
+        CHECK_FALSE(isRead(type, 2, 0, other));
+        CHECK_FALSE(isRead(type, 0, 0, testPort().clockIdentity));
+    }
+    // 802.1AS, and a slave whose hardware also serves version 1.
+    CHECK_FALSE(isRead(kAnnounce, 1, 0, other));
+    CHECK(isRead(kDelayReq, 1, 0, other));
+}
+
 TEST_CASE("A datagram shorter than a header is refused") {
     uint8_t message[kHeaderSize];
     std::memset(message, 0, sizeof(message));

@@ -477,15 +477,12 @@ the line in a local stream and write it in one go.
 **Suggested fix:** export the count, and fill it, the class and the accuracy
 from the master in that role. Call `clearLock` wherever the state starts anew.
 
-### The master hears messages that the slave refuses
+### The peer observer lists stations of version 1
 
-**Where:** `PTPMaster::receiveThread`, against the majorSdoId check of
-`PTPSlave::dispatchMessage`; and `PTPPeerObserver::deliverMessage`.
+**Where:** `PTPPeerObserver::deliverMessage`.
 
-**What happens:** the master does not read the top half of octet 0, so better
-Announces of another profile in the same domain, over UDP, make it passive while
-the slave ignores them: the Mac neither serves nor locks. The peer observer does
-not check the version, so a version 1 station is listed as a master in domain 95.
+**What happens:** the peer observer does not check the version, so a version 1
+station is listed as a master in domain 95.
 
 **Suggested fix:** one check for all the receivers, `ptpCheckMessage` with the
 domain as a parameter, which answers `NotOurs` for another domain, profile or

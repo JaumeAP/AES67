@@ -382,6 +382,11 @@ void PTPMaster::receiveThread() {
             const auto length = static_cast<size_t>(received);
             if (length < kHeaderSize || buf[4] != static_cast<uint8_t>(config_.domain)) continue;
 
+            PTPHeader header{};
+            header.transportAndType = buf[0];
+            // Nor are another profile's. This port is of the default one.
+            if (!ptpIsForMasterOf(0, header.getMessageType(), header.getMajorSdoId())) continue;
+
             // Too short for its type, a messageLength that is not this
             // datagram's, or a timestamp with a billion nanoseconds or more:
             // dropped before anything else is read out of it.
@@ -393,8 +398,6 @@ void PTPMaster::receiveThread() {
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 
-            PTPHeader header{};
-            header.transportAndType = buf[0];
             header.versionPTP = buf[1];
             header.domainNumber = buf[4];
             header.correctionField = ptpReadCorrectionField(buf);

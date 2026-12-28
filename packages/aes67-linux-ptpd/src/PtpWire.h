@@ -86,6 +86,10 @@ struct PortContext {
 /// is a fixed offset.
 bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out);
 
+/// Whether a message is for this port to read: of its domain, of its profile
+/// (ptpIsForMasterOf) and not of its own clock.
+bool isForPort(const PTPHeader& header, const PortContext& port);
+
 /// The requesting port identity of a Delay_Req is its source port identity,
 /// so parseHeader is all a Delay_Resp needs. These four return the number of
 /// bytes written, which is the message's own size, and write nothing if the

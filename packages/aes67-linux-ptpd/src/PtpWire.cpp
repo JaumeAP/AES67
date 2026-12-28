@@ -72,6 +72,12 @@ bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
     return true;
 }
 
+bool isForPort(const PTPHeader& header, const PortContext& port) {
+    return header.domainNumber == port.domainNumber &&
+           ptpIsForMasterOf(port.majorSdoId, header.getMessageType(), header.getMajorSdoId()) &&
+           header.sourcePortIdentity.clockIdentity != port.clockIdentity;
+}
+
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      const AnnounceDataset& dataset, uint16_t sequenceId,
                      int8_t logAnnounceInterval, uint64_t originTimeNs) {

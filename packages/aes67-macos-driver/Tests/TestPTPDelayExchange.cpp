@@ -414,6 +414,43 @@ TEST_CASE("The answer to a Pdelay_Req returns its correctionField once") {
     slave.stop();
 }
 
+TEST_CASE("The master neither defers to another profile nor answers it") {
+    // majorSdoId 1 is 802.1AS, which has no Delay_Req. One with a 1 there is
+    // from version 1 hardware (IEEE 1588-2008 Annex D) and is answered.
+    const auto ofProfile = [](Message message, uint8_t majorSdoId) {
+        message[0] = static_cast<uint8_t>((message[0] & 0x0F) | (majorSdoId << 4));
+        return message;
+    };
+    const uint16_t port = 10481;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
+
+    const Message better = announce(kParent, 6, 1);
+    for (int i = 0; i < 3; ++i) station.send(ofProfile(better, 1), false);
+    // Nor is what is wrong in it anything of ours to count.
+    station.send(ofProfile(withLength(better, 63), 1), false);
+    CHECK_FALSE(waitFor([&] { return !master.isActive(); }, 700));
+    CHECK(master.foreignAnnounceCount() == 0);
+    CHECK(master.malformedCount() == 0);
+
+    station.send(ofProfile(delayReq(kStranger, 50), 2), true);
+    station.send(ofProfile(delayReq(kStranger, 51), 1), true);
+    station.send(delayReq(kStranger, 52), true);
+    for (const uint8_t answered : {51, 52}) {
+        const Message response = station.next(PTPMessageType::Delay_Resp, 5000);
+        REQUIRE(response.size() == 54);
+        CHECK(response[31] == answered);
+    }
+
+    // And one of our own profile it defers to.
+    for (int i = 0; i < 2; ++i) station.send(better, false);
+    CHECK(waitFor([&] { return !master.isActive(); }, 5000));
+    master.stop();
+}
+
 TEST_CASE("A master whose wait fails for a while hears again afterwards") {
     // Sending is another thread's, so one that stopped listening would hold
     // the segment against a better clock for good.
