@@ -42,6 +42,10 @@ installed driver. It does not include the driver's headers.
 ./build-dmg.sh          # the disk image, into the driver's build/dmg
 ```
 
+A release carries this image and the two `.deb` packages of
+`packages/aes67-linux-audio`, taken from the `linux-audio` run of the same
+commit. All three have the number in the driver's `VERSION.txt`.
+
 `Package.swift` exists for editor support only; the build is `swiftc`, not
 SwiftPM. `#Preview` blocks live in `Views/Previews/`, which `build.sh` leaves
 out on purpose: the macro they need ships with full Xcode and not with the

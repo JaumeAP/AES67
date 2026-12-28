@@ -6,7 +6,15 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
 endif()
 
-project(aes67_linux_audio VERSION 0.1.0 LANGUAGES CXX)
+set(AES67_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver"
+    CACHE PATH "Directory holding the aes67-macos-driver package")
+
+# The driver's number, as one release carries both packages. Raising it
+# configures an existing build folder again.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AES67_DRIVER_DIR}/VERSION.txt")
+file(STRINGS "${AES67_DRIVER_DIR}/VERSION.txt" _release LIMIT_COUNT 1)
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" _release "${_release}")
+project(aes67_linux_audio VERSION ${_release} LANGUAGES CXX)
 
 # Instrumentation, once for the whole tree: see aes67-linux-ptpd.
 #
@@ -39,8 +47,6 @@ endif()
 # The network code is the macOS driver's, the part of it that builds on both
 # systems (aes67_net_portable). Only that library is wanted here: no tests, no
 # tools, no examples, and nothing of it installed.
-set(AES67_DRIVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../aes67-macos-driver"
-    CACHE PATH "Directory holding the aes67-macos-driver package")
 option(BUILD_TESTS "Build the tests" ON)
 # A function for its scope, so that what is switched off is off in there only.
 function(add_network_library)

@@ -12,12 +12,14 @@ the service around them.
 
 ## Installing
 
-A push that touches this package or the shared code it is built from makes a
-`.deb` for arm64 and for amd64 inside Debian 12. Take `aes67-audiod-arm64` or
-`aes67-audiod-amd64` from the newest green run of the `linux-audio` workflow,
-unzip it, and:
+Each [release](https://github.com/JaumeAP/AES67/releases) from 0.1.4 on carries a
+`.deb` for arm64 and one for amd64, built inside Debian 12, beside the disk image
+for macOS. Between releases, each run of the `linux-audio` workflow keeps both for
+90 days, as the zip files `aes67-audiod-arm64` and `aes67-audiod-amd64`; their
+number is the one in the driver's `VERSION.txt`, which may be that of the last
+release. For arm64:
 
-    sudo apt install ./aes67-audiod_0.1.0_arm64.deb
+    sudo apt install ./aes67-audiod_*_arm64.deb
     sudo mkdir -p /etc/aes67
     sudo cp /usr/local/share/doc/aes67-audiod/aes67-audiod.json /etc/aes67/
     sudo editor /etc/aes67/aes67-audiod.json
