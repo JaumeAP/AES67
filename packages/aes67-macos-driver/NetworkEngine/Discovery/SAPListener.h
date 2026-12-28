@@ -72,10 +72,9 @@ struct SAPAnnouncement {
     /// another description. See SAPSessionList::take().
     bool isOvertaken{false};
 
-    /// Of a listed session: its host has announced another description since
-    /// that is one entry of the SessionDirectory with it, so this one is not
-    /// what the entry shows. With an id of 0 or with no `o=` line that goes by
-    /// the address and port, and isOvertaken by the name.
+    /// The directory's entry for this session shows a later description of the
+    /// same host. isOvertaken goes by session and this one by directory entry;
+    /// they differ only with an id of 0 or no `o=` line.
     bool isReplaced{false};
 
     SAPAnnouncement()  {}

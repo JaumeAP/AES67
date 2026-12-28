@@ -19,9 +19,9 @@ namespace AES67 {
 /// described nothing changes nothing.
 inline void offerAnnouncement(SessionDirectory& directory, const SAPAnnouncement& heard) {
     if (heard.isDeletion) {
-        directory.forget(SessionDirectory::identityOf(heard.sessionDescription,
-                                                      heard.multicastAddress, heard.port),
-                         heard.sourceAddress);
+        directory.forget(
+            SessionDirectory::identityOf(heard.origin, heard.multicastAddress, heard.port),
+            heard.sourceAddress);
         return;
     }
     if (heard.sessionDescription.empty()) return;

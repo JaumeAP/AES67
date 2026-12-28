@@ -20,7 +20,6 @@
 //    another name, and   |                  | line       |
 //    at another group or |                  |            |
 //    port, is new or gone|                  |            |
-//   listed               | a deletion       | any        | not listed
 //
 // "The same session" is what SAPListener::sameSession() says: one host, one
 // originating source and one hash, and without a hash one name. News overtakes

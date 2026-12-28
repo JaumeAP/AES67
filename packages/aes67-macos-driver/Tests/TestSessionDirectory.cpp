@@ -316,6 +316,7 @@ TEST_CASE("An announcement reaches the directory with all it says") {
     // Of the hand-over only: what the listener reads is in TestSAPListener.cpp.
     SAPAnnouncement heard;
     heard.sessionDescription = kSdp;
+    heard.origin = SessionDirectory::originOf(kSdp);  // as the listener does
     heard.sourceAddress = "192.168.1.50";
     heard.sessionName = "Studio Mic 1";
     heard.multicastAddress = "239.69.0.1";

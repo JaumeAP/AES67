@@ -146,7 +146,9 @@ TEST_CASE("The o= line that a deletion carries is read") {
     for (const std::string version : {"12abc", "+3", "18446744073709551616"}) {
         CAPTURE(version);
         const std::string odd = "o=- 7 " + version + " IN IP4 192.168.1.50\r\n";
-        CHECK(parse(buildSAP(odd, 0, /*deletion=*/true)).origin.version == 0);
+        const SAPAnnouncement deletion = parse(buildSAP(odd, 0, /*deletion=*/true));
+        CHECK(deletion.origin == SessionOrigin{"-", "7", "192.168.1.50"});
+        CHECK(deletion.origin.version == 0);
     }
     // An announcement of nothing but that line is still none.
     CHECK(parse(buildSAP(line)).origin.isEmpty());
