@@ -321,7 +321,7 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
 
     // Stable identity, present in both announcements and deletions:
     // Message ID Hash (bytes 2-3) and originating source, whose length the
-    // address type bit gives (RFC 2974 §3).
+    // address type bit gives (RFC 2974 §6).
     // Needs the full header; below the minimum we can't identify
     // it, so leave the hash at 0 and let the name-based fallback apply.
     const bool sourceIsIPv6 = (sapHeader & 0x10) != 0;
@@ -360,7 +360,7 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
         return announcement;
     }
 
-    // RFC 2974 §3: the payload may start with its MIME type as a
+    // RFC 2974 §6: the payload may start with its MIME type as a
     // NUL-terminated string, "application/sdp". Optional, and absent from
     // most AES67 gear, but Dante Controller's SapMessages writes it in every
     // packet it builds. It used to be kept as the first line of the session
