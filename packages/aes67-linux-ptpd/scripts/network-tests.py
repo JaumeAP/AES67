@@ -185,19 +185,21 @@ class Bench:
         return Daemon(program.process, program.log, status)
 
     def ptp4l(self, host: str, **settings: str) -> "Program":
-        """linuxptp, which here never touches the clock of the machine."""
-        config = self.folder / f"ptp4l-{host}-{self.count}.conf"
+        """linuxptp, which here never touches the clock of the machine.
+
+        Without a configuration file, and with its sockets where they are by
+        default: Ubuntu's AppArmor profile lets it open nothing elsewhere.
+        """
         # freq_est_interval: a free running ptp4l prints once in each of them.
         values = {
             "time_stamping": "software", "free_running": "1", "summary_interval": "-3",
             "freq_est_interval": "0",
             "logAnnounceInterval": "0", "logSyncInterval": "-3", "logMinDelayReqInterval": "-3",
-            "tx_timestamp_timeout": "50", "uds_address": str(self.folder / f"uds-{self.count}"),
-            "uds_ro_address": str(self.folder / f"udsro-{self.count}"), **settings,
+            "tx_timestamp_timeout": "50", "uds_address": f"/run/ptp4l-{PREFIX}{self.count}",
+            "uds_ro_address": f"/run/ptp4lro-{PREFIX}{self.count}", **settings,
         }
-        lines = ["[global]", *(f"{key} {value}" for key, value in values.items())]
-        config.write_text("\n".join(lines) + "\n")
-        return self.start(host, "ptp4l", "-f", str(config), "-i", "eth0", "-m")
+        options = [f"--{key}={value}" for key, value in values.items()]
+        return self.start(host, "ptp4l", *options, "-i", "eth0", "-m")
 
     def stop_all(self) -> None:
         for process in self.processes:
