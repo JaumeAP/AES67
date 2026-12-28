@@ -117,9 +117,16 @@ const std::string& StreamConfigManager::getConfigPath() const {
 
 void StreamConfigManager::setConfigPath(const std::string& path) {
     configPath_ = path;
-    store_ = std::make_unique<TextFile>(path);
-    backup_ = std::make_unique<TextFile>(path + ".bak");
-    damaged_ = std::make_unique<TextFile>(path + ".damaged");
+    // Next to the file, or, where its folder takes no new one, in the first
+    // folder of the search that does.
+    const auto copy = [&](const std::string& suffix) {
+        const std::string beside = path + suffix;
+        return couldWrite(beside) ? beside
+                                  : firstWritableConfigPath(nullptr, defaultConfigFile_ + suffix);
+    };
+    store_ = std::make_unique<TextFile>(path, copy(".before"));
+    backup_ = std::make_unique<TextFile>(copy(".bak"));
+    damaged_ = std::make_unique<TextFile>(copy(".damaged"));
     loaded_ = false;
     backupOwed_ = false;
 }

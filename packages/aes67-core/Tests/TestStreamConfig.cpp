@@ -692,6 +692,45 @@ TEST_CASE("Nothing is written over what could be neither read nor copied") {
     CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
 }
 
+TEST_CASE("In a folder that takes no new file the copies are made in the home directory") {
+    const char* const homeBefore = std::getenv("HOME");
+    const std::string home = homeBefore != nullptr ? homeBefore : "";
+    const TempFolder ownHome("streamconfig-home");
+    const std::filesystem::path copies = ownHome.path() / "Library/Application Support/AES67Driver";
+    ::setenv("HOME", ownHome.path().c_str(), 1);
+
+    OwnFile file("closed");
+    const std::string good = twoStreams();
+    const std::string cut = good.substr(0, good.size() / 2);
+    file.write(good);
+    std::filesystem::permissions(file.folder.path(), std::filesystem::perms::owner_read |
+                                                         std::filesystem::perms::owner_exec);
+    if (std::ofstream(file.folder.path() / "new").is_open()) {
+        MESSAGE("SKIP: this user writes everywhere");
+    } else {
+        // Saved over, and cut short by a crash: the list is that of before.
+        file.manager.setConfigPath(file.path.string());
+        CHECK(file.manager.load().entries.size() == 2);
+        REQUIRE(std::filesystem::create_directories(copies));
+        std::ofstream(copies / "streams.json.before") << file.path.string() << '\n' << good;
+        file.write(cut);
+        CHECK(file.manager.load().entries.size() == 2);
+        CHECK(file.manager.saveConfig({}));
+        CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+        CHECK_FALSE(std::filesystem::exists(copies / "streams.json.before"));
+
+        // Cut short without that copy: the next save has one and goes ahead.
+        file.write(cut);
+        CHECK(file.manager.load().status == SavedStatus::Unreadable);
+        CHECK(OwnFile::read(copies / "streams.json.bak") == cut);
+        CHECK(file.manager.saveConfig({}));
+        CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+    }
+
+    if (homeBefore != nullptr) ::setenv("HOME", home.c_str(), 1);
+    else ::unsetenv("HOME");
+}
+
 TEST_CASE("A link to a file that is not there is something that is there") {
     OwnFile file("link");
     std::filesystem::create_symlink(file.folder.path() / "gone.json", file.path);

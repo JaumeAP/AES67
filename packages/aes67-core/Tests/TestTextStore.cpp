@@ -16,6 +16,7 @@
 #include <fstream>
 #include <string>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace AES67;
@@ -143,6 +144,55 @@ TEST_CASE("In A Folder That Takes No New File The One That Is There Is Written O
     CHECK_FALSE(file.write("no"));
     CHECK(file.read().text == "new");
     CHECK_FALSE(TextFile((folder.path() / "other").string()).write("no"));
+}
+
+TEST_CASE("One That Is Written Over And Cut Short Is Read As It Was Before") {
+    if (::geteuid() == 0) {
+        MESSAGE("SKIP: this user writes everywhere");
+        return;
+    }
+    const TempFolder folder("textstore-cut");
+    const TempFolder copies("textstore-cut-copies");
+    const fs::path path = folder.path() / "text";
+    const std::string before = (copies.path() / "text.before").string();
+    TextFile file(path.string(), before);
+    const std::string old = "old\n" + std::string(200, 'a');
+    REQUIRE(file.write(old));
+    fs::permissions(folder.path(), fs::perms::owner_read | fs::perms::owner_exec);
+
+    // Twice in a row, with nothing written in between: a process that ends in
+    // the middle, as the system ends one that writes past its limit. The second
+    // gets further: it has room for a copy of what the first left.
+    for (const rlim_t limit : {rlim_t{500}, rlim_t{2000}}) {
+        CAPTURE(limit);
+        const pid_t child = ::fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            std::signal(SIGXFSZ, SIG_DFL);
+            const rlimit room{limit, limit};
+            ::setrlimit(RLIMIT_FSIZE, &room);
+            file.write(std::string(50000, 'b'));
+            ::_exit(0);
+        }
+        int status = 0;
+        REQUIRE(::waitpid(child, &status, 0) == child);
+        REQUIRE(WIFSIGNALED(status));
+        CHECK(TextFile(path.string()).read().text != old);
+        CHECK(file.read().text == old);
+    }
+
+    // The place is that file's and no other's.
+    CHECK(TextFile((folder.path() / "other").string(), before).read().status == Status::Nothing);
+
+    // The next one goes ahead, and what it wrote counts from then on.
+    CHECK(file.write("new"));
+    CHECK(file.read().text == "new");
+    CHECK(filesIn(copies) == 0);
+
+    // Without a place for the old text it is written over all the same.
+    fs::permissions(copies.path(), fs::perms::owner_read | fs::perms::owner_exec);
+    CHECK(file.write("newer"));
+    CHECK(file.read().text == "newer");
 }
 
 TEST_CASE("A Link Stays One, And Who Could Read The Text Still Can") {

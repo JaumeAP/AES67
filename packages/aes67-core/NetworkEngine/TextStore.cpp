@@ -46,34 +46,70 @@ bool writeAndClose(std::FILE* file, const std::string& text) {
     return good;
 }
 
+} // namespace
+
 /// Writes over the file itself, for a folder that takes no new one. When there
 /// is no room, what was there goes back if it can.
-bool writeInPlace(const std::string& target, const std::string& text) {
-    const std::string before = TextFile(target).read().text;
-    const auto put = [&target](const std::string& what) {
-        std::FILE* const file = std::fopen(target.c_str(), "wb");
-        return file != nullptr && writeAndClose(file, what) && TextFile(target).read().text == what;
-    };
+bool TextFile::writeInPlace(const std::string& target, const std::string& text) {
     if (::access(target.c_str(), R_OK | W_OK) != 0) {
         AES67_LOGF("TextFile: cannot write %s nor next to it: %s", target.c_str(),
                    std::strerror(errno));
         return false;
     }
+    const StoredText before = read();
+    if (before.status != StoredText::Status::Read) {
+        AES67_LOGF("TextFile: %s not written over: what it has cannot be read", target.c_str());
+        return false;
+    }
+    // One that is there already is from a write that was cut short: this text,
+    // and the only place that has it whole.
+    if (!beforePath_.empty() && !textBefore() &&
+        !TextFile(beforePath_).write(path_ + "\n" + before.text)) {
+        AES67_LOGF("TextFile: a crash can cut %s short now: no copy of it could be made",
+                   target.c_str());
+    }
+
+    const auto put = [&target](const std::string& what) {
+        std::FILE* const file = std::fopen(target.c_str(), "wb");
+        return file != nullptr && writeAndClose(file, what) && TextFile(target).read().text == what;
+    };
     if (put(text)) {
         AES67_LOGF("TextFile: %s written over, not replaced in one step: its folder takes no new file",
                    target.c_str());
-        return true;
+        return dropTextBefore();
     }
     const std::string why = std::strerror(errno);
-    const bool back = put(before);
+    const bool back = put(before.text) && dropTextBefore();
     AES67_LOGF("TextFile: %s not written, and %s: %s", target.c_str(),
-               back ? "left as it was" : "what it had may be lost", why.c_str());
+               back           ? "left as it was"
+               : textBefore() ? "what it had is kept apart"
+                              : "what it had may be lost",
+               why.c_str());
     return false;
 }
 
-} // namespace
+std::optional<std::string> TextFile::textBefore() const {
+    if (beforePath_.empty()) return std::nullopt;
+    const StoredText kept = TextFile(beforePath_).read();
+    // The first line says whose it is: other files may have the same place.
+    const std::string mine = path_ + "\n";
+    if (kept.status != StoredText::Status::Read || kept.text.rfind(mine, 0) != 0) {
+        return std::nullopt;
+    }
+    return kept.text.substr(mine.size());
+}
+
+bool TextFile::dropTextBefore() {
+    if (!textBefore() || ::unlink(beforePath_.c_str()) == 0) return true;
+    AES67_LOGF("TextFile: %s cannot be removed, and counts for more than %s: %s",
+               beforePath_.c_str(), path_.c_str(), std::strerror(errno));
+    return false;
+}
 
 StoredText TextFile::read() const {
+    if (std::optional<std::string> before = textBefore()) {
+        return {StoredText::Status::Read, std::move(*before)};
+    }
     // The link and not what it points at, and "cannot tell" is not "no": both
     // would have somebody write over a text that is there.
     std::error_code ignored;
@@ -124,7 +160,7 @@ bool TextFile::write(const std::string& text) {
         ::fsync(::fileno(opened));
         std::fclose(opened);
     }
-    return true;
+    return dropTextBefore();
 }
 
 } // namespace AES67
