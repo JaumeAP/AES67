@@ -236,7 +236,7 @@ int run(int argc, char* argv[]) {
                                                   fromText);
         const std::string origin = originText(announcement);
         // Checked before the empty-body test below: SAPListener::parseAnnouncement
-        // returns a deletion as soon as it reads the type bit, with no
+        // returns a deletion with its identity and its o= line, and with no
         // sessionDescription at all -- that is correct, not a parse failure, and
         // the empty-body check below used to shadow this branch entirely, so
         // every real deletion (found running this tool against

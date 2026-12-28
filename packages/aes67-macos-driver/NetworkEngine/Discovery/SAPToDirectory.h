@@ -14,12 +14,14 @@
 
 namespace AES67 {
 
-/// A deletion is the announcer saying that the session is finished. A packet
-/// that described nothing changes nothing.
+/// A deletion is the announcer saying that the session is finished, with the
+/// announcement it withdraws: see SAPSessionList::withdraw(). A packet that
+/// described nothing changes nothing.
 inline void offerAnnouncement(SessionDirectory& directory, const SAPAnnouncement& heard) {
     if (heard.isDeletion) {
         directory.forget(SessionDirectory::identityOf(heard.sessionDescription,
-                                                      heard.multicastAddress, heard.port));
+                                                      heard.multicastAddress, heard.port),
+                         heard.sourceAddress);
         return;
     }
     if (heard.sessionDescription.empty()) return;

@@ -201,7 +201,14 @@ private:
                 
                 // Act on real announcements (valid SDP) and on deletions
                 // (which carry no SDP but do carry identity).
-                if (!announcement.sessionDescription.empty() || announcement.isDeletion) {
+                if (announcement.isDeletion) {
+                    std::vector<SAPAnnouncement> withdrawn;
+                    {
+                        std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
+                        withdrawn = discoveredStreams_.withdraw(announcement);
+                    }
+                    for (const SAPAnnouncement& one : withdrawn) callBack(one);
+                } else if (!announcement.sessionDescription.empty()) {
                     {
                         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
                         announcement.isRepeat = !discoveredStreams_.take(announcement);
@@ -209,14 +216,16 @@ private:
 
                     // Marked, so that a repeat (every 30 s per announcer) does
                     // not look like a new discovery.
-                    if (!announcement.isDeletion) {
-                        std::lock_guard<std::mutex> lock(callbacksMutex_);
-                        for (const auto& callback : callbacks_) {
-                            callback(announcement);
-                        }
-                    }
+                    callBack(announcement);
                 }
             }
+        }
+    }
+
+    void callBack(const SAPAnnouncement& announcement) {
+        std::lock_guard<std::mutex> lock(callbacksMutex_);
+        for (const auto& callback : callbacks_) {
+            callback(announcement);
         }
     }
     
@@ -336,16 +345,6 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
         return announcement; // Encrypted/compressed SAP not supported
     }
 
-    // A deletion carries only enough to identify the session (often a
-    // shortened body, sometimes none), not a full SDP. Its identity is
-    // already set above, so return now rather than fall through to the
-    // SDP checks below, which would reject it for lacking "v=0" — which
-    // is how this listener used to drop deletions entirely, leaving the
-    // session to time out instead of going when told.
-    if (announcement.isDeletion) {
-        return announcement;
-    }
-
     // Auth length (number of 32-bit words of authentication data)
     uint8_t authLen = static_cast<uint8_t>(data[1]);
 
@@ -371,7 +370,11 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
     // that does not is looked at for a type first.
     // Line 436 already refused anything shorter than five bytes, so the two
     // this reads are there.
-    if (data[payloadStart] != 'v' || data[payloadStart + 1] != '=') {
+    // That of a deletion is an "o=" line, whose own terminator is no type's.
+    const bool startsAsText = data[payloadStart + 1] == '=' &&
+                              (data[payloadStart] == 'v' ||
+                               (announcement.isDeletion && data[payloadStart] == 'o'));
+    if (!startsAsText) {
         const size_t probe = std::min<size_t>(payloadLen, 64);
         const char* nul = static_cast<const char*>(
             std::memchr(data + payloadStart, '\0', probe));
@@ -391,6 +394,16 @@ SAPAnnouncement SAPListener::parseAnnouncement(const char* data, size_t length,
 
     // The payload should be an SDP description
     std::string sdpContent(data + payloadStart, payloadLen);
+
+    // A deletion carries only enough to identify the session, not a full SDP:
+    // its o= line (RFC 2974 sec 6), sometimes a longer body and sometimes none.
+    // So this comes before the check below, which would reject it for lacking
+    // "v=0" — which is how this listener used to drop deletions entirely,
+    // leaving the session to time out instead of going when told.
+    if (announcement.isDeletion) {
+        announcement.origin = SessionDirectory::originOf(sdpContent);
+        return announcement;
+    }
 
     // Basic SDP sanity check: must start with "v=0" or contain "v=0"
     if (sdpContent.find("v=0") == std::string::npos) {

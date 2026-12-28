@@ -10,6 +10,7 @@
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 #include <tuple>
 
@@ -78,7 +79,9 @@ SessionOrigin SessionDirectory::originOf(const std::string& sdp) {
     const std::vector<std::string> origin = originFields(sdp);
     // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
     if (origin.size() < 6) return {};
-    return {origin[0], origin[1], origin[5]};
+    uint64_t version = 0;
+    std::from_chars(origin[2].data(), origin[2].data() + origin[2].size(), version);
+    return {origin[0], origin[1], origin[5], version};
 }
 
 std::string SessionDirectory::identityOf(const std::string& sdp,
@@ -189,12 +192,16 @@ std::vector<DiscoveredSessionEntry> SessionDirectory::sessions(
     return listed;
 }
 
-bool SessionDirectory::forget(const std::string& identity) {
+bool SessionDirectory::forget(const std::string& identity, const std::string& sourceAddress) {
     std::lock_guard<std::mutex> lock(mutex_);
     const size_t before = entries_.size();
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [&identity](const DiscoveredSessionEntry& entry) {
-                                      return entry.identity == identity;
+                                  [&](const DiscoveredSessionEntry& entry) {
+                                      return entry.identity == identity &&
+                                             (entry.sourceAddress == sourceAddress ||
+                                              isFromItsOrigin(
+                                                  originOf(entry.sessionDescription).address,
+                                                  sourceAddress));
                                   }),
                    entries_.end());
     return entries_.size() != before;

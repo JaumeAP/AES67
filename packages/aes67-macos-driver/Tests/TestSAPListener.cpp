@@ -129,6 +129,23 @@ TEST_CASE("A deletion is identified without an SDP body") {
     CHECK(deletion.sessionDescription.empty());
 }
 
+TEST_CASE("The o= line that a deletion carries is read") {
+    // RFC 2974 sec 6: "a single line of SDP consisting of the origin field".
+    const std::string line = "o=- 7 2 IN IP4 192.168.1.50\r\n";
+    for (const std::string& body :
+         {line, line + '\0', "application/sdp" + std::string(1, '\0') + line}) {
+        for (const uint8_t authWords : {uint8_t{0}, uint8_t{3}}) {
+            const SAPAnnouncement deletion = parse(buildSAP(body, authWords, /*deletion=*/true));
+            CHECK(deletion.isDeletion);
+            CHECK(deletion.origin == SessionOrigin{"-", "7", "192.168.1.50"});
+            CHECK(deletion.origin.version == 2);
+            CHECK(deletion.sessionDescription.empty());
+        }
+    }
+    // An announcement of nothing but that line is still none.
+    CHECK(parse(buildSAP(line)).origin.isEmpty());
+}
+
 TEST_CASE("Authentication data is skipped, not decoded") {
     // The auth block sits between the header and the payload. Its length is
     // the sender's to choose, so the payload offset moves with it.

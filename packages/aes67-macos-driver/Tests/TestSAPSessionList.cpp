@@ -30,6 +30,14 @@
 // one entry of the directory. It may still be a second session of the host's,
 // so as long as the one that came last is listed, all are taken to be there.
 //
+// A deletion, and what is listed of the same host:
+//
+//   both have a hash | they agree        | it goes
+//   both have a hash | they do not       | nothing goes
+//   one has none     | one o= line, an   | that version goes, and any before it
+//                    |  id that is not 0 |
+//   one has none     | any other         | nothing goes
+//
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
@@ -195,8 +203,7 @@ TEST_CASE("With no session id, the directory follows what is announced at each p
     // nine announced or withdrawn: three names at each of three places, which
     // differ in the group or in the port. The directory tells them apart by
     // place and the list by name too. A place where nothing is announced any
-    // more is not looked at: its entry stays for its time, see "A session
-    // withdrawn over SAP" in docs/deferred-findings.md.
+    // more has no entry.
     std::string id;
     SUBCASE("it is 0") { id = "0"; }
     SUBCASE("there is no o= line") {}
@@ -243,28 +250,108 @@ TEST_CASE("With no session id, the directory follows what is announced at each p
             if (isThere[static_cast<size_t>(which)]) {
                 announce(which);
             } else {
-                list.take(heard(++second, static_cast<uint8_t>(which + 1), ""));
+                for (const SAPAnnouncement& one :
+                     list.withdraw(heard(++second, static_cast<uint8_t>(which + 1), ""))) {
+                    offerAnnouncement(directory, one);
+                }
             }
         }
         announceAll();
         if (announceAll()) ++areInTurns;
         for (const DiscoveredSessionEntry& entry :
              directory.sessions(kBegun + std::chrono::seconds(second))) {
-            bool isPlaceUsed = false;
             bool isSaid = false;
             for (size_t which = 0; which < all.size(); ++which) {
-                if (!isThere[which] || all[which].multicastAddress != entry.multicastAddress ||
-                    all[which].port != entry.port) {
-                    continue;
+                if (isThere[which] && all[which].sessionDescription == entry.sessionDescription) {
+                    isSaid = true;
                 }
-                isPlaceUsed = true;
-                if (all[which].sessionDescription == entry.sessionDescription) isSaid = true;
             }
-            if (isPlaceUsed && !isSaid) ++areOutOfDate;
+            if (!isSaid) ++areOutOfDate;
         }
     }
     CHECK(areInTurns == 0);
     CHECK(areOutOfDate == 0);
+}
+
+TEST_CASE("A deletion removes the version it names and tells what ended") {
+    // RFC 2974 sec 6: the payload is the o= line of the announcement to delete.
+    // The version of the session is the third field of that line.
+    const auto version = [](int number, int group, const std::string& id = "7") {
+        return "v=0\r\no=- " + id + " " + std::to_string(number) +
+               " IN IP4 192.168.1.50\r\ns=Studio Mic 1\r\nc=IN IP4 239.1.1." +
+               std::to_string(group) +
+               "/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n";
+    };
+    const auto goodbye = [](uint8_t hash, const std::string& line,
+                            const std::string& from = "192.168.1.50") {
+        const std::string packet = TestSupport::sapPacket(hash, line, /*deletion=*/true);
+        SAPAnnouncement one = SAPListener::parseAnnouncement(packet.data(), packet.size(), from);
+        one.lastSeen = kBegun + std::chrono::seconds(60);
+        return one;
+    };
+    const auto left = [](SAPSessionList& list) {
+        return list.current(kBegun + std::chrono::seconds(60)).size();
+    };
+    const std::string line2 = "o=- 7 2 IN IP4 192.168.1.50\r\n";
+    SAPSessionList list;
+
+    SUBCASE("without a hash, by its o= line alone") {
+        for (const std::string& end : {std::string(), std::string(1, '\0')}) {
+            CHECK(list.take(heard(0, 0, version(2, 1))));
+            const auto ended = list.withdraw(goodbye(0, line2 + end));
+            REQUIRE(ended.size() == 1);
+            CHECK(ended.front().isDeletion);
+            CHECK_FALSE(ended.front().isRepeat);
+            CHECK(ended.front().sessionDescription == version(2, 1));
+            CHECK(ended.front().multicastAddress == "239.1.1.1");
+            CHECK(left(list) == 0);
+        }
+    }
+    SUBCASE("without one, of an announcement that had one, with its MIME type") {
+        CHECK(list.take(heard(0, 5, version(2, 1))));
+        CHECK(list.withdraw(goodbye(0, "application/sdp" + std::string(1, '\0') + line2)).size() ==
+              1);
+        CHECK(left(list) == 0);
+    }
+    SUBCASE("without one, an older version is not the one that is announced now") {
+        CHECK(list.take(heard(0, 0, version(3, 1))));
+        CHECK(list.withdraw(goodbye(0, line2)).empty());
+        CHECK(left(list) == 1);
+    }
+    SUBCASE("without one, not another session, nor one of an id that names none") {
+        CHECK(list.take(heard(0, 0, version(2, 1))));
+        CHECK(list.withdraw(goodbye(0, "o=- 8 2 IN IP4 192.168.1.50\r\n")).empty());
+        CHECK(list.withdraw(goodbye(0, "o=- 7 2 IN IP4 192.168.1.51\r\n")).empty());
+        CHECK(list.withdraw(goodbye(0, "")).empty());
+        CHECK(left(list) == 1);
+        SAPSessionList unnamed;
+        CHECK(unnamed.take(heard(0, 0, version(2, 1, "0"))));
+        CHECK(unnamed.withdraw(goodbye(0, "o=- 0 2 IN IP4 192.168.1.50\r\n")).empty());
+        CHECK(left(unnamed) == 1);
+    }
+    SUBCASE("another host withdraws nothing") {
+        CHECK(list.take(heard(0, 0, version(2, 1))));
+        CHECK(list.withdraw(goodbye(0, line2, "198.51.100.9")).empty());
+        CHECK(left(list) == 1);
+    }
+    SUBCASE("by its hash, and a second copy of it does not touch what came after") {
+        CHECK(list.take(heard(0, 1, version(2, 1))));
+        CHECK(list.take(heard(30, 2, version(2, 9))));  // a sender that counts no versions
+        for (int copy = 0; copy < 2; ++copy) {
+            // It left the list, and the session goes on under the other hash.
+            CHECK(list.withdraw(goodbye(1, line2)).empty());
+            CHECK(left(list) == 1);
+        }
+        CHECK(list.withdraw(goodbye(2, line2)).size() == 1);
+        CHECK(left(list) == 0);
+    }
+    SUBCASE("withdrawn after a change, though the one before was not") {
+        CHECK(list.take(heard(0, 1, version(1, 1))));
+        CHECK(list.take(heard(30, 2, version(2, 9))));
+        const auto ended = list.withdraw(goodbye(2, line2));
+        REQUIRE(ended.size() == 1);
+        CHECK(ended.front().multicastAddress == "239.1.1.9");
+    }
 }
 
 TEST_CASE("With a session id of 0, a session of another name changes nothing") {

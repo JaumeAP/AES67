@@ -564,9 +564,23 @@ TEST_CASE("A discoverer that knows a session is gone can say so") {
     directory.offer(entry(kSdp, DiscoverySource::SAP));
     const std::string identity = directory.sessions().front().identity;
 
-    CHECK(directory.forget(identity));
+    CHECK(directory.forget(identity, "192.168.1.50"));
     CHECK(directory.size() == 0);
-    CHECK_FALSE(directory.forget(identity));
+    CHECK_FALSE(directory.forget(identity, "192.168.1.50"));
+}
+
+TEST_CASE("Only the host of a session withdraws it") {
+    SessionDirectory directory;
+    DiscoveredSessionEntry one = entry(kSdp, DiscoverySource::SAP);
+    // Told of by another address of the sender's than its o= line names.
+    one.sourceAddress = "192.168.2.50";
+    directory.offer(one);
+    const std::string identity = directory.sessions().front().identity;
+    CHECK_FALSE(directory.forget(identity, "198.51.100.9"));
+    CHECK(directory.size() == 1);
+    SUBCASE("the one that is listed") { CHECK(directory.forget(identity, "192.168.2.50")); }
+    SUBCASE("the one its o= line names") { CHECK(directory.forget(identity, "192.168.1.50")); }
+    CHECK(directory.size() == 0);
 }
 
 TEST_CASE("Every source has a name the Manager app can show") {

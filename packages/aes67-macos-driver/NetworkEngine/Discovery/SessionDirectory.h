@@ -25,6 +25,7 @@
 //
 
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -48,6 +49,10 @@ struct SessionOrigin {
     std::string user;
     std::string sessionId;
     std::string address;
+
+    /// Which description of the session it is, and no part of whose it is: `==`
+    /// leaves it out. 0 also when it is not a number.
+    uint64_t version{0};
 
     bool isEmpty() const { return address.empty(); }
 
@@ -149,7 +154,12 @@ public:
     /// Forgets a session before its timeout, for a discoverer that knows it
     /// is gone: a SAP deletion, or a service withdrawn from mDNS. Returns
     /// whether anything was removed.
-    bool forget(const std::string& identity);
+    ///
+    /// `sourceAddress` is the host that says so. It has to be the listed one or
+    /// the one that the `o=` line names: anybody can withdraw what is not his.
+    /// The entry goes whole, whatever else knew of it. A device that still
+    /// serves the session over RTSP is asked again, and it is back.
+    bool forget(const std::string& identity, const std::string& sourceAddress);
 
     size_t size() const;
 

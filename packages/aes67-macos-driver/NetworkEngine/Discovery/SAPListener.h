@@ -34,6 +34,7 @@ struct SAPAnnouncement {
     /// announcer saying this session is finished. Never appears in
     /// getDiscoveredStreams(); the listener acts on it by removing the
     /// matching session instead of waiting out its timeout.
+    /// In a callback: this one, all it said included, has just been withdrawn.
     bool isDeletion{false};
 
     /// True in a callback for what the session's host said last, said again:
@@ -60,8 +61,9 @@ struct SAPAnnouncement {
     uint16_t msgIdHash{0};
     std::array<uint8_t, 16> originatingSource{};
 
-    /// SessionDirectory::originOf() the description. Kept, because it is
-    /// compared with that of every listed session.
+    /// SessionDirectory::originOf() the description, or the `o=` line that a
+    /// deletion carries in place of one. Kept, because it is compared with that
+    /// of every listed session.
     SessionOrigin origin;
 
     /// Of a listed session: its host has announced the same one since, with
@@ -103,8 +105,9 @@ public:
     // and start() listen again, on a new socket.
     void stop();
     
-    // Register a callback to receive SAP announcements, repeats included. It
-    // runs on the listener's thread, between two packets.
+    // Register a callback to receive SAP announcements, repeats included, and
+    // those that are withdrawn, marked as deletions. It runs on the listener's
+    // thread, between two packets.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);
     
     // Get the list of recently discovered streams
@@ -126,7 +129,7 @@ public:
                                              const std::string& sourceAddress);
 
     /// Whether two packets are about the same session: the rule by which a
-    /// repeat refreshes an entry and a deletion removes one.
+    /// repeat refreshes an entry and a deletion with a hash removes one.
     static bool sameSession(const SAPAnnouncement& a, const SAPAnnouncement& b);
 
 private:
