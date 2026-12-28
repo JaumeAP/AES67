@@ -12,7 +12,6 @@
 #include <chrono>
 #include <iterator>
 #include <thread>
-#include "PTPPortNumbers.h"
 #include "PTPSlave.h"
 #include <iostream>
 
@@ -96,7 +95,6 @@ bool PTPDInterface::init(const std::string& interfaceName) {
     config.twoStepOnly = true;          // AES67 uses two-step clocks
     PTPMasterConfig unusedMasterConfig;
     applyPTPSettings(settings_, config, unusedMasterConfig);
-    config.portNumber = kSlaveOnlyPortNumber;
     if (loopbackPorts_) {
         config.eventPort = loopbackPorts_->first;
         config.generalPort = loopbackPorts_->second;

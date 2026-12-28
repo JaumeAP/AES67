@@ -1,5 +1,6 @@
 #include "Grandmaster.h"
 
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "Profiles/PtpIntervals.h"
 
 #include <chrono>
@@ -51,7 +52,7 @@ bool Grandmaster::start(std::string& error) {
     }
 
     port_.clockIdentity = PTPClockIdentity::fromMAC(sockets_.mac().data());
-    port_.portNumber = 1;
+    port_.portNumber = kMasterCapablePortNumber;
     port_.domainNumber = profile_->settings.domainNumber;
     port_.majorSdoId = profile_->settings.majorSdoId;
 

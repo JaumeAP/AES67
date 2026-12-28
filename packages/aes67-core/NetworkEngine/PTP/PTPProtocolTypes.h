@@ -17,6 +17,8 @@
 //
 #pragma once
 
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -321,8 +323,8 @@ struct PTPSlaveConfig {
     // from that of every other port of the same clock identity, a master
     // included: every instance on one interface has one identity, from its MAC,
     // and a slave drops what comes with its own identity and number as its
-    // own. The default is what a master has, so a slave beside one sets this.
-    uint16_t portNumber = 1;
+    // own.
+    uint16_t portNumber = kSlaveOnlyPortNumber;
 
     // IEEE 1588-2008 §13.1 ports; overridable for the unprivileged
     // loopback test (2026-08-31), same knob as PTPMasterConfig's.

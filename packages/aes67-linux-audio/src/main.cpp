@@ -7,7 +7,6 @@
 //
 #include "AlsaCard.h"
 #include "NetworkEngine/NetworkUtils.h"
-#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "Options.h"
 #include "PtpStreamClock.h"
 #include "Service.h"
@@ -35,8 +34,6 @@ std::unique_ptr<StreamClock> makeClock(const Settings& settings) {
     PTPSlaveConfig config;
     config.interfaceName = settings.interfaceName;
     config.domain = static_cast<uint8_t>(settings.clock.domain);
-    // aes67-ptpd, on the same interface, is port 1 of the same clock.
-    config.portNumber = kSlaveOnlyPortNumber;
     return std::make_unique<PtpStreamClock>(config);
 }
 

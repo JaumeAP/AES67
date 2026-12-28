@@ -509,7 +509,8 @@ TEST_CASE("Without a complete Sync of the parent there is no Delay_Req") {
     CHECK(timesRead == 1);
 
     // From this port, and with the sequence its answer has to carry.
-    CHECK(Message(request->begin(), request->end()) == delayReq(ClockId{}, 1));
+    CHECK(Message(request->begin(), request->end()) ==
+          fromPort(delayReq(ClockId{}, 1), kSlaveOnlyPortNumber));
 
     // The Sync of a parent that has been replaced is nobody's.
     deliverMaster(slave, announce(kOtherClockId, kClockClassLocked));
@@ -775,10 +776,8 @@ TEST_CASE("A slave beside this driver's master, of one MAC, follows it") {
         deliverMaster(slave, fromPort(announce(shared, 6), kMasterCapablePortNumber));
         return diagnosticsOf(slave).isConnected;
     };
-    CHECK(isFollowed(kSlaveOnlyPortNumber));
+    CHECK(isFollowed(PTPSlaveConfig{}.portNumber));  // nobody has to set it
     CHECK(isFollowed(kDaemonPortNumber));
-    // What a configuration that sets none has is the master's own.
-    CHECK_FALSE(isFollowed(PTPSlaveConfig{}.portNumber));
 }
 
 TEST_CASE("A message that is wrong about its length or its time is dropped") {
