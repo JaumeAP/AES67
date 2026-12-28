@@ -36,8 +36,9 @@ public:
         /// nothing while there are too few to have one.
         std::optional<int64_t> deviationNs;
         bool locked{false};
-        /// Locked, but the last measurements agree on another offset: either
-        /// they were all held up or a clock was set. Never without a lock.
+        /// Locked, but the last measurement, or the last few when they come
+        /// often, is of another offset: it was held up, or a clock was set.
+        /// Never without a lock.
         bool inDoubt{false};
     };
 

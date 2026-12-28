@@ -312,6 +312,14 @@ request. The RTSP client escapes its path; this one does not.
   with one that is not.
 - The Manager installs the driver with `ditto` over the bundle that is there,
   which leaves the files that the new version no longer has.
+- `DriverManager.swift` goes on growing, and no test sees the order in which it
+  installs: the copy, the login item, the daemon, and what is said of each. A
+  `DriverInstaller` that is given its steps can be tested without a password.
+- `DriverManager.uninstallDriver()` unregisters the daemon before it asks for the
+  password. When that is cancelled the driver stays and the daemon is gone.
+  There, and where the device is switched on or off, `killall` finding no
+  `coreaudiod` still counts as a failure; `PrivilegedScript.restartCoreAudio` is
+  the form that does not.
 - `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
   periods out in almost every case, and `TestDebugLog.cpp` and
   `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
@@ -386,9 +394,9 @@ changes.
 
 ### ThreadSanitizer reports races on `std::cout` in three PTP suites
 
-**Where:** `TestPTPLoopback.cpp`, `TestPTPClock.cpp` and `TestPTPService.cpp`,
-and the log lines of `PTPSlave.cpp` and `PTPDInterface.cpp`, in
-`packages/aes67-macos-driver`.
+**Where:** `TestPTPLoopback.cpp`, `TestPTPClock.cpp` and
+`TestPTPDInterface.cpp`, and the log lines of `PTPSlave.cpp` and
+`PTPDInterface.cpp`, in `packages/aes67-macos-driver`.
 
 **What happens:** the test prints from its main thread while the slave's
 receive thread logs the master it follows, with `std::hex` and `std::dec`, and
@@ -417,9 +425,10 @@ the line in a local stream and write it in one go.
 2. A Mac that becomes grandmaster shows clock class 255 and accuracy 0xFE, what
    the slave left when it stopped, while its Announce says 248.
 3. The constructor, the struct and `PTPClock` start from class 248 and
-   `clearLock` writes 255. On the path of the privileged daemon, and only
-   there, `isConnected` stays true with no master to name: it says that the
-   daemon answers.
+   `clearLock` writes 255. While the daemon is the source, and only then,
+   `isConnected` can be true with no master to name: it says that the daemon
+   answers. That lasts for the five seconds that one with no lock is given, or
+   for as long as the slave of the driver cannot start.
 
 **Suggested fix:** export the count, and fill it, the class and the accuracy
 from the master in that role. Call `clearLock` wherever the state starts anew.
@@ -534,6 +543,16 @@ the doubt to end before its first packet.
   `running_` left true. All the loops want the `poll()` form of `SelectWait.h`
   and one shared pause after a failure; then `addReadable()` and the `fd_set`
   form can go. Its comments still say "stop, do not spin" of a failure.
+- What a slave measured is copied field by field four times: into a
+  `PTPMeasurement` (`PTPSlave::reportMeasurement`), from there into the state and
+  the diagnostics (`PTPDInterface::takeMeasurement`), into the daemon's status
+  (`aes67ptpd.cpp`) and back into a `PTPMeasurement`
+  (`PTPDInterface::serviceLoop`); `TestPTPDInterface.cpp` does the daemon's once
+  more. A field that is added is easily left out of one. A pair of functions
+  between `PTPMeasurement` and `PTPServiceStatus`, tested there and back, would
+  do for the last three.
+- `PTPSlave` has an `offset_` and an `offsets_`: what it publishes and what it
+  works out from. Names that say which is which would do.
 - `TestSelectWait.cpp` has no case for an interrupted wait nor for an error of
   `poll()` itself.
 - `Tests/CMakeLists.txt`: "handed to it the same way", above `TestPTPSlave`,
