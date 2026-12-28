@@ -3,7 +3,7 @@ project(aes67_resampler LANGUAGES CXX)
 
 # The resampler and the loop that steers it, as a library of its own: standard
 # C++ and nothing else, so that a program that only wants to go from one clock
-# to another does not build the network code. ../CMakeLists.txt links it too.
+# to another does not build the network code. The package links it too.
 add_library(aes67_resampler STATIC
     BlockResampler.cpp
     FilterTable.cpp

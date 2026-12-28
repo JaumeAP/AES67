@@ -24,6 +24,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null || {
 echo "==> Build"
 cmake --build build -j > /dev/null || { echo "FAIL: build" >&2; exit 1; }
 
+echo "==> The resampler on its own, as other programs take it"
+cmake -S src/resampler -B build/resampler-alone -DCMAKE_BUILD_TYPE=Release > /dev/null \
+    && cmake --build build/resampler-alone -j > /dev/null || {
+    echo "FAIL: the resampler does not build alone" >&2; exit 1; }
+
 echo "==> Tests"
 ctest --test-dir build --output-on-failure -R '^Audiod\.' -LE "$skipped" || {
     echo "FAIL: tests" >&2; exit 1; }

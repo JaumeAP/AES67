@@ -63,7 +63,7 @@ endif()
 find_package(Threads REQUIRED)
 
 # The resampler and its rate loop, which other programs can take on their own.
-add_subdirectory(src aes67-resampler)
+add_subdirectory(src/resampler)
 
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.
@@ -157,7 +157,9 @@ if(BUILD_TESTS)
             set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 1800)
         endfunction()
 
-        foreach(suite SampleFormat Resampler RateLoop Streams Settings DescriptionSource Status)
+        # On its library alone, which has to do without the rest.
+        add_audiod_test(Resampler unit aes67_resampler)
+        foreach(suite SampleFormat RateLoop Streams Settings DescriptionSource Status)
             add_audiod_test(${suite} unit aes67_linux_audio)
         endforeach()
         target_compile_definitions(TestAudiodSettings PRIVATE
