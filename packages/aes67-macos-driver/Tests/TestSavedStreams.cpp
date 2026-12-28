@@ -158,6 +158,19 @@ TEST_CASE("Two Entries With One Id Are Two, And Are Removed One By One") {
     CHECK(entriesOf(file).empty());
 }
 
+TEST_CASE("A Saved Sender Counts With The Senders") {
+    const ConfigFile file("sender");
+    PersistedStreamConfig sender = saved("Out", 2);
+    sender.isTransmit = true;
+    REQUIRE(StreamConfigManager().saveConfig({saved("In", 0), sender}));
+
+    ManagerFixture mac;
+    mac.manager.setUsableChannelCount(2);   // of the inputs, which "In" fills
+    REQUIRE(mac.manager.loadSavedStreams());
+    CHECK(mac.manager.hasStream(sender.mapping.streamID));
+    CHECK(mac.manager.getUnloadedStreams().empty());
+}
+
 TEST_CASE("An Entry Without An Id Is Kept, And No Call Without One Removes It") {
     const ConfigFile file("no-id");
     PersistedStreamConfig nameless = saved("Nameless", 0);

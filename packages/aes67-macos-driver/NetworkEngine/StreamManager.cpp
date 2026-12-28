@@ -1423,7 +1423,7 @@ bool StreamManager::loadSavedStreams() {
 
         // Check if stream can be added (validate sample rate, channels, etc.)
         std::string error;
-        if (!canAddStream(config.sdp, /*isTransmit=*/false, &error)) {
+        if (!canAddStream(config.sdp, config.isTransmit, &error)) {
             passOver(error);
             continue;
         }
