@@ -19,9 +19,12 @@
 #include "NetworkEngine/Discovery/SAPListener.h"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -82,6 +85,27 @@ TEST_CASE("A deletion is heard as one, and identifies what it withdraws") {
     CHECK(heard.isDeletion);
     CHECK(heard.msgIdHash == hash);
     CHECK(heard.originatingSource == mapped(192, 168, 1, 20));
+}
+
+TEST_CASE("Announcements leave with the TTL that RFC 2974 asks for") {
+    // Sec 3: 255. The socket is the announcer's own, so it is looked for among
+    // those of this process: the one that was not there before.
+    const auto multicastTtls = [] {
+        std::map<int, int> ttls;
+        for (int fd = 0; fd < 1000; ++fd) {
+            unsigned char ttl = 0;
+            socklen_t size = sizeof(ttl);
+            if (::getsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, &size) == 0) ttls[fd] = ttl;
+        }
+        return ttls;
+    };
+    const auto before = multicastTtls();
+    SAPAnnouncer announcer;
+    REQUIRE(announcer.initialize("127.0.0.1"));
+    auto opened = multicastTtls();
+    for (const auto& one : before) opened.erase(one.first);
+    REQUIRE(opened.size() == 1);
+    CHECK(opened.begin()->second == 255);
 }
 
 TEST_CASE("The header is the one RFC 2974 describes") {

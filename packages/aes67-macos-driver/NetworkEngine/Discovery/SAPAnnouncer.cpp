@@ -79,8 +79,9 @@ public:
             }
         }
 
-        // Keep announcements on the local segment like other SAP senders.
-        unsigned char ttl = 32;
+        // RFC 2974 sec 3. How far an announcement goes is decided by the scope
+        // of its group and not by its TTL.
+        unsigned char ttl = 255;
         ::setsockopt(sockFd_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
         // Do not loop our own announcements back to a local SAPListener -

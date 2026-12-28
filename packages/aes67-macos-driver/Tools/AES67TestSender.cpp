@@ -124,8 +124,8 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
         return;
     }
 
-    // Set multicast TTL
-    uint8_t ttl = 32;
+    // Set multicast TTL (RFC 2974 sec 3)
+    uint8_t ttl = 255;
     setsockopt(sockfd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
     // Announce on the same interface the audio goes out on, or the kernel
