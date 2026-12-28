@@ -104,11 +104,11 @@
 "Device sample rate" = "Frecuencia del dispositivo";
 "Amplifier unit" = "Unidad amplificadora";
 "Single unit" = "Unidad única";
+"This Mac is the reference clock" = "Este Mac es el reloj de referencia";
+"This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.";
 "No PTP master clock detected on the network." = "No se ha detectado ningún reloj maestro PTP en la red.";
 "Troubleshooting steps:" = "Pasos para revisarlo:";
 "Troubleshooting" = "Resolución de problemas";
-"This Mac is the reference clock" = "Este Mac es el reloj de referencia";
-"This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.";
 "PTP master found but clock not yet locked." = "Maestro PTP encontrado, pero el reloj aún no ha enganchado.";
 "What to check:" = "Qué hay que mirar:";
 "No Sync messages received yet - check network path to master." = "Aún no ha llegado ningún mensaje Sync: revisa el camino de red hasta el maestro.";

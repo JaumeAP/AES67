@@ -95,11 +95,11 @@ The device is active — parameters read at startup are locked. Deactivate it to
 Device sample rate	Freqüència del dispositiu	Frecuencia del dispositivo
 Amplifier unit	Unitat amplificadora	Unidad amplificadora
 Single unit	Unitat única	Unidad única
+This Mac is the reference clock	Aquest Mac és el rellotge de referència	Este Mac es el reloj de referencia
+This Mac is the PTP grandmaster. The others follow its clock, and it follows none.	Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.	Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.
 No PTP master clock detected on the network.	No s'ha detectat cap rellotge mestre PTP a la xarxa.	No se ha detectado ningún reloj maestro PTP en la red.
 Troubleshooting steps:	Passos per mirar-ho:	Pasos para revisarlo:
 Troubleshooting	Resolució de problemes	Resolución de problemas
-This Mac is the reference clock	Aquest Mac és el rellotge de referència	Este Mac es el reloj de referencia
-This Mac is the PTP grandmaster. The others follow its clock, and it follows none.	Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.	Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.
 PTP master found but clock not yet locked.	Mestre PTP trobat, però el rellotge encara no ha enganxat.	Maestro PTP encontrado, pero el reloj aún no ha enganchado.
 What to check:	Què cal mirar:	Qué hay que mirar:
 No Sync messages received yet - check network path to master.	Encara no ha arribat cap missatge Sync: mira el camí de xarxa fins al mestre.	Aún no ha llegado ningún mensaje Sync: revisa el camino de red hasta el maestro.
