@@ -13,8 +13,8 @@
 # Every package verifies itself: scripts/gate.sh runs each package's own gate,
 # and .githooks/pre-push runs that.
 #
-# The grandmaster firmware was a package here too. It is standalone again, in
-# JaumeAP/AES67-master-box-, and consumes t41-ptp as a submodule of its own.
+# The grandmaster box was a package here too. It is a project of its own again,
+# and takes this repository as a dependency at a fixed commit.
 
 cmake_minimum_required(VERSION 3.20)
 

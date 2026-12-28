@@ -1,7 +1,7 @@
 # AES67
 
 AES67 audio-over-IP: a macOS driver, the platform-free core it is built on,
-and the Teensy PTP library a grandmaster box uses. Four packages, three of which came
+and a PTP library for the Teensy. Four packages, three of which came
 from three repositories and are kept together because they are read together,
 not because they build together.
 
@@ -18,9 +18,8 @@ not because they build together.
 | [`packages/aes67-ravenna`](packages/aes67-ravenna) | RAVENNA's session layer and the NMOS APIs a controller routes with: DNS-SD over mDNS and the RTSP DESCRIBE that hands over the SDP, IS-04 so the device is on the list, IS-05 to give one device another's stream, IS-08 for the grid channel by channel. The SDP is the core's and the grid is the core's matrix | CMake, C++20 |
 | [`packages/t41-ptp`](packages/t41-ptp) | IEEE 1588 for the Teensy 4.1, a fork of `IMS-AS-LUH/t41-ptp`, carrying QNEthernet and TimeLib under `libraries/`. A submodule: [`JaumeAP/t41-ptp`](https://github.com/JaumeAP/t41-ptp), the only package here that is a repository of its own | Arduino / PlatformIO |
 
-The grandmaster firmware that consumes `t41-ptp` is not here: it is
-[`JaumeAP/AES67-master-box-`](https://github.com/JaumeAP/AES67-master-box-),
-standalone, and takes `t41-ptp` as a submodule.
+The grandmaster box is not here: it is a project of its own, and takes this
+repository as a dependency at a fixed commit.
 
 ## Verification
 
@@ -86,8 +85,8 @@ The other CMake packages -- `aes67-profiles`, `aes67-core`, `aes67-ravenna`,
 directory, and `ravenna-alsa-lkm` wants Linux and the running kernel's headers.
 
 ```bash
-git clone --recurse-submodules https://github.com/JaumeAP/AES67.git
-cd AES67
+git clone --recurse-submodules https://github.com/JaumeAP/AES67-macOS-Linux.git
+cd AES67-macOS-Linux
 cmake -S . -B build && cmake --build build
 ctest --test-dir build --output-on-failure
 ```

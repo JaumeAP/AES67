@@ -47,7 +47,7 @@ Accelerate codec.
 
 ## Building and checking
 
-This is a package of the `JaumeAP/AES67` monorepo. It used to be a repository
+This is a package of the `JaumeAP/AES67-macOS-Linux` monorepo. It used to be a repository
 of its own, `JaumeAP/aes67-core`, which is archived and read-only now.
 
 ```bash
