@@ -38,7 +38,8 @@ public:
     /// Writes a file next to it and gives that one its name, so that a crash or
     /// a full disk leaves the old text or the new one and never a part. Makes
     /// the folder if it has to. Where the path is a link, the file it points to
-    /// is the one replaced.
+    /// is the one replaced. In a folder that takes no new file it writes over
+    /// the one that is there, which a crash can cut short, and logs that.
     bool write(const std::string& text) override;
 
 private:

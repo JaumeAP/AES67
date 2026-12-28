@@ -46,6 +46,31 @@ bool writeAndClose(std::FILE* file, const std::string& text) {
     return good;
 }
 
+/// Writes over the file itself, for a folder that takes no new one. When there
+/// is no room, what was there goes back if it can.
+bool writeInPlace(const std::string& target, const std::string& text) {
+    const std::string before = TextFile(target).read().text;
+    const auto put = [&target](const std::string& what) {
+        std::FILE* const file = std::fopen(target.c_str(), "wb");
+        return file != nullptr && writeAndClose(file, what) && TextFile(target).read().text == what;
+    };
+    if (::access(target.c_str(), R_OK | W_OK) != 0) {
+        AES67_LOGF("TextFile: cannot write %s nor next to it: %s", target.c_str(),
+                   std::strerror(errno));
+        return false;
+    }
+    if (put(text)) {
+        AES67_LOGF("TextFile: %s written over, not replaced in one step: its folder takes no new file",
+                   target.c_str());
+        return true;
+    }
+    const std::string why = std::strerror(errno);
+    const bool back = put(before);
+    AES67_LOGF("TextFile: %s not written, and %s: %s", target.c_str(),
+               back ? "left as it was" : "what it had may be lost", why.c_str());
+    return false;
+}
+
 } // namespace
 
 StoredText TextFile::read() const {
@@ -72,9 +97,10 @@ bool TextFile::write(const std::string& text) {
     // In the same folder, or it could not take the other's place in one step.
     // One that a crash left behind is in the way.
     const std::string fresh = target + ".tmp";
-    ::unlink(fresh.c_str());
-    std::FILE* const file = std::fopen(fresh.c_str(), "wbx");
+    const bool inTheWay = ::unlink(fresh.c_str()) != 0 && errno != ENOENT;
+    std::FILE* const file = inTheWay ? nullptr : std::fopen(fresh.c_str(), "wbx");
     if (file == nullptr) {
+        if (errno == EACCES || errno == EPERM) return writeInPlace(target, text);
         AES67_LOGF("TextFile: cannot make %s: %s", fresh.c_str(), std::strerror(errno));
         return false;
     }
