@@ -8,6 +8,7 @@
 #include "SimpleRTP.h"
 #include "PCMCodec.h"
 #include "NetworkEngine/PTP/PTPTime.h"
+#include "NetworkEngine/RTP/DiscardTogether.h"
 #include "NetworkEngine/RTP/MediaClock.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "Driver/DebugLog.h"
@@ -128,6 +129,7 @@ bool RTPTransmitter::start() {
     }
 
     sequenceNumber_ = 0;
+    discardOldAudio();
 
     // Record start time for precise packet timing, and next to it what the
     // media clock shows. a=mediaclk:direct ties the RTP timestamp to the
@@ -291,6 +293,26 @@ void RTPTransmitter::followReferenceClock(std::chrono::steady_clock::time_point 
     }
     if (timestamp_.check(referenceNs) != RTP::SenderTimestamp::Change::None) {
         timestampChanges_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void RTPTransmitter::discardOldAudio() {
+    std::vector<size_t> channels;
+    const auto read = [&](size_t deviceChannel) {
+        if (deviceChannel < deviceChannels_.size()) channels.push_back(deviceChannel);
+    };
+    if (mapping_.routes.empty()) {
+        for (size_t channel = 0; channel < sdp_.numChannels; ++channel) {
+            read(mapping_.deviceChannelStart + channel);
+        }
+    }
+    for (const ChannelRoute& route : mapping_.routes) read(route.deviceChannel);
+
+    // Core Audio writes all channels of a block in much less than this.
+    const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
+    if (!RTP::discardTogether(deviceChannels_, channels, pause)) {
+        AES67_LOGF("RTPTransmitter: the channels could not be started in step (stream=%s)",
+                   sdp_.sessionName.c_str());
     }
 }
 

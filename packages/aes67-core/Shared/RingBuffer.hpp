@@ -107,6 +107,11 @@ public:
         return toRead;
     }
 
+    /// Drops everything written so far (consumer thread only). RT-safe.
+    void discard() noexcept {
+        readIndex_.store(writeIndex_.load(std::memory_order_acquire), std::memory_order_release);
+    }
+
     /// Number of elements available for reading. Thread-safe, RT-safe.
     size_t available() const noexcept {
         const size_t writeIdx = writeIndex_.load(std::memory_order_acquire);

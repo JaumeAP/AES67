@@ -95,6 +95,11 @@ private:
     /// reference clock. On the transmit thread, at a packet boundary.
     void followReferenceClock(std::chrono::steady_clock::time_point due);
 
+    /// Drops what the device channels it reads hold, before its thread exists.
+    /// Core Audio goes on writing them while nobody reads, until they are full:
+    /// sent from there, the audio would be late by all of that for ever.
+    void discardOldAudio();
+
     // Read audio from device channels and interleave
     bool readDeviceChannels(float* interleavedAudio, size_t frameCount);
 
