@@ -48,7 +48,7 @@ TEST_CASE("A Followed Sink Keeps Its Routes, Interface And Buffer Depth") {
     file.write(text);
 
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     REQUIRE(restored.manager.getActiveStreams().size() == 1);
     const StreamID id = restored.manager.getActiveStreams().front().id;
 
@@ -260,7 +260,7 @@ TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
 
     // And after a restart.
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(first) == 0);
     second.connectionAddress = "239.69.6.4";
     CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(second) == 1);
@@ -295,7 +295,7 @@ TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Resta
         CHECK(source(fixture) == "192.168.1.61");
     }
     ManagerFixture restored;
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 0);
     announced.setDestination("239.69.6.2");
     CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 1);

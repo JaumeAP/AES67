@@ -12,9 +12,10 @@
 #include <string>
 #include <vector>
 #include "NetworkEngine/JsonFields.h"
+#include "NetworkEngine/TextStore.h"
 
+#include <memory>
 #include <optional>
-#include <filesystem>
 
 namespace AES67 {
 
@@ -78,6 +79,15 @@ struct SavedStreamList {
     bool whole{true};
 };
 
+/// What is saved. Unreadable is something that is there and is no list of
+/// streams, or that cannot be seen: not a machine that has never saved any.
+enum class SavedStatus { NothingSaved, Unreadable, Read };
+
+struct SavedStreams {
+    SavedStatus status{SavedStatus::NothingSaved};
+    std::vector<SavedStream> entries;
+};
+
 //
 // Stream Configuration Manager
 //
@@ -87,7 +97,14 @@ struct SavedStreamList {
 //
 class StreamConfigManager {
 public:
+    /// On the settings file, wherever the search finds it, its .bak and its
+    /// .damaged.
     StreamConfigManager();
+    /// On another place. `backup` takes the text of `store` when that is not
+    /// understood, before it is written over, or `damaged` does when `backup`
+    /// has a good list, which a damaged one may not replace.
+    StreamConfigManager(std::unique_ptr<TextStore> store, std::unique_ptr<TextStore> backup,
+                        std::unique_ptr<TextStore> damaged);
     ~StreamConfigManager();
 
     //
@@ -95,13 +112,11 @@ public:
     //
 
     /// Get the active configuration file path (first found in search order).
+    /// Empty on another place than a file.
     const std::string& getConfigPath() const;
 
     /// Set a custom configuration file path (overrides search).
     void setConfigPath(const std::string& path);
-
-    /// Ensure the configuration directory exists.
-    bool ensureConfigDirectoryExists();
 
     /// Get all config search paths in order of priority.
     /// Search order:
@@ -118,19 +133,16 @@ public:
     // Save/Load Operations
     //
 
-    /// Whether there is something where the file goes, readable or not.
-    bool fileExists() const;
-
-    /// Writes these streams to the file, and after them the entries of `kept`
-    /// as they are (SavedStream::text). False, with the file as it was, when
-    /// what is in it could not be read and could not be copied to a .bak either.
+    /// Writes these streams, and after them the entries of `kept` as they are
+    /// (SavedStream::text). False, with what was saved as it was, when it
+    /// cannot be written, or when load() did not understand it and it cannot be
+    /// backed up either.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<std::string>& kept = {});
 
-    /// Every entry of the file. Nothing when there is no file or no list in it.
-    /// One that is not read whole is copied to a .bak, and stays where it is
-    /// until the next save.
-    std::optional<std::vector<SavedStream>> loadEntries();
+    /// Every entry of what is saved. What is not understood whole is backed up,
+    /// and stays where it is until the next save.
+    SavedStreams load();
 
     /// The streams of the file that could be read.
     std::optional<std::vector<PersistedStreamConfig>> loadConfig();
@@ -151,6 +163,9 @@ public:
 
     /// The entries of a settings file, or nothing when it has no list of them.
     static std::optional<SavedStreamList> entriesFromJSON(const std::string& text);
+
+    /// One of them, from its own text.
+    static SavedStream entryFromJSON(std::string text);
 
     // Parse stream configs from JSON string
     static std::optional<std::vector<PersistedStreamConfig>> fromJSON(const std::string& text);
@@ -178,10 +193,14 @@ public:
 private:
     std::string configPath_;
     std::string defaultConfigFile_{"streams.json"};
+    std::unique_ptr<TextStore> store_;
+    std::unique_ptr<TextStore> backup_;
+    std::unique_ptr<TextStore> damaged_;
 
-    /// The file has something that was not read and that no .bak has.
+    /// The store has something that load() did not understand and that neither
+    /// of the other two has.
     bool backupOwed_{false};
-    /// Copies the file to its .bak if that is owed. False when it cannot.
+    /// Copies it there if that is owed. False when it cannot.
     bool backUpIfOwed();
 
     // Helper methods for JSON serialization. The escaper is AES67::jsonEscape

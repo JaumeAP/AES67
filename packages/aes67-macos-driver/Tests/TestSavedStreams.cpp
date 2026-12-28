@@ -13,6 +13,7 @@
 #include "support/ManagerFixture.h"
 #include "support/SdpFixture.h"
 
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,7 +65,7 @@ TEST_CASE("What Was Not Loaded Is Still In The File, As It Was, After Every Save
     REQUIRE(untouched.size() == 5);
 
     ManagerFixture mac;
-    REQUIRE(mac.manager.loadSavedStreams());
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
     REQUIRE(mac.manager.getStreamCount() == 1);
     const std::vector<UnloadedStream> unloaded = mac.manager.getUnloadedStreams();
     REQUIRE(unloaded.size() == 4);
@@ -72,7 +73,7 @@ TEST_CASE("What Was Not Loaded Is Still In The File, As It Was, After Every Save
     CHECK(unloaded[0].id == disabled.mapping.streamID);
     CHECK(unloaded[0].reason == "it is disabled");
     CHECK(unloaded[1].reason.rfind("Sample rate mismatch", 0) == 0);
-    CHECK(unloaded[2].reason == "another stream has its channels");
+    CHECK(unloaded[2].reason == "its device channels are taken or do not exist");
     CHECK(unloaded[3].reason == "it cannot be read");
     CHECK(unloaded[3].id.isNull());
 
@@ -103,14 +104,14 @@ TEST_CASE("One Refused At A Start And Taken At The Next Is There Once") {
     REQUIRE(StreamConfigManager().saveConfig({fast}));
     {
         ManagerFixture mac;
-        CHECK_FALSE(mac.manager.loadSavedStreams());
-        CHECK(mac.manager.hasSavedFile());
+        CHECK(mac.manager.loadSavedStreams() == SavedStatus::Read);
+        CHECK(mac.manager.getStreamCount() == 0);
         REQUIRE(mac.manager.saveAllStreams());
     }
     {
         ManagerFixture mac;
         REQUIRE(mac.manager.setDeviceSampleRate(96000));
-        REQUIRE(mac.manager.loadSavedStreams());
+        REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
         CHECK(mac.manager.hasStream(fast.mapping.streamID));
         CHECK(mac.manager.getUnloadedStreams().empty());
         REQUIRE(mac.manager.saveAllStreams());
@@ -130,7 +131,7 @@ TEST_CASE("A Channel That A Kept Stream Had Can Be Used, And It Goes On Being Ke
     // The one that runs is the first in the file, so it is the one that has
     // the channels at the next start too.
     ManagerFixture mac;
-    REQUIRE(mac.manager.loadSavedStreams());
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(mac.manager.getActiveStreams().front().name == "New");
     REQUIRE(mac.manager.getUnloadedStreams().size() == 1);
     CHECK(mac.manager.getUnloadedStreams().front().name == "Fast");
@@ -144,7 +145,7 @@ TEST_CASE("Two Entries With One Id Are Two, And Are Removed One By One") {
     REQUIRE(StreamConfigManager().saveConfig({first, second}));
 
     ManagerFixture mac;
-    REQUIRE(mac.manager.loadSavedStreams());
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
     REQUIRE(mac.manager.getUnloadedStreams().size() == 1);
     CHECK(mac.manager.getUnloadedStreams().front().name == "Second");
     CHECK(mac.manager.getUnloadedStreams().front().reason == "another stream has its id");
@@ -166,9 +167,55 @@ TEST_CASE("A Saved Sender Counts With The Senders") {
 
     ManagerFixture mac;
     mac.manager.setUsableChannelCount(2);   // of the inputs, which "In" fills
-    REQUIRE(mac.manager.loadSavedStreams());
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(mac.manager.hasStream(sender.mapping.streamID));
     CHECK(mac.manager.getUnloadedStreams().empty());
+}
+
+TEST_CASE("One Refused At Every Start And Added By Hand Each Time Is In The File Once") {
+    const ConfigFile file("again");
+    // The second wants the channels of the first, at each start.
+    const PersistedStreamConfig late = saved("Late", 0);
+    PersistedStreamConfig sender = saved("Late", 0);
+    sender.isTransmit = true;
+    REQUIRE(StreamConfigManager().saveConfig({saved("First", 0), late, sender}));
+
+    ManagerFixture mac;
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
+    REQUIRE(mac.manager.getUnloadedStreams().size() == 2);
+
+    // Another stream in any one respect is not it.
+    for (const int respect : {0, 1, 2, 3, 4}) {
+        CAPTURE(respect);
+        SDPSession other = late.sdp;
+        if (respect == 0) other.sessionName = "Later";
+        if (respect == 1) other.connectionAddress = "239.69.1.99";
+        if (respect == 2) other.port = 5010;
+        if (respect == 3) other.encoding = "L16";
+        if (respect == 4) other.numChannels = 1;
+        REQUIRE_FALSE(mac.manager.addStream(other).isNull());
+        CHECK(mac.manager.getUnloadedStreams().size() == 2);
+    }
+
+    REQUIRE_FALSE(mac.manager.addStream(late.sdp).isNull());
+    REQUIRE(mac.manager.getUnloadedStreams().size() == 1);
+    CHECK(mac.manager.getUnloadedStreams().front().id == sender.mapping.streamID);
+    CHECK(entriesOf(file).size() == 8);
+}
+
+TEST_CASE("The Streams Are Loaded From And Saved To The Store That Is Given") {
+    struct Full : TextStore {
+        StoredText read() const override { return {StoredText::Status::Read, "{\"streams\": []}"}; }
+        bool write(const std::string&) override { return false; }
+    };
+    auto in = makeRings(64);
+    auto out = makeRings(64);
+    StreamManager manager(in, out, {[](int) {}, [](int) {}, [](int) { return true; }},
+                          std::make_unique<StreamConfigManager>(
+                              std::make_unique<Full>(), std::make_unique<Full>(),
+                              std::make_unique<Full>()));
+    CHECK(manager.loadSavedStreams() == SavedStatus::Read);
+    CHECK_FALSE(manager.saveAllStreams());
 }
 
 TEST_CASE("An Entry Without An Id Is Kept, And No Call Without One Removes It") {
@@ -178,7 +225,7 @@ TEST_CASE("An Entry Without An Id Is Kept, And No Call Without One Removes It") 
     REQUIRE(StreamConfigManager().saveConfig({nameless}));
 
     ManagerFixture mac;
-    CHECK_FALSE(mac.manager.loadSavedStreams());
+    CHECK(mac.manager.loadSavedStreams() == SavedStatus::Read);
     REQUIRE(mac.manager.getUnloadedStreams().size() == 1);
     CHECK_FALSE(mac.manager.removeStream(StreamID::null()));
     REQUIRE(mac.manager.saveAllStreams());

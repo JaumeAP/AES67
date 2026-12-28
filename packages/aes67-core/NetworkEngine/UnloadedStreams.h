@@ -46,6 +46,12 @@ public:
         return true;
     }
 
+    /// Lets go of every one that `isIt` says yes to.
+    template <typename Predicate>
+    void forgetIf(Predicate isIt) {
+        streams_.erase(std::remove_if(streams_.begin(), streams_.end(), isIt), streams_.end());
+    }
+
     void clear() { streams_.clear(); }
 
     const std::vector<UnloadedStream>& all() const { return streams_; }

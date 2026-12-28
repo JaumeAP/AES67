@@ -38,25 +38,19 @@ public:
         return !requiresLock() || !enabled() || domain < 0 || clocks_.isLocked(domain);
     }
 
-    /// Runs the clocks of these domains, and stops the others it started,
-    /// unless `keepOthers`. One clock serves all the streams of its domain.
-    void need(const std::set<int>& domains, bool keepOthers = false) {
-        std::set<int> needed;
-        if (enabled()) needed.insert(domains.lower_bound(0), domains.end());
-
-        for (const int domain : needed) {
-            if (running_.count(domain) != 0) continue;
+    /// Starts the clocks of these domains that do not run yet, one for all the
+    /// streams of a domain. One that runs is not stopped for want of a stream:
+    /// other devices may follow it. Disabled, stops all of them.
+    void need(const std::set<int>& domains) {
+        if (!enabled()) {
+            for (const int domain : running_) clocks_.stop(domain);
+            running_.clear();
+            return;
+        }
+        for (const int domain : domains) {
+            if (domain < 0 || running_.count(domain) != 0) continue;
             clocks_.start(domain);
             running_.insert(domain);
-        }
-        if (keepOthers) return;
-        for (auto it = running_.begin(); it != running_.end();) {
-            if (needed.count(*it) != 0) {
-                ++it;
-                continue;
-            }
-            clocks_.stop(*it);
-            it = running_.erase(it);
         }
     }
 

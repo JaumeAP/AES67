@@ -728,7 +728,7 @@ target_link_libraries(TestPTPDInterface PRIVATE doctest_headers)
 target_compile_features(TestPTPDInterface PRIVATE cxx_std_17)
 
 # The suites that make a StreamManager, with what the engine pulls in.
-foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream WaitingStreams SavedStreams)
+foreach(suite StreamManager SinkRepoint SinkRepointNetwork SenderRepoint MultiStream WaitingStreams SavedStreams)
     add_executable(Test${suite}
         Test${suite}.cpp
         ../NetworkEngine/PTP/PTPClock.cpp
@@ -971,6 +971,7 @@ add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
 add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME SinkRepoint COMMAND TestSinkRepoint)
 add_test(NAME SinkRepointNetwork COMMAND TestSinkRepointNetwork)
+add_test(NAME SenderRepoint COMMAND TestSenderRepoint)
 add_test(NAME WaitingStreams COMMAND TestWaitingStreams)
 add_test(NAME SavedStreams COMMAND TestSavedStreams)
 add_test(NAME StreamClocks COMMAND TestStreamClocks)
@@ -1016,6 +1017,7 @@ set_tests_properties(DeviceActivation PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamManager PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepointNetwork PROPERTIES LABELS "unit;network" TIMEOUT 60)
+set_tests_properties(SenderRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(WaitingStreams PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SavedStreams PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamClocks PROPERTIES LABELS "unit" TIMEOUT 60)

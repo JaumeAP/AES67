@@ -12,6 +12,7 @@
 
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace AES67;
@@ -52,7 +53,7 @@ TEST_CASE("Only A Lock That Is Required Is Waited For") {
     CHECK(clocks.admits(1));
 }
 
-TEST_CASE("A Clock Runs While A Stream Is On Its Domain") {
+TEST_CASE("A Clock Runs From Its First Stream Until PTP Is Off") {
     Noted noted;
     StreamClocks clocks(noted.clocks());
     clocks.need({0});
@@ -61,25 +62,15 @@ TEST_CASE("A Clock Runs While A Stream Is On Its Domain") {
     clocks.setEnabled(true);
     clocks.need({-1, 0, 5});
     CHECK(noted.news() == Calls{"start 0", "start 5"});
-    clocks.need({-1, 0, 5});
-    CHECK(noted.news().empty());
     clocks.need({5, 7});
-    CHECK(noted.news() == Calls{"start 7", "stop 0"});
-    clocks.need({0});
-    CHECK(noted.news() == Calls{"start 0", "stop 5", "stop 7"});
+    CHECK(noted.news() == Calls{"start 7"});
+    clocks.need({});
+    CHECK(noted.news().empty());
 
     clocks.setEnabled(false);
     clocks.need({0});
-    CHECK(noted.news() == Calls{"stop 0"});
-}
-
-TEST_CASE("A Clock That Is Kept Stops The Next Time") {
-    Noted noted;
-    StreamClocks clocks(noted.clocks());
+    CHECK(noted.news() == Calls{"stop 0", "stop 5", "stop 7"});
     clocks.setEnabled(true);
     clocks.need({0});
-    clocks.need({3}, /*keepOthers=*/true);
-    CHECK(noted.news() == Calls{"start 0", "start 3"});
-    clocks.need({3});
-    CHECK(noted.news() == Calls{"stop 0"});
+    CHECK(noted.news() == Calls{"start 0"});
 }

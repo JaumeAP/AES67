@@ -47,10 +47,6 @@ inline constexpr const char* kPTPDiagKeyCompetitorPriority1 = "competitorPriorit
 inline constexpr const char* kPTPDiagKeyCompetitorPriority2 = "competitorPriority2";
 inline constexpr const char* kPTPDiagKeySyncMessagesReceived = "syncMessagesReceived";
 inline constexpr const char* kPTPDiagKeyAnnounceMessagesReceived = "announceMessagesReceived";
-// A CFArray of CFStrings: the names of the streams that are silent until the
-// clock of their domain locks, whatever the domain. Empty unless the
-// installation requires the lock.
-inline constexpr const char* kPTPDiagKeyWaitingStreams = "waitingStreams";
 
 // FourCharCode 'a67s' ("AES67 Sessions") — the discovery gateway, same
 // mechanism as the diagnostics one above. Returns a CFArray of

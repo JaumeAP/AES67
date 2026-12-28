@@ -613,28 +613,39 @@ TEST_CASE("A number out of range costs its entry and not the program") {
 
 TEST_CASE("A file that is no list of streams stays, with a copy, until a save") {
     OwnFile file("corrupt");
-    CHECK_FALSE(file.manager.fileExists());
-    CHECK_FALSE(file.manager.loadEntries().has_value());
+    CHECK(file.manager.load().status == SavedStatus::NothingSaved);
     CHECK_FALSE(std::filesystem::exists(file.backup));
 
     // At two starts in a row: the first may not leave the second without one.
     file.write("{ \"streams\": [ half");
     for (int start = 0; start < 2; ++start) {
-        CHECK_FALSE(file.manager.loadEntries().has_value());
-        CHECK(file.manager.fileExists());
+        CHECK(file.manager.load().status == SavedStatus::Unreadable);
         CHECK(OwnFile::read(file.path) == "{ \"streams\": [ half");
         CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
     }
 
     REQUIRE(file.manager.saveConfig({}));
-    CHECK(file.manager.loadEntries()->empty());
+    const SavedStreams none = file.manager.load();
+    CHECK(none.status == SavedStatus::Read);
+    CHECK(none.entries.empty());
     CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
 
-    // An empty file has nothing worth the place of that copy.
+    // An empty file is not one that was never written, and has nothing worth
+    // the place of that copy.
     file.write("");
-    CHECK_FALSE(file.manager.loadEntries().has_value());
-    CHECK(file.manager.fileExists());
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
     CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+    CHECK(file.manager.saveConfig({}));
+}
+
+TEST_CASE("A damaged file is not put over the copy of a good one") {
+    OwnFile file("two-copies");
+    const std::string good = twoStreams();
+    std::ofstream(file.backup) << good;
+    file.write("{ \"streams\": [ half");
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(file.backup) == good);
+    CHECK(OwnFile::read(file.path.string() + ".damaged") == "{ \"streams\": [ half");
 }
 
 TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
@@ -644,9 +655,9 @@ TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
     text.replace(text.rfind("\"description\": \"\""), 17, "\"description\": \"5\" Mix 1]\"");
     OwnFile file("half");
     file.write(text);
-    const auto entries = file.manager.loadEntries();
-    REQUIRE(entries.has_value());
-    CHECK(entries->size() == 1);
+    const SavedStreams saved = file.manager.load();
+    CHECK(saved.status == SavedStatus::Read);
+    CHECK(saved.entries.size() == 1);
     CHECK(OwnFile::read(file.backup) == text);
 }
 
@@ -658,8 +669,7 @@ TEST_CASE("Nothing is written over what could be neither read nor copied") {
         MESSAGE("SKIP: this user reads everything");
         return;
     }
-    CHECK(file.manager.fileExists());
-    CHECK_FALSE(file.manager.loadEntries().has_value());
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
     CHECK_FALSE(file.manager.saveConfig({}));
 
     std::filesystem::permissions(file.path, std::filesystem::perms::owner_all);
@@ -674,7 +684,57 @@ TEST_CASE("Nothing is written over what could be neither read nor copied") {
 TEST_CASE("A link to a file that is not there is something that is there") {
     OwnFile file("link");
     std::filesystem::create_symlink(file.folder / "gone.json", file.path);
-    CHECK(file.manager.fileExists());
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+}
+
+namespace {
+
+/// A place that is no file, and that can be full.
+struct Shelf : TextStore {
+    struct Contents {
+        StoredText held;
+        bool full{false};
+    };
+    explicit Shelf(Contents& contents) : contents(contents) {}
+    StoredText read() const override { return contents.held; }
+    bool write(const std::string& text) override {
+        if (contents.full) return false;
+        contents.held = {StoredText::Status::Read, text};
+        return true;
+    }
+    Contents& contents;
+};
+
+} // namespace
+
+TEST_CASE("The streams are kept wherever the stores keep them") {
+    Shelf::Contents store;
+    Shelf::Contents backup;
+    Shelf::Contents damaged;
+    StreamConfigManager manager(std::make_unique<Shelf>(store), std::make_unique<Shelf>(backup),
+                                std::make_unique<Shelf>(damaged));
+    CHECK(manager.load().status == SavedStatus::NothingSaved);
+    REQUIRE(manager.saveConfig(
+        {StreamConfigManager::createConfig(createTestSDP("One"), createTestMapping(2, 0))}));
+    CHECK(manager.load().entries.size() == 1);
+
+    // Full: it says so, and what was there still is.
+    const std::string before = store.held.text;
+    store.full = true;
+    CHECK_FALSE(manager.saveConfig({}));
+    CHECK(store.held.text == before);
+    store.full = false;
+
+    // No room for the copy of what is not understood: nothing goes over it.
+    store.held.text = "half";
+    backup.full = true;
+    CHECK(manager.load().status == SavedStatus::Unreadable);
+    CHECK_FALSE(manager.saveConfig({}));
+    CHECK(store.held.text == "half");
+    backup.full = false;
+    CHECK(manager.saveConfig({}));
+    CHECK(backup.held.text == "half");
+    CHECK(damaged.held.text.empty());
 }
 
 //

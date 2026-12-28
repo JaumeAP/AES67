@@ -89,7 +89,7 @@ TEST_CASE("A Sink That Moves Asks For The Address Of Its Interface Again") {
         asked.push_back(name);
         return address;
     });
-    REQUIRE(fixture.manager.loadSavedStreams());
+    REQUIRE(fixture.manager.loadSavedStreams() == SavedStatus::Read);
     fixture.manager.setIOActive(true);
     if (PortHolder(35006).holds()) {
         MESSAGE("SKIP: no multicast group can be joined on the loopback here");

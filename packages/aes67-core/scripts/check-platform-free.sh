@@ -56,7 +56,8 @@ vector version"
 # not compile these files), but they are not free -- so they are named, and a
 # new one is a decision somebody makes rather than a line that slips through.
 #
-#   unistd.h, sys/stat.h   the config-file paths in Profiles/ConfigPaths.h
+#   unistd.h, sys/stat.h   the config-file paths in Profiles/ConfigPaths.h, and
+#                          fsync() and the mode of the file in TextStore.cpp
 #   sys/time.h, time.h     wall-clock time for SDP origin lines and timestamps
 #   stdio.h                DebugLog.h, which writes a file
 allowed="$allowed unistd.h sys/stat.h sys/time.h time.h stdio.h"

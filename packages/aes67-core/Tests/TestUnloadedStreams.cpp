@@ -52,3 +52,11 @@ TEST_CASE("One is let go of at a time, by its id") {
     streams.clear();
     CHECK(streams.all().empty());
 }
+
+TEST_CASE("All that are something are let go of together") {
+    UnloadedStreams streams;
+    for (const char* name : {"Same", "Other", "Same"}) streams.keep(entry("", name), "");
+    streams.forgetIf([](const UnloadedStream& stream) { return stream.name == "Same"; });
+    REQUIRE(streams.all().size() == 1);
+    CHECK(streams.all().front().name == "Other");
+}

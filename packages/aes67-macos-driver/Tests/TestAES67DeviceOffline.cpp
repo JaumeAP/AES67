@@ -314,8 +314,7 @@ TEST_CASE("The PTP Diagnostics Property Answers Before Anything Is Connected") {
                             kPTPDiagKeyEverWasMaster, kPTPDiagKeyHasCompetitor,
                             kPTPDiagKeyCompetitorPriority1, kPTPDiagKeyCompetitorPriority2,
                             kPTPDiagKeySyncMessagesReceived,
-                            kPTPDiagKeyAnnounceMessagesReceived,
-                            kPTPDiagKeyWaitingStreams}) {
+                            kPTPDiagKeyAnnounceMessagesReceived}) {
         INFO("key: " << key);
         CHECK(has(key));
     }
@@ -350,57 +349,6 @@ TEST_CASE("Test Streams Never Go Over A File That Is There") {
         std::ifstream file(home.streamsPath());
         CHECK(std::string{std::istreambuf_iterator<char>(file), {}} == text);
     }
-}
-
-TEST_CASE("The Diagnostics Property Names The Streams That Wait For The Lock") {
-    // PTP off is the default: it is asked for with the setting, as anybody
-    // would. No clock is there to lock on, so what waits goes on waiting.
-    const OwnHome home("waiting");
-    auto device = makeDevice();
-    device->Initialize();
-    StreamManager& manager = *device->GetStreamManager();
-    const auto waiting = [&] {
-        OSStatus status = kAudioHardwareUnspecifiedError;
-        CFPropertyListRef value =
-            queryCustomProperty(*device, kPTPDiagnosticsPropertySelector, status);
-        REQUIRE(value != nullptr);
-        CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, kPTPDiagKeyWaitingStreams,
-                                                    kCFStringEncodingUTF8);
-        const void* names = CFDictionaryGetValue(static_cast<CFDictionaryRef>(value), key);
-        REQUIRE(names != nullptr);
-        REQUIRE(CFGetTypeID(names) == CFArrayGetTypeID());
-        const CFIndex count = CFArrayGetCount(static_cast<CFArrayRef>(names));
-        bool named = false;
-        for (CFIndex i = 0; i < count; ++i) {
-            named = named || CFStringCompare(static_cast<CFStringRef>(CFArrayGetValueAtIndex(
-                                                 static_cast<CFArrayRef>(names), i)),
-                                             CFSTR("Late"), 0) == kCFCompareEqualTo;
-        }
-        CFRelease(key);
-        CFRelease(value);
-        return named ? count : -count;
-    };
-    CHECK(waiting() == 0);
-
-    manager.removeAllStreams();
-    manager.setRequirePTPLock(true);
-    manager.setPTPEnabled(true);
-    SDPSession late;
-    late.sessionName = "Late";
-    late.connectionAddress = "239.69.4.1";
-    late.port = 5004;
-    late.numChannels = 2;
-    late.sampleRate = 48000;
-    late.encoding = "L24";
-    late.payloadType = 97;
-    late.ptimeUs = 1000;
-    late.framecount = 48;
-    const StreamID id = manager.addStream(late);
-    REQUIRE_FALSE(id.isNull());
-    CHECK(waiting() == 1);
-    CHECK(manager.removeStream(id));
-    CHECK(waiting() == 0);
-    manager.setPTPEnabled(false);
 }
 
 TEST_CASE("The Diagnostics Property Answers Before Initialize Too") {

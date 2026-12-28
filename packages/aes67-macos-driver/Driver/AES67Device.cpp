@@ -719,14 +719,13 @@ void AES67Device::Initialize() {
 
     // Load saved stream configurations from disk
     AES67_LOG("AES67Device: Attempting to load saved stream configurations");
-    const bool neverSaved = !streamManager_->hasSavedFile();
-    streamManager_->loadSavedStreams();
+    const SavedStatus saved = streamManager_->loadSavedStreams();
 
     // Test streams for initial testing, on a machine that has never saved any.
     // Adding one saves the file, so a file that is there is left alone though
     // nothing came of it: the user removed every stream, or this start could
     // not use them, or could not read them.
-    if (neverSaved) {
+    if (saved == SavedStatus::NothingSaved) {
         // Create test RX stream (Network → Core Audio) on channels 0-7
         AES67_LOG("AES67Device: No saved streams found, adding test RX stream (239.1.1.1:5004, 8ch @ 48kHz)");
         SDPSession testSDP;
@@ -883,61 +882,34 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
         return true;   // already transmitting where it was asked to
     }
 
-    // Re-addressing is remove and re-create: a transmitter's socket carries
-    // its destination, and the flow builder is what knows how a profile
-    // addresses one. Under Dolby that is the whole point of patching a
+    // Under Dolby this is the whole point of patching a
     // SENDER at all -- an Atmos Connect receiver has no control protocol, its
     // address and destination port are fixed by its manual, and the per-flow
     // SOURCE ports are what identify the flows. Nothing can be patched onto
     // that device; the only end a controller can configure is this one.
-    ChannelMapping wantedMapping = stoppedMapping;
     if (!wasStopped) {
-        const auto mapping = streamManager_->getMapping(running->id);
-        if (!mapping) return false;
-        wantedMapping = *mapping;
+        // It may have gone since it was looked up.
+        return running != active.end() &&
+               streamManager_->repointTransmitStream(running->id, address, port);
     }
-    const uint16_t channels = current.numChannels;
-    const std::string name = current.sessionName;
-
-    // Read BEFORE removeStream() erases the entry this asks about. It used to
-    // be read after, where it was always nullopt and .value_or(0) handed
-    // createTxStream an ephemeral source port -- which is precisely the thing
-    // the comment below says must be preserved, since under the Dolby scheme
-    // the source port is what identifies a flow.
-    const uint16_t sourcePort = wasStopped
-        ? stoppedSourcePort
-        : streamManager_->getSourcePort(running->id).value_or(0);
-
-    // The clock goes on while the sender is neither here nor there: a new one
-    // would have to lock again before it sends.
-    const auto sameClock = streamManager_->holdClocks();
-
-    if (!wasStopped && !streamManager_->removeStream(running->id)) return false;
 
     // createTxStream, not createTxStreamFlows: this is ONE flow, and the flow
-    // builder numbers the flows it creates from zero. Re-addressing flow 2 of
+    // builder numbers the flows it creates from zero. Starting flow 2 of
     // four through it gave that flow flow 0's source port, which under the
     // Dolby scheme -- where the source port is what identifies a flow --
     // collided with the flow still running beside it. The source port is the
-    // one this flow already had, read above while the stream still existed.
-    const StreamID createdId = streamManager_->createTxStream(
-        name, address, port, channels, wantedMapping, sourcePort);
-    const std::vector<StreamID> created =
-        createdId.isNull() ? std::vector<StreamID>{} : std::vector<StreamID>{createdId};
+    // one this flow had when it was stopped.
+    const StreamID started =
+        streamManager_->createTxStream(current.sessionName, address, port, current.numChannels,
+                                       stoppedMapping, stoppedSourcePort);
+    if (started.isNull()) return false;   // the log has why; it is still a stopped sender
 
-    if (!created.empty() && wasStopped) {
+    {
         std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
         stoppedSenders_.erase(senderId);
     }
-    if (created.empty()) {
-        AES67_LOGF("AES67Device: sender '%s' could not be re-addressed to %s:%u — "
-                   "it is now down", name.c_str(), address.c_str(), port);
-        return false;
-    }
-
-    AES67_LOGF("AES67Device: controller re-addressed sender '%s' to %s:%u (%u channels, %zu flow%s)",
-               name.c_str(), address.c_str(), port, channels, created.size(),
-               created.size() == 1 ? "" : "s");
+    AES67_LOGF("AES67Device: controller started sender '%s' again, to %s:%u (%u channels)",
+               current.sessionName.c_str(), address.c_str(), port, current.numChannels);
     return true;
 }
 
@@ -1511,24 +1483,6 @@ void SetCFBool(CFMutableDictionaryRef dict, const char* key, bool value) {
     if (keyRef) CFRelease(keyRef);
 }
 
-void SetCFStrings(CFMutableDictionaryRef dict, const char* key,
-                  const std::vector<std::string>& values) {
-    CFStringRef keyRef = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
-    CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-    if (keyRef && array) {
-        for (const std::string& value : values) {
-            CFStringRef text =
-                CFStringCreateWithCString(kCFAllocatorDefault, value.c_str(), kCFStringEncodingUTF8);
-            if (!text) continue;
-            CFArrayAppendValue(array, text);
-            CFRelease(text);
-        }
-        CFDictionarySetValue(dict, keyRef, array);
-    }
-    if (keyRef) CFRelease(keyRef);
-    if (array) CFRelease(array);
-}
-
 } // namespace
 
 CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
@@ -1536,12 +1490,8 @@ CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
     // "Invoked by HAL on non-realtime thread" per aspl::Object) — safe to
     // go through StreamManager/PTPClockManager's own mutexes here.
     PTPDiagnostics diag;
-    std::vector<std::string> waiting;
     if (streamManager_) {
         diag = streamManager_->getPTPDiagnostics();
-        for (const StreamInfo& info : streamManager_->getActiveStreams()) {
-            if (info.waitingForLock) waiting.push_back(info.name);
-        }
     }
     // else: streamManager_ not created yet (queried before Initialize()) —
     // diag stays at PTPDiagnostics{}'s honest defaults (disconnected).
@@ -1568,7 +1518,6 @@ CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
     SetCFInt64(dict, kPTPDiagKeyCompetitorPriority2, diag.competitorPriority2);
     SetCFInt64(dict, kPTPDiagKeySyncMessagesReceived, diag.syncMessagesReceived);
     SetCFInt64(dict, kPTPDiagKeyAnnounceMessagesReceived, diag.announceMessagesReceived);
-    SetCFStrings(dict, kPTPDiagKeyWaitingStreams, waiting);
 
     return dict; // +1 from CFDictionaryCreateMutable — caller CFReleases, per RegisterCustomProperty's contract
 }

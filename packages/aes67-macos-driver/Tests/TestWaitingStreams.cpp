@@ -91,7 +91,8 @@ struct Installation {
         manager.setPTPEnabled(true);
     }
 
-    bool waits(const StreamID& id) const { return manager.getStreamInfo(id)->waitingForLock; }
+    StreamState state(const StreamID& id) const { return manager.getStreamInfo(id)->state; }
+    bool waits(const StreamID& id) const { return state(id) == StreamState::WaitingForLock; }
     bool startsSoon(const StreamID& id) const {
         return waitFor([&] { return !waits(id); }, 5s);
     }
@@ -142,7 +143,7 @@ TEST_CASE("Whoever Watches The Streams Is Told That One Has Started") {
     std::atomic<int> told{0};
     mac.manager.setStreamStatusCallback([&](const StreamInfo& info) {
         // With no lock held: it may ask.
-        if (!info.waitingForLock && !mac.waits(info.id)) ++told;
+        if (info.state == StreamState::Idle && !mac.waits(info.id)) ++told;
     });
     REQUIRE_FALSE(mac.manager.addStream(sessionIn(0)).isNull());
     mac.clocks.lock(0);
@@ -174,7 +175,7 @@ TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After
         const int domain = mac.manager.getTransmitSessions().front().ptpDomain;
         mac.clocks.lock(domain);
         CHECK(waitFor([&] { return isTaken(port); }, 5s));
-        CHECK_FALSE(mac.waits(id));
+        CHECK(mac.state(id) == StreamState::Running);
 
         // Without the lock it goes on, and through a pause of the audio too.
         mac.clocks.unlock(domain);
@@ -182,9 +183,10 @@ TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After
         CHECK(isTaken(port));
         mac.manager.setIOActive(false);
         CHECK_FALSE(isTaken(port));
+        CHECK(mac.state(id) == StreamState::Idle);
         mac.manager.setIOActive(true);
         CHECK(isTaken(port));
-        CHECK_FALSE(mac.waits(id));
+        CHECK(mac.state(id) == StreamState::Running);
     }
 }
 
@@ -201,28 +203,37 @@ TEST_CASE("A Lock That Comes While No Audio Runs Lets The Stream Start With It")
     CHECK(isTaken(port));
 }
 
-TEST_CASE("A Stream That Waits Is Removed With Its Clock") {
-    Installation mac;
-    const StreamID first = mac.manager.addStream(sessionIn(3));
-    const StreamID second = mac.manager.addStream(sessionIn(3, "Second"));
-    const size_t channels = mac.manager.getAvailableChannelCount();
+TEST_CASE("A Clock Outlives Its Streams, And Not PTP Nor The Manager") {
+    // Other devices may follow it, and a stream that comes back finds it locked.
+    FakeClocks clocks;
+    {
+        auto in = makeRings(64);
+        auto out = makeRings(64);
+        StreamManager manager(in, out, clocks.clocks());
+        manager.setAutoSave(false);
+        manager.setCompatibilityProfile(CompatibilityProfileKind::RAVENNA);
+        manager.setRequirePTPLock(true);
+        manager.setPTPEnabled(true);
+        const size_t channels = manager.getAvailableChannelCount();
+        const StreamID waiting = manager.addStream(sessionIn(3));
+        CHECK(manager.removeStream(waiting));
+        CHECK(manager.getAvailableChannelCount() == channels);
+        CHECK(clocks.running() == std::set<int>{3});
 
-    CHECK(mac.manager.removeStream(first));
-    CHECK(mac.clocks.running() == std::set<int>{3});   // the other needs it
-    CHECK(mac.manager.getAvailableChannelCount() == channels + 2);
+        clocks.lock(3);
+        const StreamID again = manager.addStream(sessionIn(3));
+        CHECK(manager.getStreamInfo(again)->state == StreamState::Idle);
+        manager.removeAllStreams();
+        CHECK(clocks.running() == std::set<int>{3});
+        CHECK(clocks.starts() == 1);
 
-    CHECK(mac.manager.removeStream(second));
-    CHECK(mac.clocks.running().empty());
-    mac.clocks.lock(3);
-    std::this_thread::sleep_for(kAWhile);
-    CHECK(mac.manager.getStreamCount() == 0);
-
-    // A running one takes its clock with it too.
-    const StreamID third = mac.manager.addStream(sessionIn(3, "Third"));
-    mac.clocks.lock(3);
-    REQUIRE(mac.startsSoon(third));
-    mac.manager.removeAllStreams();
-    CHECK(mac.clocks.running().empty());
+        manager.setPTPEnabled(false);
+        CHECK(clocks.running().empty());
+        manager.setPTPEnabled(true);
+        REQUIRE_FALSE(manager.addStream(sessionIn(4)).isNull());
+        CHECK(clocks.running() == std::set<int>{4});
+    }
+    CHECK(clocks.running().empty());
 }
 
 TEST_CASE("A Stream That Waits Can Be Pointed Elsewhere") {
@@ -240,7 +251,7 @@ TEST_CASE("A Stream That Waits Can Be Pointed Elsewhere") {
     REQUIRE(mac.manager.repointReceiveStream(id, there));
     CHECK(mac.manager.getStreamInfo(id)->multicast.ip == "239.69.4.9");
     CHECK(mac.waits(id));
-    CHECK(mac.clocks.running() == std::set<int>{5});
+    CHECK(mac.clocks.running() == std::set<int>{0, 5});
     CHECK_FALSE(isTaken(here.port));
     CHECK_FALSE(isTaken(there.port));
 
@@ -263,30 +274,94 @@ TEST_CASE("A Stream That Waits Can Be Pointed Elsewhere") {
     // On another clock it waits like a new one.
     REQUIRE(mac.manager.repointReceiveStream(id, here));
     CHECK(mac.waits(id));
-    CHECK(mac.clocks.running() == std::set<int>{0});
     CHECK_FALSE(isTaken(again.port));
     mac.clocks.lock(0);
     REQUIRE(mac.startsSoon(id));
     CHECK(isTaken(here.port));
 }
 
-TEST_CASE("A Clock Is Held Over A Stream That Is Made Again") {
+TEST_CASE("A Sink Whose Source Changes Its Domain And Nothing Else Is On That Clock") {
+    // By the announcement of its source, or by a controller.
+    for (const bool announced : {true, false}) {
+        CAPTURE(announced);
+        Installation mac;
+        SDPSession session = sessionIn(0);
+        session.originAddress = "192.168.1.50";
+        const StreamID id = mac.manager.addStream(session);
+        const auto move = [&](int domain) {
+            session.ptpDomain = domain;
+            return announced ? mac.manager.updateReceiveStreamsFromAnnouncement(session) == 1
+                             : mac.manager.repointReceiveStream(id, session);
+        };
+
+        // While it waits, and with its audio.
+        CHECK(move(5));
+        CHECK(mac.waits(id));
+        CHECK(mac.manager.getStreamInfo(id)->ptp.domain == 5);
+        CHECK(mac.clocks.running() == std::set<int>{0, 5});
+        mac.clocks.lock(5);
+        CHECK(mac.startsSoon(id));
+        CHECK(move(6));
+        CHECK(mac.waits(id));
+        mac.clocks.lock(6);
+        CHECK(mac.startsSoon(id));
+
+        // One that has locked already is not waited for.
+        CHECK(move(5));
+        CHECK_FALSE(mac.waits(id));
+
+        // And a profile that has one domain keeps the sink where it is.
+        mac.manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
+        CHECK_FALSE(move(9));
+        CHECK(mac.manager.getStreamInfo(id)->ptp.domain == 5);
+    }
+}
+
+TEST_CASE("A Sender Sent Elsewhere Goes On, Or Goes On Waiting") {
     Installation mac;
-    const StreamID id = mac.manager.addStream(sessionIn(0));
-    mac.clocks.lock(0);
-    REQUIRE(mac.startsSoon(id));
-    {
-        const auto held = mac.manager.holdClocks();
-        mac.manager.removeStream(id);
-        CHECK_FALSE(mac.waits(mac.manager.addStream(sessionIn(0, "Again"))));
-    }
-    CHECK(mac.clocks.starts() == 1);
-    {
-        const auto held = mac.manager.holdClocks();
-        mac.manager.removeAllStreams();
-        CHECK(mac.clocks.running() == std::set<int>{0});
-    }
-    CHECK(mac.clocks.running().empty());
+    mac.manager.setIOActive(true);
+    const uint16_t port = freePort();
+    const StreamID id = mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
+                                                   createTestMapping(2, 0), port);
+    REQUIRE_FALSE(id.isNull());
+    CHECK(mac.manager.repointTransmitStream(id, "239.69.4.3", 5004));
+    CHECK(mac.waits(id));
+    CHECK_FALSE(isTaken(port));
+
+    const int domain = mac.manager.getTransmitSessions().front().ptpDomain;
+    mac.clocks.lock(domain);
+    REQUIRE(waitFor([&] { return mac.state(id) == StreamState::Running; }, 5s));
+    mac.clocks.unlock(domain);
+    CHECK(mac.manager.repointTransmitStream(id, "239.69.4.4", 5004));
+    CHECK(mac.state(id) == StreamState::Running);
+    CHECK(isTaken(port));
+}
+
+TEST_CASE("The Streams Can Be Asked For While The Clocks Stop") {
+    // Stopping one joins its threads, which takes as long as it takes.
+    std::atomic<bool> answered{false};
+    bool inTime = false;
+    std::thread asker;
+    StreamManager* asked = nullptr;
+    auto in = makeRings(64);
+    auto out = makeRings(64);
+    StreamManager manager(in, out, {[](int) {},
+                                    [&](int) {
+                                        asker = std::thread([&] {
+                                            asked->getStreamCount();
+                                            answered = true;
+                                        });
+                                        inTime = waitFor([&] { return answered.load(); }, 2s);
+                                    },
+                                    [](int) { return true; }});
+    asked = &manager;
+    manager.setAutoSave(false);
+    manager.setPTPEnabled(true);
+    REQUIRE_FALSE(manager.addStream(sessionIn(0)).isNull());
+    manager.setPTPEnabled(false);
+    REQUIRE(asker.joinable());
+    asker.join();
+    CHECK(inTime);
 }
 
 TEST_CASE("A Lock That Is No Longer Required Is Not Waited For") {
@@ -306,17 +381,17 @@ TEST_CASE("Saved Streams Wait After A Restart As Well") {
         {StreamConfigManager::createConfig(sessionIn(4, "In"), createTestMapping(2, 0)), sender}));
 
     Installation mac;
-    REQUIRE(mac.manager.loadSavedStreams());
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
     CHECK(mac.manager.getUnloadedStreams().empty());
     CHECK(mac.clocks.running() == std::set<int>{0, 4});
     REQUIRE(mac.manager.getActiveStreams().size() == 2);
-    for (const StreamInfo& info : mac.manager.getActiveStreams()) CHECK(info.waitingForLock);
+    for (const StreamInfo& info : mac.manager.getActiveStreams()) CHECK(mac.waits(info.id));
 
     // Each for its own clock.
     mac.clocks.lock(0);
     CHECK(mac.startsSoon(sending.streamID));
     for (const StreamInfo& info : mac.manager.getActiveStreams()) {
-        CHECK(info.waitingForLock == (info.name == "In"));
+        CHECK(mac.waits(info.id) == (info.name == "In"));
     }
 
     // And one that waits is saved as any other.

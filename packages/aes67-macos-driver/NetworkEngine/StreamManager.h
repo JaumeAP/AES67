@@ -39,10 +39,11 @@ public:
     /// @param inputChannels  Ring buffers written by RTP receivers (RX path).
     /// @param outputChannels Ring buffers read by RTP transmitters (TX path).
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels);
-    /// With other clocks than those of this host. A test gives clocks that lock
-    /// when it says so.
+    /// With other clocks than those of this host, and other settings than its
+    /// file. A test gives clocks that lock when it says so.
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
-                  DomainClocks clocks);
+                  DomainClocks clocks,
+                  std::unique_ptr<StreamConfigManager> saved = std::make_unique<StreamConfigManager>());
     ~StreamManager();
 
     // Prevent copy/move
@@ -125,7 +126,9 @@ public:
     /// nothing in the driver path ever called
     /// PTPClockManager::getClockForDomain(), so the whole PTP subsystem —
     /// slave, master, BMCA, arbitrator — was compiled and never run.
-    /// The clock stops when the last stream of its domain goes.
+    /// The clock then runs until PTP is disabled or this manager goes, also
+    /// with no stream left: it may be the grandmaster of the network, and a
+    /// stream that comes back would have to wait for a new one to lock.
     ///
     /// Off by default, deliberately. Starting PTP opens multicast sockets
     /// and threads on a path that has been verified against real hardware
@@ -141,20 +144,14 @@ public:
     ///
     /// A stream that has to wait is a stream like any other: it has its id and
     /// its channels, it is listed, saved, moved and removed, and its clock
-    /// runs. StreamInfo::waitingForLock says that it is silent, and it starts
-    /// by itself when the clock locks.
+    /// runs. Its state is StreamState::WaitingForLock, and it starts by itself
+    /// when the clock locks.
     ///
     /// The lock is asked for once. When it is lost later the stream goes on: a
     /// sender counts its timestamps on from where they were, and stopping for a
     /// change of grandmaster would cost more than it saves.
     void setRequirePTPLock(bool require) { clocks_.setRequireLock(require); }
     bool getRequirePTPLock() const { return clocks_.requiresLock(); }
-
-    /// Keeps the clocks that run running for as long as what this returns is
-    /// kept, though no stream needs them. For who removes a stream to make it
-    /// again somewhere else: a clock started anew takes seconds to lock. Not to
-    /// outlive this object.
-    [[nodiscard]] std::shared_ptr<void> holdClocks();
 
     /// No stream that waits starts any more, and no callback comes from that,
     /// once this returns. For the owner of the callbacks, before it goes.
@@ -192,11 +189,13 @@ public:
     // Stream Management - RX
     //
 
-    /// Add an RX stream with automatic channel assignment. Returns the new StreamID.
-    StreamID addStream(const SDPSession& sdp);
+    /// Add an RX stream with automatic channel assignment. Returns the new
+    /// StreamID, or a null one: `errorOut`, when given, then says why.
+    StreamID addStream(const SDPSession& sdp, std::string* errorOut = nullptr);
 
     /// Add an RX stream with explicit channel mapping.
-    StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping);
+    StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping,
+                       std::string* errorOut = nullptr);
 
     /// Import an RX stream from an SDP file on disk.
     StreamID importSDPFile(const std::string& filepath);
@@ -227,6 +226,7 @@ public:
     /// sourcePort binds the transmitter's local UDP port explicitly instead
     /// of leaving it kernel-assigned — 0 (default) for every profile but
     /// DMA. See CompatibilityProfile::useFixedMulticastWithPerFlowSourcePort.
+    /// Null when it was refused, and `errorOut` says why.
     StreamID createTxStream(
         const std::string& name,
         const std::string& multicastIP,
@@ -234,7 +234,8 @@ public:
         uint16_t numChannels,
         const ChannelMapping& mapping,
         uint16_t sourcePort = 0,
-        int dscp = -1
+        int dscp = -1,
+        std::string* errorOut = nullptr
     );
 
     /// Creates a TX stream of any width as one or more flows. A flow
@@ -300,7 +301,8 @@ public:
     // Query
     //
 
-    // Get all active streams, those that wait for a PTP lock among them
+    /// Every stream there is, whatever its state: also one that waits for a PTP
+    /// lock or could not start.
     std::vector<StreamInfo> getActiveStreams() const;
 
     // Full SDP of every TX stream - the sources this driver offers, for SAP
@@ -320,7 +322,7 @@ public:
     // Auto sink-follow (RAVENNA auto_sinks_update): given a freshly parsed SAP
     // announcement, re-point any RECEIVE stream bound to that source onto the
     // source's new transport (multicast address, port, sample rate, encoding,
-    // ptime, payload type, source filter) when it has changed, preserving the
+    // ptime, payload type, source filter) or PTP domain when it has changed, preserving the
     // sink's device-channel mapping, and its source filter too when a
     // controller chose it. Streams are matched by the sender's session name
     // AND SDP origin address, both of which have to be known, plus the unicast
@@ -330,14 +332,15 @@ public:
     // device-channel re-map that could collide with neighbouring streams) —
     // refused and logged instead. The decision is evaluateSinkFollow()
     // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
-    // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
+    // changed. A no-op unless setAutoSinkFollow(true) (the default).
     size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
 
     /// Points one receive stream at what `wanted` describes. It stays the same
     /// stream: its id, its name, its whole channel mapping, the interface it
     /// listens on and the depth of its buffer are kept, and only its receiver
     /// is replaced. Where it already listens there, it takes on whose stream
-    /// that is and nothing is interrupted.
+    /// that is and nothing is interrupted, unless that is on another PTP domain
+    /// whose lock it has to wait for.
     ///
     /// `wanted` has the sender's session name, which is what the stream is
     /// followed by from then on.
@@ -352,6 +355,17 @@ public:
     /// old one is started again, which can fail as well: the stream is then
     /// silent until audio restarts, and the log says so.
     bool repointReceiveStream(const StreamID& id, const SDPSession& wanted);
+
+    /// Has one sender transmit to another address and port. It stays the same
+    /// stream: its id, its name, its channel mapping, its source port and its
+    /// DSCP are kept, and so is its clock.
+    ///
+    /// False when there is no such sender, this device cannot send there or the
+    /// new transmitter does not start, and `errorOut` says why. The sender then
+    /// goes on where it was, with the one exception that
+    /// repointReceiveStream() has.
+    bool repointTransmitStream(const StreamID& id, const std::string& address, uint16_t port,
+                               std::string* errorOut = nullptr);
 
     // Effective DSCP for a transmit stream: the stream's own override when
     // set (>= 0), else the active profile's recommendedDscp. Inline + static
@@ -415,17 +429,15 @@ public:
     // Configuration Persistence
     //
 
-    /// Loads the streams of the settings file. Once, before any is added: one
-    /// that runs already would count as not loaded. False when none was loaded,
-    /// which does not say that none is saved: see getUnloadedStreams().
-    bool loadSavedStreams();
-
-    /// Whether there is a settings file, also one that cannot be read.
-    bool hasSavedFile() const;
+    /// Loads the streams of the settings file, and says whether there was
+    /// anything to load. Once, before any is added: one that runs already would
+    /// count as not loaded. Read does not say that a stream came of it: see
+    /// getUnloadedStreams().
+    SavedStatus loadSavedStreams();
 
     /// What loadSavedStreams() found in the file and did not load: what is
     /// disabled, refused or cannot be read. It stays in the file, through every
-    /// save, until removeStream().
+    /// save, until removeStream() or until the same stream is added again.
     std::vector<UnloadedStream> getUnloadedStreams() const;
 
     /// Persist all current streams to disk, and those that were not loaded.
@@ -490,6 +502,34 @@ private:
     /// who calls it reports the change and saves once it is let go.
     bool moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
 
+    /// Gives `managed` a receiver or transmitter for `sdp` in place of the one
+    /// it has. What it says went wrong, with the old one running again if that
+    /// was possible, or nothing. With streamsMutex_ held.
+    std::string replaceEngine(ManagedStream& managed, const SDPSession& sdp,
+                              const std::string& interfaceIP);
+
+    /// The same packets on another clock: it goes on when that one lets it, and
+    /// otherwise waits, as a new stream does. With streamsMutex_ held.
+    void changeClock(ManagedStream& managed, int domain);
+
+    /// Adds a stream that has its session and its direction, with an id made
+    /// here, and then lets `lock` go to say so and save. Null when refused.
+    StreamID addNew(ManagedStream managed, const ChannelMapping& mapping,
+                    std::unique_lock<std::mutex>& lock, std::string* errorOut);
+
+    /// The one way into streams_: gives `managed`, whose mapping has its id,
+    /// its channels and its receiver or transmitter, starts it if that is due
+    /// and counts it. Why not, with nothing left behind, or nothing. With
+    /// streamsMutex_ held; who calls it settles the clocks and reports it.
+    std::string insertStream(ManagedStream managed);
+
+    /// Loads one entry of the settings file. Why not, or nothing. With
+    /// streamsMutex_ held.
+    std::string loadSavedStream(const SavedStream& entry);
+
+    /// Logs why a stream was not added and hands it on.
+    static StreamID refused(const SDPSession& sdp, const std::string& why, std::string* errorOut);
+
     // Validation helpers
     /// canAddStream(), or with `inPlaceOf` whether that stream could be
     /// this one instead: with the same channels, so nothing that counts
@@ -535,18 +575,28 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void notifyStreamStatusChanged(const StreamInfo& info);
 
-    /// Runs the PTP clocks that the streams need and no others, and has the
-    /// locks looked at while a stream waits for one. After any change to the
-    /// streams or to their domains, with streamsMutex_ held.
+    /// Starts the PTP clocks that the streams need, or with PTP disabled stops
+    /// all of them, and has the locks looked at while a stream waits for one.
+    /// After a stream comes or gets another domain, and NOT with streamsMutex_
+    /// held: stopping a clock joins its threads.
     void settleClocks();
 
-    /// Whether `managed`, which has no audio yet, has to wait for its clock.
-    void waitForLockIfDue(ManagedStream& managed);
+    // StreamInfo::state is set in the next three and in startLockedStreams(),
+    // and nowhere else. All of these are called with streamsMutex_ held.
+
+    /// For one that does not run: has it wait if its clock is not locked.
+    void askForLock(ManagedStream& managed);
 
     /// Starts its receiver or transmitter, unless no Core Audio client is
     /// running or it waits for a lock. False when it should have started and
-    /// did not. With streamsMutex_ held.
+    /// did not.
     bool startIfDue(ManagedStream& managed);
+
+    /// Stops it. One that waits for a lock goes on waiting.
+    static void stop(ManagedStream& managed);
+
+    /// Makes its receiver or transmitter, not started.
+    void createEngine(ManagedStream& managed);
 
     /// Starts the streams whose clock has locked by now, on the thread of
     /// lockWatch_. Whether others still wait.
@@ -582,7 +632,7 @@ private:
     // for the same reason profileKind_ is: canAddStream() must be callable
     // both with streamsMutex_ held (addStream/createTxStream) and without
     // it (getAddStreamError), so it can't take the lock to sum streams_
-    // itself. Kept in step by addStream/createTxStream on success and by
+    // itself. Kept in step by insertStream on success and by
     // removeStream/removeAllStreams on removal — see those for the actual
     // increment/decrement.
     std::atomic<uint32_t> rxChannelsInUse_{0};
@@ -616,7 +666,7 @@ private:
     std::atomic<uint32_t> playoutDelaySamples_{0};
 
     StreamClocks clocks_;
-    int clockHolds_{0};   // See holdClocks(); guarded by streamsMutex_
+    std::mutex clocksMutex_;   // For settleClocks(); taken before streamsMutex_
 
     mutable std::mutex refClockMutex_;
     std::string activeGrandmaster_;

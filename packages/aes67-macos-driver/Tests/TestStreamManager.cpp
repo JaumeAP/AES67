@@ -706,7 +706,7 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
     {
         ManagerFixture restored;
         restored.manager.setAutoSave(false);
-        REQUIRE(restored.manager.loadSavedStreams());
+        REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
 
         // The whole point: on the transmit side, and only there.
         const std::vector<SDPSession> transmitting = restored.manager.getTransmitSessions();
@@ -828,7 +828,7 @@ TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
 
     ManagerFixture restored;
     restored.manager.setAutoSave(false);
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
 
     // Two were saved at one address, and they are still two.
     std::set<std::string> names;
