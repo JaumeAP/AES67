@@ -919,7 +919,8 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
     }
 
     const bool moves = !sameTransport(managed.sdp, sdp);
-    const bool changesClock = sdp.ptpDomain != managed.sdp.ptpDomain;
+    const int domainBefore = managed.sdp.ptpDomain;
+    const bool changesClock = sdp.ptpDomain != domainBefore;
     std::string error;
     if ((moves || changesClock) && !canCarry(sdp, /*isTransmit=*/false, &error, &id)) {
         return refuse(error);
@@ -940,9 +941,15 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
 
         error = replaceEngine(managed, sdp, interfaceIP);
         if (!error.empty()) return refuse(error);
+    }
+    if (moves) {
         AES67_LOGF("StreamManager: sink '%s' re-pointed to %s:%u (%s %u ch @ %u Hz)",
                    sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
                    sdp.encoding.c_str(), sdp.numChannels, sdp.sampleRate);
+    }
+    if (changesClock) {
+        AES67_LOGF("StreamManager: sink '%s' goes from PTP domain %d to %d",
+                   sdp.sessionName.c_str(), domainBefore, sdp.ptpDomain);
     }
 
     // Also when it already listened there: whose stream it is may have changed,
