@@ -10,21 +10,34 @@
 namespace AES67::LinuxAudio {
 namespace {
 
+/// How late the receiver's thread may be while a clock steps.
+constexpr double kLateSeconds = 0.0007;
+
 struct Levels {
-    size_t left;      ///< in the ring after a read, on average
-    size_t block;     ///< a period of the card's, in the stream's frames
-    size_t headroom;  ///< between the ring's highest level and RingGuard
+    size_t left;       ///< in the ring after a read, on average
+    size_t block;      ///< a period of the card's, in the stream's frames
+    size_t mostExtra;  ///< above the target, before RingGuard leaves packets out
 };
 
 std::optional<Levels> levelsFor(unsigned rate, size_t packetFrames, const CardFormat& card) {
+    // The level goes half a packet up and down around its mean, and the mean
+    // moves when a clock steps. With packets of 1 ms or less the usual margin is
+    // enough for that; longer ones need more, and where RingGuard has no room
+    // for the usual one it may be less, down to that.
+    const auto moves = static_cast<size_t>(std::ceil(RateLoop::furthest(
+        rate, RateLoop::stepFor(packetFrames, rate, card.period, card.rate))));
+    const size_t swing = packetFrames / 2 + moves;
+    const size_t least = swing + static_cast<size_t>(kLateSeconds * rate);
+    const auto usual = static_cast<size_t>(LevelWatch::kMarginSeconds * rate);
     Levels levels{};
-    levels.left = packetFrames + static_cast<size_t>(LevelWatch::kMarginSeconds * rate);
     levels.block = static_cast<size_t>(
         std::ceil(static_cast<double>(card.period) * rate / card.rate));
     const size_t room = RTP::RingGuard::roomFor(levels.block);
-    const size_t highest = levels.left + levels.block + packetFrames;
-    if (highest + packetFrames > room || room > kRingFrames) return std::nullopt;
-    levels.headroom = room - highest;
+    const size_t others = packetFrames + levels.block + swing;
+    if (others + least > room || room > kRingFrames) return std::nullopt;
+    levels.left = packetFrames + std::max(least, std::min(usual, room - others));
+    const size_t before = levels.left + levels.block;
+    levels.mostExtra = std::max(moves, (room - before - packetFrames / 2) / 2);
     return levels;
 }
 
@@ -40,8 +53,15 @@ PlaybackStream::PlaybackStream(Rings& rings, std::vector<size_t> channels, unsig
 std::optional<std::string> PlaybackStream::whyNot(unsigned rate, size_t packetFrames,
                                                   const CardFormat& card) {
     if (levelsFor(rate, packetFrames, card)) return std::nullopt;
-    return "packets of " + std::to_string(packetFrames) + " frames and a card period of " +
-           std::to_string(card.period) + " do not go together: the ring between them is too short";
+    std::string reason = "packets of " + std::to_string(packetFrames) +
+                         " frames and a card period of " + std::to_string(card.period) +
+                         " do not go together: the ring between them is too short";
+    CardFormat other = card;
+    for (other.period = 1024; other.period >= 16; other.period /= 2) {
+        if (!levelsFor(rate, packetFrames, other)) continue;
+        return reason + ". A \"period\" of " + std::to_string(other.period) + " would do";
+    }
+    return reason;
 }
 
 void PlaybackStream::prepare(const CardFormat& card) {
@@ -54,13 +74,13 @@ void PlaybackStream::prepare(const CardFormat& card) {
 
     const double target =
         static_cast<double>(levels->left) + static_cast<double>(card.buffer) * inPerOut_;
-    const double mostExtra = std::min(static_cast<double>(levels->headroom) / 2.0,
+    const double mostExtra = std::min(static_cast<double>(levels->mostExtra),
                                       LevelWatch::kMostExtraSeconds * rate_);
     resampler_ = BlockResampler::toCard(card.period, inPerOut_, channels_.size());
     loop_.emplace(rate_, target,
                   RateLoop::stepFor(packetFrames_, rate_, card.period, card.rate));
     watch_.emplace(card, target + mostExtra);
-    block_ = levels->block;
+    gate_.emplace(card, levels->block, levels->left);
     meter_.target.store(static_cast<uint32_t>(levels->left + levels->block));
 }
 
@@ -110,17 +130,12 @@ void PlaybackStream::render(float* interleaved, size_t queued) {
 
     if (watch_->tooHigh(total) && running_) stop();
     if (!running_) {
-        if (total < loop_->target()) {
-            watch_->settled(false);
-            return;
-        }
-        const auto extra = std::min(static_cast<size_t>(total - loop_->target()), level);
+        const StartGate::Step step = gate_->next(total - loop_->target());
+        const size_t extra = std::min(step.leaveOut, level);
         discard(extra);
+        if (!step.start) return;
         level -= extra;
         total -= static_cast<double>(extra);
-        // What was held up somewhere comes all at once: starting in the middle
-        // of that would keep the rest of it as delay.
-        if (!watch_->settled(extra <= block_ + packetFrames_)) return;
         resampler_->reset();
         loop_->restart();
         running_ = true;

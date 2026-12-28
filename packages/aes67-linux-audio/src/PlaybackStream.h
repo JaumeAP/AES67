@@ -11,7 +11,9 @@
 // this thread is late; the sum does not.
 //
 // On average the ring is left with one packet and 4 ms: the packet because
-// they come whole, the 4 ms for a receiver's thread or a card that is late.
+// they come whole, the 4 ms for a receiver's thread or a card that is late and
+// for a clock that steps. Packets of more than 1 ms get more than 4, as the
+// level moves by more with them.
 // When packets come later than that, the card's buffer covers for it too: the
 // next period is only due when the last one is nearly played.
 //
@@ -22,6 +24,7 @@
 #include "LevelWatch.h"
 #include "RateLoop.h"
 #include "Rings.h"
+#include "StartGate.h"
 #include "StreamMeter.h"
 
 #include <cstddef>
@@ -72,10 +75,10 @@ private:
 
     CardFormat card_;
     double inPerOut_{1.0};
-    size_t block_{0};  ///< a period of the card's, in the stream's frames
     std::optional<BlockResampler> resampler_;  ///< none on a card this does not go with
     std::optional<RateLoop> loop_;
     std::optional<LevelWatch> watch_;
+    std::optional<StartGate> gate_;
     bool running_{false};
     StreamMeter meter_;
 };

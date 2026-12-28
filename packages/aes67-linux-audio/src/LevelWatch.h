@@ -28,20 +28,17 @@ public:
     /// `highest` is the level that is too high.
     LevelWatch(const CardFormat& card, double highest)
         : highest_(highest),
-          periods_(1 + static_cast<size_t>(kSettleSeconds * card.rate) / card.period) {}
+          periods_(settlePeriods(card)) {}
+
+    /// The card's periods in that long.
+    static size_t settlePeriods(const CardFormat& card) {
+        return 1 + static_cast<size_t>(kSettleSeconds * card.rate) / card.period;
+    }
 
     /// Whether the level has been too high for long enough.
     bool tooHigh(double level) {
         over_ = level > highest_ ? over_ + 1 : 0;
         return over_ >= periods_;
-    }
-
-    /// Whether it has been calm for long enough; the count then starts again.
-    bool settled(bool calm) {
-        calm_ = calm ? calm_ + 1 : 0;
-        if (calm_ < periods_) return false;
-        calm_ = 0;
-        return true;
     }
 
 private:
@@ -50,7 +47,6 @@ private:
     double highest_;
     size_t periods_;
     size_t over_{0};  ///< periods in a row
-    size_t calm_{0};
 };
 
 }  // namespace AES67::LinuxAudio

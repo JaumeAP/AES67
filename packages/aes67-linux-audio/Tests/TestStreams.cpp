@@ -39,6 +39,17 @@ CardFormat cardOf(unsigned rate, unsigned channels, size_t period) {
     return {rate, channels, SampleFormat::S32, period, 3 * period};
 }
 
+/// A different part of a time that is at most `most`, each time it is asked.
+class Uneven {
+public:
+    explicit Uneven(double most) : most_(most) {}
+    double next() { return most_ * static_cast<double>(random_()) / 4294967296.0; }
+
+private:
+    double most_;
+    std::mt19937 random_{1};
+};
+
 /// RTPReceiver's side of the rings: a sine on every channel, each channel with
 /// its own sign so that a swap shows.
 struct Sender {
@@ -51,12 +62,18 @@ struct Sender {
     double next{0.0};
     int interruptions{0};
     AES67::RTP::RingGuard guard{kRingFrames};
+    Uneven late{0.0};  ///< of its packets, which keep their order
+    double held{0.0};
 
     void until(double now) {
         std::vector<float> samples(packet);
-        while (next <= now) {
+        for (; next + held <= now; held = late.next()) {
             const auto step = guard.next(rings[channels.front()].available(), packet);
             if (step.drop || step.silence > 0) ++interruptions;
+            const std::vector<float> silence(step.silence);
+            for (const size_t channel : channels) {
+                rings[channel].write(silence.data(), silence.size());
+            }
             for (size_t c = 0; !step.drop && c < channels.size(); ++c) {
                 for (size_t i = 0; i < packet; ++i) {
                     samples[i] = (c % 2 ? -1.0F : 1.0F) *
@@ -81,11 +98,13 @@ struct Transmitter {
     double next{0.0};
     int dry{0};
     std::vector<std::vector<float>> heard{};
+    Uneven late{0.0};  ///< of its thread
+    double held{0.0};
 
     void until(double now) {
         heard.resize(channels);
         std::vector<float> samples(packet);
-        while (next <= now) {
+        for (; next + held <= now; held = late.next()) {
             for (size_t c = 0; c < channels; ++c) {
                 const size_t got = rings[firstRing + c].read(samples.data(), packet);
                 std::fill(samples.begin() + static_cast<std::ptrdiff_t>(got), samples.end(), 0.0F);
@@ -329,6 +348,24 @@ TEST_CASE("A stream whose packets do not fit under RingGuard is refused with the
     REQUIRE(reason);
     CHECK(reason->find("512") != std::string::npos);
     CHECK(reason->find("1024") != std::string::npos);
+    // 4 ms at 96 kHz: the period of 192 is a whole packet, so the level steps
+    // by one when the clocks slip, and there is no room for that.
+    const auto other = PlaybackStream::whyNot(96000, 384, cardOf(48000, 2, 192));
+    REQUIRE(other);
+    CHECK(other->find("\"period\" of 1024 would do") != std::string::npos);
+    CHECK_FALSE(PlaybackStream::whyNot(96000, 384, cardOf(48000, 2, 1024)));
+}
+
+TEST_CASE("Every AES67 packet time goes with every usual period at 48 kHz") {
+    for (const size_t packet : {6, 12, 16, 48, 192}) {
+        for (const size_t period : {64, 128, 192, 240, 256, 480, 512, 960, 1024, 2048, 4096}) {
+            CAPTURE(packet);
+            CAPTURE(period);
+            CHECK_FALSE(PlaybackStream::whyNot(48000, packet, cardOf(48000, 2, period)));
+        }
+    }
+    // And short packets of 192 kHz with the default one, with less than 4 ms.
+    CHECK_FALSE(PlaybackStream::whyNot(192000, 24, cardOf(48000, 2, 256)));
 }
 
 TEST_CASE("On a card that turned out not to go with the packets a stream is silent") {
@@ -393,51 +430,51 @@ TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
 
 namespace {
 
-/// Two clocks, and a card's thread that wakes up to `late` seconds after a
-/// period is due, a different time each period.
+/// Two clocks, and two threads that wake late, by a different time each time.
 struct Conditions {
     size_t packet;
     size_t period;
     double ppm;  ///< how much faster the network's clock is
     double ppmAfter;
     double stepAt;
-    double late;
+    double cardLate;     ///< at most, in seconds
+    double networkLate;  ///< the same
     double seconds;
 };
 
-struct Heard {
+struct Outcome {
     std::vector<float> signal{};  ///< of the last two minutes, when playing
-    int interruptions{0};         ///< by either side, once it had started
+    double startedAt{-1.0};       ///< when the first sound came
+    int interruptions{0};         ///< by either side, since then
 };
 
-class LateThread {
+/// The frame a card is at each time its thread has woken for the next period.
+class CardThread {
 public:
-    LateThread(size_t period, double late) : period_(period), late_(late) {}
-    /// The frame the card is at when the thread has woken for the next period.
+    CardThread(size_t period, double late) : period_(period), late_(late * kRate) {}
     size_t wake() {
         due_ += static_cast<double>(period_);
-        const double part = static_cast<double>(random_()) / 4294967296.0;
-        at_ = std::max(at_, due_ + part * late_ * kRate);
+        at_ = std::max(at_, due_ + late_.next());
         return static_cast<size_t>(at_);
     }
 
 private:
     size_t period_;
-    double late_;
+    Uneven late_;
     double due_{0.0};
     double at_{0.0};
-    std::mt19937 random_{1};
 };
 
-Heard played(const Conditions& with) {
+Outcome played(const Conditions& with) {
     auto rings = makeRings();
     Sender sender{*rings, {0}, with.packet, kRate, with.ppm};
+    sender.late = Uneven(with.networkLate);
     PlaybackStream stream(*rings, {0}, 48000, with.packet);
     const CardFormat card = cardOf(48000, 1, with.period);
     stream.prepare(card);
-    LateThread thread(with.period, with.late);
+    CardThread thread(with.period, with.cardLate);
     std::vector<float> out(with.period);
-    Heard heard;
+    Outcome outcome;
     int atStart = 0;
     size_t written = card.buffer;
     for (size_t at = thread.wake(); static_cast<double>(at) < with.seconds * kRate;
@@ -448,25 +485,29 @@ Heard played(const Conditions& with) {
         for (; written + with.period <= at + card.buffer; written += with.period) {
             std::fill(out.begin(), out.end(), 0.0F);
             stream.render(out.data(), written > at ? written - at : 0);
+            if (outcome.startedAt < 0.0 && sounds(out)) {
+                outcome.startedAt = now;
+                atStart = sender.interruptions;
+            }
             if (now > with.seconds - 120.0) {
-                heard.signal.insert(heard.signal.end(), out.begin(), out.end());
+                outcome.signal.insert(outcome.signal.end(), out.begin(), out.end());
             }
         }
-        if (now < 10.0) atStart = sender.interruptions;
     }
-    CHECK(sounds(out));
-    heard.interruptions =
+    outcome.interruptions =
         sender.interruptions - atStart + static_cast<int>(stream.meter().restarts.load());
-    return heard;
+    return outcome;
 }
 
-int captureInterruptions(const Conditions& with) {
+Outcome captured(const Conditions& with) {
     auto rings = makeRings();
     Transmitter transmitter{*rings, 0, 1, with.packet, with.ppm};
+    transmitter.late = Uneven(with.networkLate);
     CaptureStream stream(*rings, {0}, {0}, 48000, with.packet);
     stream.prepare(cardOf(48000, 1, with.period));
-    LateThread thread(with.period, with.late);
+    CardThread thread(with.period, with.cardLate);
     std::vector<float> in(with.period);
+    Outcome outcome;
     int atStart = 0;
     size_t taken = 0;
     for (size_t at = thread.wake(); static_cast<double>(at) < with.seconds * kRate;
@@ -474,28 +515,99 @@ int captureInterruptions(const Conditions& with) {
         const double now = static_cast<double>(at) / kRate;
         if (now >= with.stepAt) transmitter.ppm = with.ppmAfter;
         transmitter.until(now);
+        if (outcome.startedAt < 0.0 && sounds(transmitter.heard[0])) {
+            outcome.startedAt = now;
+            atStart = transmitter.dry;
+        }
         for (; taken + with.period <= at; taken += with.period) {
             for (size_t i = 0; i < with.period; ++i) {
                 in[i] = sineAt(1000.0, kRate, static_cast<double>(taken + i));
             }
             stream.take(in.data(), at - taken);
         }
-        if (now < 10.0) atStart = transmitter.dry;
     }
-    CHECK(sounds(lastSecond(transmitter.heard[0])));
-    return transmitter.dry - atStart + static_cast<int>(stream.meter().restarts.load());
+    outcome.interruptions =
+        transmitter.dry - atStart + static_cast<int>(stream.meter().restarts.load());
+    return outcome;
+}
+
+/// The one it is hard for: playing, a ring runs dry when the network becomes
+/// the slower one, and capturing when it becomes the faster one.
+void checkStep(size_t packet, size_t period, double ppm, double cardLate, double networkLate) {
+    CAPTURE(packet);
+    CAPTURE(period);
+    CAPTURE(ppm);
+    CAPTURE(cardLate);
+    CAPTURE(networkLate);
+    REQUIRE_FALSE(PlaybackStream::whyNot(48000, packet, cardOf(48000, 1, period)));
+    const Conditions with{packet, period, ppm, -ppm, 350.0, cardLate, networkLate, 420.0};
+    const Outcome out = played(with);
+    CHECK(out.startedAt >= 0.0);
+    CHECK(out.interruptions == 0);
+    const Conditions opposite{packet, period, -ppm, ppm, 350.0, cardLate, networkLate, 420.0};
+    const Outcome in = captured(opposite);
+    CHECK(in.startedAt >= 0.0);
+    CHECK(in.interruptions == 0);
+}
+
+constexpr size_t kPackets[] = {6, 12, 48, 192};
+constexpr size_t kPeriods[] = {64, 128, 256, 512, 1024};
+
+void wholeGrid(size_t packet) {
+    for (const size_t period : kPeriods) {
+        for (const double ppm : {100.0, -100.0}) {
+            for (const auto& [card, network] :
+                 {std::pair{0.0, 0.0}, std::pair{0.0002, 0.0}, std::pair{0.002, 0.0005},
+                  std::pair{0.0005, 0.001}}) {
+                checkStep(packet, period, ppm, card, network);
+            }
+        }
+    }
 }
 
 }  // namespace
 
-TEST_CASE("A clock that steps 200 ppm interrupts nothing, with the shortest ring there is") {
-    // Periods of 64 and three of them, so a ring that has 4 ms to spare. Playing
-    // it runs dry when the network becomes the slower one, capturing when it
-    // becomes the faster one.
-    for (const size_t packet : {size_t{6}, size_t{48}}) {
-        CAPTURE(packet);
-        CHECK(played({packet, 64, 100.0, -100.0, 350.0, 0.002, 420.0}).interruptions == 0);
-        CHECK(captureInterruptions({packet, 64, -100.0, 100.0, 350.0, 0.002, 420.0}) == 0);
+TEST_CASE("A clock that steps 200 ppm interrupts nothing") {
+    // The corners of the grid below: periods of 64 leave a ring the least to
+    // spare, and long packets with long periods leave RingGuard the least room.
+    checkStep(6, 64, 100.0, 0.002, 0.0005);
+    checkStep(48, 64, 100.0, 0.002, 0.0005);
+    checkStep(192, 64, 100.0, 0.0002, 0.0005);
+    checkStep(192, 1024, -100.0, 0.002, 0.0005);
+}
+
+// All of it, two minutes for each: TestAudiodStreams -ns -tc="The whole grid*"
+TEST_CASE("The whole grid with packets of 0.125 ms" * doctest::skip()) { wholeGrid(6); }
+TEST_CASE("The whole grid with packets of 0.25 ms" * doctest::skip()) { wholeGrid(12); }
+TEST_CASE("The whole grid with packets of 1 ms" * doctest::skip()) { wholeGrid(48); }
+TEST_CASE("The whole grid with packets of 4 ms" * doctest::skip()) { wholeGrid(192); }
+
+TEST_CASE("A stream starts within a bounded time, and goes on, however it is late") {
+    for (const size_t packet : kPackets) {
+        for (const size_t period : kPeriods) {
+            // What is waited for: a ring filled to a packet and its margin, 50
+            // ms and what the periods round them up to, and a period or two
+            // more when the ring held less than it should on average.
+            const double most =
+                0.050 + static_cast<double>(2 * packet + 384 + 5 * period) / kRate;
+            for (const auto& [card, network] :
+                 {std::pair{0.0, 0.0}, std::pair{0.0002, 0.0}, std::pair{0.0, 0.0005},
+                  std::pair{0.002, 0.002}}) {
+                CAPTURE(packet);
+                CAPTURE(period);
+                CAPTURE(card);
+                CAPTURE(network);
+                const Conditions with{packet, period, 0.0, 0.0, 0.0, card, network, 1.0};
+                const Outcome out = played(with);
+                CHECK(out.startedAt >= 0.0);
+                CHECK(out.startedAt < most);
+                CHECK(out.interruptions == 0);
+                const Outcome in = captured(with);
+                CHECK(in.startedAt >= 0.0);
+                CHECK(in.startedAt < most);
+                CHECK(in.interruptions == 0);
+            }
+        }
     }
 }
 
@@ -510,8 +622,8 @@ TEST_CASE("THD+N with the loop at work, by packet, drift and how late the thread
     };
     for (const Case& one : {Case{48, 100.0, 0.0, -150.0}, Case{48, 100.0, 0.0005, -149.0},
                             Case{48, 3.0, 0.0, -131.0}, Case{192, 100.0, 0.0, -142.0}}) {
-        const Heard heard =
-            played({one.packet, 256, one.ppm, one.ppm, 0.0, one.late, 720.0});
+        const Outcome heard =
+            played({one.packet, 256, one.ppm, one.ppm, 0.0, one.late, 0.0, 720.0});
         const SineFit fit = worstTenth(heard.signal, 1000.0 * (1.0 + one.ppm * 1e-6), kRate);
         MESSAGE("packets of " << one.packet << ", " << one.ppm << " ppm, up to "
                               << 1000.0 * one.late << " ms late: THD+N " << fit.residual << " dB");
