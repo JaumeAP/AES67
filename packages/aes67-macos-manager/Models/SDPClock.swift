@@ -20,33 +20,23 @@ enum SDPClock {
     static func domain(in sdp: String) -> Int {
         var referenceClock: Int?
         var clockDomain: Int?
-        var inSession = true
-        var inAudio = false
         var mediaNamedClock = false
 
-        // Character.isNewline: Swift reads CRLF as one Character, see
-        // SessionList.destination(in:).
-        for rawLine in sdp.split(whereSeparator: { $0.isNewline }) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("m=") {
-                if inAudio { break }
-                inSession = false
-                inAudio = line.hasPrefix("m=audio ")
-                continue
-            }
-            guard inSession || inAudio, line.hasPrefix("a=") else { continue }
-
-            let attribute = line.dropFirst(2)
-            if attribute.hasPrefix("ts-refclk:") {
-                if inAudio && !mediaNamedClock {
-                    referenceClock = nil
-                    mediaNamedClock = true
+        let lines = SDPLines(sdp)
+        for (attributes, ofMedia) in [(lines.session, false), (lines.audio, true)] {
+            for line in attributes where line.hasPrefix("a=") {
+                let attribute = line.dropFirst(2)
+                if attribute.hasPrefix("ts-refclk:") {
+                    if ofMedia && !mediaNamedClock {
+                        referenceClock = nil
+                        mediaNamedClock = true
+                    }
+                    if attribute.hasPrefix("ts-refclk:ptp="), let stated = lastNumber(of: attribute) {
+                        referenceClock = stated
+                    }
+                } else if attribute.hasPrefix("clock-domain:") || attribute.contains("ptp-domain") {
+                    clockDomain = lastNumber(of: attribute) ?? clockDomain
                 }
-                if attribute.hasPrefix("ts-refclk:ptp="), let stated = lastNumber(of: attribute) {
-                    referenceClock = stated
-                }
-            } else if attribute.hasPrefix("clock-domain:") || attribute.contains("ptp-domain") {
-                clockDomain = lastNumber(of: attribute) ?? clockDomain
             }
         }
         return referenceClock ?? clockDomain ?? 0

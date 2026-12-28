@@ -949,29 +949,17 @@ class DriverManager: ObservableObject {
 
     // MARK: - Stream Management
 
-    /// Result of attempting to add a stream
-    enum AddStreamResult {
-        case success
-        case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
-        case channelLimitExceeded
-    }
-
     /// Adds a stream, checking for sample rate compatibility
     /// Returns the result indicating success or the reason for failure, which
     /// the caller has to show: nothing else does.
     func addStream(name: String, multicastIP: String, port: UInt16,
                    numChannels: UInt16, sampleRate: UInt32, encoding: String,
-                   ttl: UInt8 = 32, ptpDomain: Int, description: String? = nil,
-                   bypassSampleRateCheck: Bool = false) -> AddStreamResult {
+                   ttl: UInt8 = 32, ptpDomain: Int, description: String? = nil) -> AddStreamResult {
 
-        // Check sample rate compatibility unless bypassed
-        if !bypassSampleRateCheck && sampleRate != UInt32(currentDeviceSampleRate) {
-            return .sampleRateMismatch(streamRate: sampleRate, deviceRate: currentDeviceSampleRate)
-        }
-
-        // Check channel limit
-        if totalChannelsUsed + Int(numChannels) > 128 {
-            return .channelLimitExceeded
+        if let refusal = AddStreamResult.refusal(numChannels: numChannels, sampleRate: sampleRate,
+                                                 deviceRate: currentDeviceSampleRate,
+                                                 channelsUsed: totalChannelsUsed) {
+            return refusal
         }
 
         let stream = StreamInfo(
@@ -1008,12 +996,22 @@ class DriverManager: ObservableObject {
         return .success
     }
 
+    /// The same for a description that was imported or dropped.
+    func addStream(_ parsed: ParsedSDPInfo) -> AddStreamResult {
+        addStream(name: parsed.name, multicastIP: parsed.multicastIP, port: parsed.port,
+                  numChannels: parsed.numChannels, sampleRate: parsed.sampleRate,
+                  encoding: parsed.encoding, ttl: parsed.ttl, ptpDomain: parsed.ptpDomain,
+                  description: parsed.description)
+    }
+
     /// Says in an alert why a stream was not added, for a caller that has no
     /// other place to say it. Nothing when it was added.
     func explainRefusal(_ result: AddStreamResult, of name: String) {
         switch result {
         case .success:
             break
+        case .noChannels:
+            showAlert(title: "Cannot add \(name)", message: "Its description says that it has no channels.")
         case .sampleRateMismatch(let streamRate, let deviceRate):
             showAlert(title: "Cannot add \(name)",
                       message: "It is at \(streamRate) Hz and the device at \(Int(deviceRate)) Hz. "
@@ -1022,6 +1020,14 @@ class DriverManager: ObservableObject {
             showAlert(title: "Cannot add \(name)",
                       message: "With it the streams would have more than 128 channels.")
         }
+    }
+
+    /// Sets the device to the sample rate that `name` needs. False when it
+    /// could not be, which an alert has then said.
+    func changeSampleRate(to rate: UInt32, for name: String) -> Bool {
+        if setDeviceSampleRate(Double(rate)) { return true }
+        showAlert(title: "Cannot add \(name)", message: "The device could not be set to \(rate) Hz.")
+        return false
     }
 
     func removeStream(_ stream: StreamInfo) {
@@ -1092,67 +1098,15 @@ class DriverManager: ObservableObject {
         }
     }
 
-    /// Parses an SDP file and adds the stream.
-    /// Uses rtpmap-based parsing for accurate codec/channel extraction.
+    /// Reads an SDP file and adds the stream, or says why it was not added.
     private func parseSDP(from url: URL) {
+        let file = url.lastPathComponent
         do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            let lines = content.components(separatedBy: .newlines)
-            var name = url.deletingPathExtension().lastPathComponent
-            var multicastIP = ""
-            var port: UInt16 = 5004
-            var numChannels: UInt16 = 2
-            var sampleRate: UInt32 = 48000
-            var encoding = "L24"
-            var ttl: UInt8 = 32
-
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty else { continue }
-
-                if trimmed.hasPrefix("s=") {
-                    let sessionName = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                    if !sessionName.isEmpty && sessionName != "-" {
-                        name = sessionName
-                    }
-                } else if trimmed.hasPrefix("c=") {
-                    let parts = trimmed.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if parts.count >= 3 {
-                        let addrParts = parts[2].components(separatedBy: "/")
-                        multicastIP = addrParts[0]
-                        if addrParts.count >= 2, let parsedTTL = UInt8(addrParts[1]) {
-                            ttl = parsedTTL
-                        }
-                    }
-                } else if trimmed.hasPrefix("m=audio ") {
-                    let parts = trimmed.dropFirst(8).components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-                    if let portStr = parts.first?.components(separatedBy: "/").first,
-                       let parsedPort = UInt16(portStr), parsedPort > 0 {
-                        port = parsedPort
-                    }
-                } else if trimmed.contains("rtpmap") {
-                    if let match = trimmed.range(of: #"(L\d+|AM824)/(\d+)(?:/(\d+))?"#, options: .regularExpression) {
-                        let rtpInfo = String(trimmed[match])
-                        let parts = rtpInfo.components(separatedBy: "/")
-                        if parts.count >= 1 { encoding = parts[0] }
-                        if parts.count >= 2, let r = UInt32(parts[1]) { sampleRate = r }
-                        if parts.count >= 3, let c = UInt16(parts[2]) { numChannels = c }
-                    }
-                }
-            }
-
-            guard !multicastIP.isEmpty else {
-                print("Failed to import SDP: no multicast address found")
-                return
-            }
-
-            let result = addStream(name: name, multicastIP: multicastIP, port: port,
-                                   numChannels: numChannels, sampleRate: sampleRate, encoding: encoding,
-                                   ttl: ttl, ptpDomain: SDPClock.domain(in: content))
-            explainRefusal(result, of: name)
-
+            let parsed = try SDPImport.parse(String(contentsOf: url, encoding: .utf8),
+                                             fallbackName: url.deletingPathExtension().lastPathComponent)
+            explainRefusal(addStream(parsed), of: parsed.name)
         } catch {
-            print("Failed to import SDP: \(error)")
+            showAlert(title: "Cannot import \(file)", message: error.localizedDescription)
         }
     }
 
@@ -1182,26 +1136,7 @@ class DriverManager: ObservableObject {
             let data = try Data(contentsOf: configURL)
             let config = try JSONDecoder().decode(DriverConfiguration.self, from: data)
 
-            // Convert config to streams
-            streams = config.streams.compactMap { streamConfig in
-                let id = UUID(uuidString: streamConfig.id) ?? UUID()
-                let mapping = config.mappings.first { $0.streamID == id }
-
-                return StreamInfo(
-                    id: id,
-                    name: streamConfig.name,
-                    description: streamConfig.description,
-                    multicastIP: streamConfig.multicastIP,
-                    port: streamConfig.port,
-                    encoding: streamConfig.encoding,
-                    sampleRate: streamConfig.sampleRate,
-                    numChannels: streamConfig.numChannels,
-                    payloadType: streamConfig.payloadType,
-                    ptpDomain: streamConfig.ptpDomain,
-                    mapping: mapping
-                )
-            }
-
+            streams = config.loadedStreams
             updateTotalChannels()
         } catch {
             print("Failed to load configuration: \(error)")

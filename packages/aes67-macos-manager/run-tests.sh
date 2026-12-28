@@ -18,21 +18,11 @@ cd "$(cd "$(dirname "$0")" && pwd)"
 
 BIN="${AES67_BUILD_DIR:-build}/ManagerAppTests"
 mkdir -p "$(dirname "$BIN")"
+source Tests/sources.sh
 
 swiftc -o "$BIN" \
     -swift-version 5 \
     -warnings-as-errors \
-    Models/PrivilegedScript.swift \
-    Uninstaller/UninstallPlan.swift \
-    Models/NmosResources.swift \
-    Models/SessionList.swift \
-    Models/DriverVersion.swift \
-    Models/SDPClock.swift \
-    Tests/PrivilegedScriptTests.swift \
-    Tests/NmosResourcesTests.swift \
-    Tests/SessionListTests.swift \
-    Tests/DriverVersionTests.swift \
-    Tests/SDPClockTests.swift \
-    Tests/main.swift
+    "${HOST_TEST_SOURCES[@]}"
 
 "$BIN"

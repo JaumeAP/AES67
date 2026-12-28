@@ -418,7 +418,7 @@ struct AddStreamView: View {
         guard let portNum = UInt16(port) else { return }
 
         // Change device sample rate
-        if driverManager.setDeviceSampleRate(Double(sampleRate)) {
+        if driverManager.changeSampleRate(to: UInt32(sampleRate), for: streamName) {
             showMismatchAlert = false
             // Now add the stream
             performAddStream(portNum: portNum)
@@ -435,8 +435,7 @@ struct AddStreamView: View {
             encoding: encoding,
             ttl: UInt8(ttl),
             ptpDomain: ptpDomain,
-            description: streamDescription.isEmpty ? nil : streamDescription,
-            bypassSampleRateCheck: true
+            description: streamDescription.isEmpty ? nil : streamDescription
         )
 
         switch result {
@@ -444,8 +443,8 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .channelLimitExceeded:
-            break
+        case .noChannels, .channelLimitExceeded:
+            driverManager.explainRefusal(result, of: streamName)
         }
     }
 }

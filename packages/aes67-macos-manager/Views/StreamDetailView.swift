@@ -69,8 +69,8 @@ struct StreamDetailView: View {
                 if let mapping = stream.mapping {
                     GroupBox("Channel Mapping") {
                         InfoRow(label: "Device Channels",
-                               value: "\(mapping.deviceChannelStart) - \(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
-                        InfoRow(label: "Stream Channels", value: "0 - \(mapping.streamChannelCount - 1)")
+                               value: "\(mapping.deviceChannelStart) - \(mapping.lastDeviceChannel)")
+                        InfoRow(label: "Stream Channels", value: "0 - \(mapping.lastStreamChannel)")
 
                         // Visual channel map (controlled by Settings toggle)
                         if showChannelViz {
@@ -219,7 +219,7 @@ struct ChannelMapVisualization: View {
                 ForEach(0..<8) { block in
                     let blockStart = block * 16
                     let blockEnd = blockStart + 16
-                    let isUsed = blockStart < (mapping.deviceChannelStart + mapping.deviceChannelCount) &&
+                    let isUsed = blockStart <= mapping.lastDeviceChannel &&
                                  blockEnd > mapping.deviceChannelStart
 
                     RoundedRectangle(cornerRadius: 2)

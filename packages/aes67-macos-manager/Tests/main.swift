@@ -13,6 +13,8 @@ runNmosResourcesTests()
 runSessionListTests()
 runDriverVersionTests()
 runSDPClockTests()
+runSDPImportTests()
+runStreamInfoTests()
 runNmosClockAndChannelMapTests()
 runFixedSinkTests()
 

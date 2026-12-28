@@ -68,6 +68,7 @@ swiftc -o AES67Controller \
   "$MANAGER/Models/NmosResources.swift" \
   "$MANAGER/Models/NmosController.swift" \
   "$MANAGER/Models/SessionList.swift" \
+  "$MANAGER/Models/SDPLines.swift" \
   "$MANAGER/Views/RoutingMatrixView.swift" \
   "$MANAGER/Views/NoticeView.swift" \
   Models/DiscoveryService.swift \

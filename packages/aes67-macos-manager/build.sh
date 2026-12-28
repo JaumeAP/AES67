@@ -58,7 +58,9 @@ if [ "$COMPILE" -eq 1 ]; then
       Models/NmosResources.swift \
       Models/SessionList.swift \
       Models/DriverVersion.swift \
+      Models/SDPLines.swift \
       Models/SDPClock.swift \
+      Models/SDPImport.swift \
       Models/NmosController.swift \
       Models/NetworkInterfaces.swift \
       Views/NoticeView.swift \

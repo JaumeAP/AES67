@@ -259,27 +259,22 @@ enum SessionList {
     }
 
     /// Where the audio of an SDP is: the `c=` address without its TTL suffix,
-    /// and the port from `m=audio`. RFC 4566 §5.7 writes a multicast
+    /// and the port from the first `m=audio`. RFC 4566 §5.7 writes a multicast
     /// connection as <address>/<ttl>, and the TTL is not part of an address.
     static func destination(in sdp: String) -> (address: String?, port: Int) {
         var address: String?
         var port = 0
 
-        // Character.isNewline rather than a comparison against "\n" and
-        // "\r": Swift reads CRLF as ONE Character, so a line ending written
-        // the way SDP writes it matches neither of them and the whole
-        // description arrives as a single line.
-        for rawLine in sdp.split(whereSeparator: { $0.isNewline }) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("c=") {
-                if let last = line.split(separator: " ").last {
-                    address = last.split(separator: "/").first.map(String.init)
-                }
-            } else if line.hasPrefix("m=audio ") {
-                let fields = line.dropFirst("m=audio ".count).split(separator: " ")
-                if let first = fields.first, let parsed = Int(first.split(separator: "/").first ?? "") {
-                    port = parsed
-                }
+        let lines = SDPLines(sdp)
+        for line in lines.session + lines.audio where line.hasPrefix("c=") {
+            if let last = line.split(separator: " ").last {
+                address = last.split(separator: "/").first.map(String.init)
+            }
+        }
+        if let media = lines.audio.first {
+            let fields = media.dropFirst("m=audio ".count).split(separator: " ")
+            if let first = fields.first, let parsed = Int(first.split(separator: "/").first ?? "") {
+                port = parsed
             }
         }
         return (address, port)
