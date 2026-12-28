@@ -179,43 +179,21 @@ struct DiscoveredSessionsView: View {
         .padding()
     }
 
-    /// Adds the session as a receive stream. Parameters come from the
-    /// announcer's own SDP where it gave them, and fall back to this
-    /// driver's own defaults where it didn't. addStream refuses what the
-    /// device has no channels or no sample rate for, and the user is told.
-    /// Nothing asks the driver or the active profile: the stream stays in the
-    /// Manager (docs/deferred-findings.md).
+    /// Adds the session as a receive stream. addStream refuses what the device
+    /// has no channels or no sample rate for, and the user is told. Nothing
+    /// asks the driver or the active profile: the stream stays in the Manager
+    /// (docs/deferred-findings.md).
     private func add(_ session: UnifiedSession) {
-        let sdp = session.sdp
-        let format = SDPAudioFormat(sdp: sdp)
-        let channels = format?.channels ?? 8
-        let rate = format.map { UInt32(clamping: $0.sampleRate) } ?? UInt32(driverManager.currentDeviceSampleRate)
-        let encoding = format?.encoding == "L16" ? "L16" : "L24"
-
-        // A transport file can say anything, including m=audio 70000: an
-        // unchecked UInt16() on that traps and takes the app with it.
-        guard let port = UInt16(exactly: session.port) else {
-            driverManager.showAlert(title: "Cannot add that session",
-                                    message: "Its description names port \(session.port), which "
-                                           + "is not a UDP port.")
-            return
-        }
-
-        let name = session.name.isEmpty ? "Discovered session" : session.name
-        let result = driverManager.addStream(
-            name: name,
-            multicastIP: session.multicastAddress,
-            port: port,
-            numChannels: UInt16(clamping: channels),
-            sampleRate: rate,
-            encoding: encoding,
-            ptpDomain: session.ptpDomain,
-            description: "Discovered over \(session.routeLabel) from \(session.sourceAddress)"
-        )
-        if case .sampleRateMismatch(let streamRate, _) = result {
-            mismatched = (session, streamRate)
-        } else {
-            driverManager.explainRefusal(result, of: name)
+        do {
+            let parsed = try SDPImport.parse(session)
+            let result = driverManager.addStream(parsed)
+            if case .sampleRateMismatch(let streamRate, _) = result {
+                mismatched = (session, streamRate)
+            } else {
+                driverManager.explainRefusal(result, of: parsed.name)
+            }
+        } catch {
+            driverManager.showAlert(title: "Cannot add that session", message: error.localizedDescription)
         }
     }
 

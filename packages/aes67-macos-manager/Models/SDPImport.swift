@@ -2,8 +2,8 @@
 // SDPImport.swift
 // AES67 Manager
 //
-// What a description that is imported from the menu or dropped on the list
-// says of the stream to add.
+// What a description says of the stream to add, whether it is imported from
+// the menu, dropped on the list or that of a session found on the network.
 //
 // Pure values, no SwiftUI and no driver, so run-tests.sh covers it.
 //
@@ -14,29 +14,29 @@ import Foundation
 
 enum SDPParseError: LocalizedError, Equatable {
     case emptyContent
+    case noAudioMediaSection
+    case malformedLine(String)
+    case unsupportedEncoding(String)
+    case invalidPort(Int)
     case missingMulticastAddress
     case invalidMulticastAddress(String)
-    case invalidPort(String)
-    case invalidSampleRate(String)
-    case invalidChannelCount(String)
-    case noAudioMediaSection
 
     var errorDescription: String? {
         switch self {
         case .emptyContent:
             return "SDP content is empty"
+        case .noAudioMediaSection:
+            return "No audio media section found (m=audio line)"
+        case .malformedLine(let line):
+            return "A line of the SDP cannot be read: \(line.prefix(120))"
+        case .unsupportedEncoding(let encoding):
+            return "Unsupported encoding: \(encoding.prefix(120))"
+        case .invalidPort(let port):
+            return "Invalid port number: \(port)"
         case .missingMulticastAddress:
             return "Missing multicast address (c= line)"
         case .invalidMulticastAddress(let addr):
             return "Invalid multicast address: \(addr)"
-        case .invalidPort(let port):
-            return "Invalid port number: \(port)"
-        case .invalidSampleRate(let rate):
-            return "Invalid sample rate: \(rate)"
-        case .invalidChannelCount(let count):
-            return "Invalid channel count: \(count)"
-        case .noAudioMediaSection:
-            return "No audio media section found (m=audio line)"
         }
     }
 }
@@ -51,46 +51,20 @@ struct ParsedSDPInfo {
     var numChannels: UInt16 = 2
     var sampleRate: UInt32 = 48000
     var encoding: String = "L24"
-    var ttl: UInt8 = 32
+    var ttl: UInt8 = SDPLines.defaultTTL
     var ptpDomain: Int = 0
 }
 
-/// What an `a=rtpmap` says: "a=rtpmap:98 L24/48000/8" is L24, 48000 and 8. The
-/// numbers are as they are written, which can be anything.
-struct SDPAudioFormat: Equatable {
-    var encoding: String
-    var sampleRate: Int
-    /// nil when the line gives none.
-    var channels: Int?
-
-    /// The format of the first audio in `sdp`, the first when it offers several.
-    init?(sdp: String) {
-        self.init(lines: SDPLines(sdp).audio)
-    }
-
-    fileprivate init?(lines: [String]) {
-        let pattern = #"(L\d+|AM824)/\d+(/\d+)?"#
-        for line in lines where line.hasPrefix("a=rtpmap:") {
-            guard let match = line.range(of: pattern, options: .regularExpression) else { continue }
-            let parts = line[match].split(separator: "/")
-            encoding = String(parts[0])
-            sampleRate = Int(parts[1]) ?? .max
-            channels = parts.count > 2 ? Int(parts[2]) ?? .max : nil
-            return
-        }
-        return nil
-    }
-}
-
 enum SDPImport {
-    /// Reads the first audio stream of `content`. What it does not state has
-    /// the default of ParsedSDPInfo.
+    /// Reads the audio stream of `content`. What it does not state has the
+    /// default of ParsedSDPInfo.
     static func parse(_ content: String, fallbackName: String? = nil) throws -> ParsedSDPInfo {
         guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SDPParseError.emptyContent
         }
         let lines = SDPLines(content)
-        guard let media = lines.audio.first else { throw SDPParseError.noAudioMediaSection }
+        guard !lines.audio.isEmpty else { throw SDPParseError.noAudioMediaSection }
+        if let line = lines.malformed { throw SDPParseError.malformedLine(line) }
 
         var parsed = ParsedSDPInfo()
         if let fallbackName, !fallbackName.isEmpty { parsed.name = fallbackName }
@@ -104,34 +78,11 @@ enum SDPImport {
             }
         }
 
-        // c=IN IP4 <address>[/<ttl>], the media's own after the session's.
-        for line in lines.session + lines.audio where line.hasPrefix("c=") {
-            let fields = line.dropFirst(2).split(whereSeparator: { $0.isWhitespace })
-            guard fields.count >= 3 else { continue }
-            let address = fields[2].split(separator: "/", omittingEmptySubsequences: false)
-            parsed.multicastIP = String(address[0])
-            parsed.ttl = (address.count > 1 ? UInt8(address[1]) : nil) ?? ParsedSDPInfo().ttl
-        }
-
-        // m=audio <port>[/<number of ports>] RTP/AVP <payload type>
-        let portField = media.split(whereSeparator: { $0.isWhitespace }).dropFirst().first ?? ""
-        guard let port = UInt16(portField.prefix(while: { $0 != "/" })), port > 0 else {
-            throw SDPParseError.invalidPort(String(portField))
-        }
-        parsed.port = port
-
-        if let format = SDPAudioFormat(lines: lines.audio) {
-            guard let sampleRate = UInt32(exactly: format.sampleRate) else {
-                throw SDPParseError.invalidSampleRate(String(format.sampleRate))
-            }
+        if let format = lines.format {
+            guard format.isCarried else { throw SDPParseError.unsupportedEncoding(format.encoding) }
             parsed.encoding = format.encoding
-            parsed.sampleRate = sampleRate
-            if let channels = format.channels {
-                guard let numChannels = UInt16(exactly: channels) else {
-                    throw SDPParseError.invalidChannelCount(String(channels))
-                }
-                parsed.numChannels = numChannels
-            }
+            parsed.sampleRate = format.sampleRate
+            parsed.numChannels = format.channels
         }
 
         // The channel order may give the count too: channel-order=SMPTE2110.(8)
@@ -143,11 +94,32 @@ enum SDPImport {
         }
 
         parsed.ptpDomain = SDPClock.domain(in: content)
+        parsed.ttl = lines.ttl
+        parsed.port = lines.port
+        parsed.multicastIP = lines.address
 
+        guard parsed.port > 0 else { throw SDPParseError.invalidPort(0) }
         guard !parsed.multicastIP.isEmpty else { throw SDPParseError.missingMulticastAddress }
         guard isUsableAddress(parsed.multicastIP) else {
             throw SDPParseError.invalidMulticastAddress(parsed.multicastIP)
         }
+        return parsed
+    }
+
+    /// The stream of a session that was found on the network. It is added as
+    /// the list shows it, and the rest is what its description says, or the
+    /// defaults when nobody handed one over.
+    static func parse(_ session: UnifiedSession) throws -> ParsedSDPInfo {
+        var parsed = session.sdp.isEmpty ? ParsedSDPInfo() : try parse(session.sdp)
+        guard let port = UInt16(exactly: session.port) else {
+            throw SDPParseError.invalidPort(session.port)
+        }
+        parsed.name = session.name.isEmpty ? "Discovered session" : session.name
+        parsed.multicastIP = session.multicastAddress
+        parsed.port = port
+        parsed.description = "Discovered over \(session.routeLabel) from \(session.sourceAddress)"
+        // One known only by NMOS is listed with domain 0 whatever it states.
+        if session.routes != [.nmos] { parsed.ptpDomain = session.ptpDomain }
         return parsed
     }
 

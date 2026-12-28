@@ -70,7 +70,7 @@ struct StreamDetailView: View {
                     GroupBox("Channel Mapping") {
                         InfoRow(label: "Device Channels",
                                value: "\(mapping.deviceChannelStart) - \(mapping.lastDeviceChannel)")
-                        InfoRow(label: "Stream Channels", value: "0 - \(mapping.lastStreamChannel)")
+                        InfoRow(label: "Stream Channels", value: "\(mapping.streamChannelOffset) - \(mapping.lastStreamChannel)")
 
                         // Visual channel map (controlled by Settings toggle)
                         if showChannelViz {

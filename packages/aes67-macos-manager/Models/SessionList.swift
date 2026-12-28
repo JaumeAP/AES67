@@ -258,25 +258,9 @@ enum SessionList {
         }
     }
 
-    /// Where the audio of an SDP is: the `c=` address without its TTL suffix,
-    /// and the port from the first `m=audio`. RFC 4566 §5.7 writes a multicast
-    /// connection as <address>/<ttl>, and the TTL is not part of an address.
+    /// Where the audio of an SDP is, or no address and port 0.
     static func destination(in sdp: String) -> (address: String?, port: Int) {
-        var address: String?
-        var port = 0
-
         let lines = SDPLines(sdp)
-        for line in lines.session + lines.audio where line.hasPrefix("c=") {
-            if let last = line.split(separator: " ").last {
-                address = last.split(separator: "/").first.map(String.init)
-            }
-        }
-        if let media = lines.audio.first {
-            let fields = media.dropFirst("m=audio ".count).split(separator: " ")
-            if let first = fields.first, let parsed = Int(first.split(separator: "/").first ?? "") {
-                port = parsed
-            }
-        }
-        return (address, port)
+        return (lines.address.isEmpty ? nil : lines.address, Int(lines.port))
     }
 }

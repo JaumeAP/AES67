@@ -25,7 +25,7 @@ func runSDPImportTests() {
     // that somebody edited has.
     for (ending, called) in [("\r\n", "CRLF"), ("\n", "LF")] {
         let sdp = lines.joined(separator: ending) + ending
-        let format = SDPAudioFormat(sdp: sdp)
+        let format = SDPLines(sdp).format
         check(format?.encoding == "L16", "encoding, \(called)")
         check(format?.sampleRate == 96000, "sample rate, \(called)")
         check(format?.channels == 6, "channels, \(called)")
@@ -46,7 +46,7 @@ func runSDPImportTests() {
         check(destination.port == 5006, "destination port, \(called)")
     }
 
-    // The first audio, whole, by every reader: the clock already took it.
+    // One audio, whole, by every reader.
     let head = "v=0\r\ns=-\r\nc=IN IP4 239.1.1.1/32\r\n"
     let video = "m=video 5000 RTP/AVP 96\r\nc=IN IP4 239.1.1.9/7\r\na=rtpmap:96 raw/90000\r\n"
     let first = "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n"
@@ -60,7 +60,6 @@ func runSDPImportTests() {
     checkEqual(taken?.name, "file", "a dash is no name")
     let listed = SessionList.destination(in: several)
     check(listed.port == 5004 && listed.address == "239.1.1.1", "destination of the first audio")
-    check(SDPAudioFormat(sdp: several)?.channels == 8, "format of the first audio")
     // What the media states goes before what the session does.
     let own = try? SDPImport.parse(head + second)
     check(own?.multicastIP == "239.1.1.2" && own?.port == 5010, "the media's own address")
@@ -74,11 +73,37 @@ func runSDPImportTests() {
     check(refusal("v=0\r\n" + media) == .missingMulticastAddress, "no address")
     check(refusal("c=IN IP4 host.example\r\n" + media) == .invalidMulticastAddress("host.example"),
           "not an address")
-    check(refusal(head + "m=audio 70000 RTP/AVP 97\r\n") == .invalidPort("70000"), "no such port")
-    check(refusal(head + media + "a=rtpmap:97 L24/48000/70000\r\n") == .invalidChannelCount("70000"),
+    check(refusal(head + "m=audio 70000 RTP/AVP 97\r\n") == .malformedLine("m=audio 70000 RTP/AVP 97"), "no such port")
+    check(refusal(head + media + "a=rtpmap:97 L24/48000/70000\r\n") == .malformedLine("a=rtpmap:97 L24/48000/70000"),
           "more channels than can be counted")
-    check(refusal(head + media + "a=rtpmap:97 L24/4294967296/2\r\n") == .invalidSampleRate("4294967296"),
+    check(refusal(head + media + "a=rtpmap:97 L24/4294967296/2\r\n") == .malformedLine("a=rtpmap:97 L24/4294967296/2"),
           "more hertz than can be counted")
-    check((try? SDPImport.parse(head + media + "a=rtpmap:97 L24/48000/0\r\n"))?.numChannels == 0,
-          "no channels are left to addStream to refuse")
+    check(refusal(head + media + "a=rtpmap:97 L24/48000/0\r\n") == .malformedLine("a=rtpmap:97 L24/48000/0"),
+          "no channels")
+    check(refusal(head + media + "a=rtpmap:97 opus/48000/2\r\n") == .unsupportedEncoding("OPUS"),
+          "an encoding that is not carried")
+    check(refusal(head + "m=audio 0 RTP/AVP 97\r\n") == .invalidPort(0), "a media that is not to be used")
+
+    // A session of the list: as it is shown, and the rest by its description.
+    func session(_ routes: [SessionDiscoveryRoute], port: Int = 5008, sdp: String) -> UnifiedSession {
+        UnifiedSession(name: "Listed", sourceAddress: "192.168.1.50", multicastAddress: "239.2.2.2",
+                       port: port, ptpDomain: 3, sdp: sdp, routes: routes, nmosSenderId: nil)
+    }
+    let described = lines.joined(separator: "\r\n")
+    let heard = try? SDPImport.parse(session([.sap, .nmos], sdp: described))
+    checkEqual(heard?.name, "Listed", "the name it is listed under")
+    check(heard?.multicastIP == "239.2.2.2" && heard?.port == 5008, "where it is listed")
+    checkEqual(heard?.description, "Discovered over SAP + NMOS from 192.168.1.50", "who found it")
+    check(heard?.encoding == "L16" && heard?.sampleRate == 96000 && heard?.numChannels == 6 && heard?.ttl == 15,
+          "the format and the TTL it describes")
+    check(heard?.ptpDomain == 3, "the domain the driver heard")
+    check((try? SDPImport.parse(session([.nmos], sdp: described)))?.ptpDomain == 5,
+          "the domain it states, when only NMOS knows it")
+    let undescribed = try? SDPImport.parse(session([.rtsp], sdp: ""))
+    check(undescribed?.sampleRate == 48000 && undescribed?.multicastIP == "239.2.2.2", "without a description")
+    var why: SDPParseError?
+    do { _ = try SDPImport.parse(session([.sap], port: 70000, sdp: described)) } catch { why = error as? SDPParseError }
+    check(why == .invalidPort(70000), "a port that is none")
+    do { _ = try SDPImport.parse(session([.sap], sdp: head + video)) } catch { why = error as? SDPParseError }
+    check(why == .noAudioMediaSection, "a description that is refused says why")
 }

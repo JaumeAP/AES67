@@ -21,6 +21,7 @@ HOST_TEST_SOURCES=(
     Tests/SessionListTests.swift
     Tests/DriverVersionTests.swift
     Tests/SDPClockTests.swift
+    Tests/SDPLinesTests.swift
     Tests/SDPImportTests.swift
     Tests/StreamInfoTests.swift
     Tests/main.swift

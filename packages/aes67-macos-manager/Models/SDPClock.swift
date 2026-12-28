@@ -2,7 +2,7 @@
 // SDPClock.swift
 // AES67 Manager
 //
-// Which PTP domain a description that is imported or dropped states.
+// Which PTP domain a description states.
 //
 // Pure values, no SwiftUI and no driver, so run-tests.sh covers it.
 //
@@ -10,7 +10,7 @@
 import Foundation
 
 enum SDPClock {
-    /// The PTP domain of the first audio stream in `sdp`, or 0 when it states
+    /// The PTP domain of the audio stream of `sdp`, or 0 when it states
     /// none, which is the domain AES67 starts from.
     ///
     /// `a=ts-refclk` is the standard place and comes first. A media's own
