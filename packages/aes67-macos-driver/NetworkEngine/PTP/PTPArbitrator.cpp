@@ -1,5 +1,6 @@
 #include "PTPArbitrator.h"
 #include "CoreAudioClockSource.h"
+#include "Driver/DebugLog.h"
 
 namespace AES67 {
 
@@ -35,11 +36,19 @@ bool PTPArbitrator::start() {
         if (pendingCallback_) slave_->setMeasurementCallback(pendingCallback_);
     }
 
-    if (!master_->start()) return false;   // it has said why
+    try {
+        if (!master_->start()) return false;   // it has said why
 
-    running_.store(true, std::memory_order_release);
-    monitorThread_ = std::thread(&PTPArbitrator::monitorThread, this);
-    return true;
+        running_.store(true, std::memory_order_release);
+        monitorThread_ = std::thread(&PTPArbitrator::monitorThread, this);
+        return true;
+    } catch (const std::exception& e) {
+        // The master may run, with one of its threads or both.
+        running_.store(false, std::memory_order_release);
+        master_->stop();
+        AES67_LOGF("PTPArbitrator::start: %s", e.what());
+        return false;
+    }
 }
 
 void PTPArbitrator::stop() {

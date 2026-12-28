@@ -2,14 +2,15 @@
 // TestStreamStart.cpp
 // AES67 macOS Driver
 //
-// A receiver or a sender that runs out of memory while it starts, at every
-// point where that can happen: it says that it did not start, leaves no socket
-// and no thread, and starts the next time. This suite has an operator new of
+// A receiver, a sender or a clock that runs out of memory while it starts, at
+// every point where that can happen: it says that it did not start, leaves no
+// socket and no thread, and starts the next time. This suite has an operator new of
 // its own, that fails when it is told to.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/PTP/PTPArbitrator.h"
 #include "NetworkEngine/RTP/RTPReceiver.h"
 #include "NetworkEngine/RTP/RTPTransmitter.h"
 #include "Tests/support/PortHolder.h"
@@ -97,4 +98,17 @@ TEST_CASE("A Sender That Cannot Start Leaves Nothing Behind") {
     REQUIRE(sender.start());
     sender.stop();
     CHECK(failEachAllocation(sender, port) >= 2);
+}
+
+TEST_CASE("A Clock That Can Be Master And Cannot Start Leaves Nothing Behind") {
+    PTPArbitratorConfig config;
+    config.interfaceName = "lo0";
+    config.clockSourceKind = PTPClockSourceKind::Internal;
+    config.masterConfig.eventPort = config.slaveConfig.eventPort = 20351;
+    config.masterConfig.generalPort = config.slaveConfig.generalPort = 20352;
+    PTPArbitrator arbitrator(config);
+    REQUIRE(arbitrator.start());
+    arbitrator.stop();
+    // The two threads of the master, and its own.
+    CHECK(failEachAllocation(arbitrator, config.masterConfig.eventPort) >= 3);
 }

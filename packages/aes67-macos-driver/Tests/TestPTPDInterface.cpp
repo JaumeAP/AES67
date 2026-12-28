@@ -288,6 +288,7 @@ TEST_CASE("A daemon that answers without a lock has some seconds to find one") {
     PTPDInterface ptp(false);
     ptp.setServiceSocketPath(path);
     ptp.setLoopbackPorts(kEvent, kEvent + 1);
+    ptp.setStartRetryPause(kRetryPause);   // which is another time than that
     REQUIRE(ptp.init("lo0"));
     ptp.start();
 
@@ -513,8 +514,11 @@ TEST_CASE("A clock that can be master and cannot start is tried again, and that 
     // One that is stopped while it tries does not go on trying.
     holder = std::make_unique<PortHolder>(kEvent);
     ptp.start();
-    ptp.stop();
     holder.reset();
+    // It waits its pause before the first of them too.
+    std::this_thread::sleep_for(kRetryPause / 5);
+    CHECK(isFree(kEvent));
+    ptp.stop();
     std::this_thread::sleep_for(kRetryPause * 5 / 2);
     CHECK(isFree(kEvent));
     CHECK_FALSE(ptp.getDiagnostics().isLocked);

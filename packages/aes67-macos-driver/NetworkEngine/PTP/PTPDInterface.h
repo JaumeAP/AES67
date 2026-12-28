@@ -81,7 +81,7 @@ public:
     //   one stops, and closes its sockets.
     // - One that says nothing for two seconds, is of another version or measures
     //   another domain is not: the slave starts at once.
-    // - One that answers and has no lock keeps its place for kStartRetryPause,
+    // - One that answers and has no lock keeps its place for kDaemonLockGrace,
     //   and then the slave starts. It does not take the place of a slave that
     //   runs, locked or not.
     // - A slave that cannot start is tried again every kStartRetryPause.
@@ -113,8 +113,10 @@ public:
         loopbackPorts_ = {eventPort, generalPort};
     }
 
-    /// How long a daemon may go without a lock, and how long after one attempt
-    /// to start the slave or the arbitrator the next one comes.
+    /// How long a daemon that answers may go without a lock.
+    static constexpr std::chrono::milliseconds kDaemonLockGrace{5000};
+    /// How long after one attempt to start the slave or the arbitrator the next
+    /// one comes.
     static constexpr std::chrono::milliseconds kStartRetryPause{5000};
     /// Call before init(), for a test that does not wait that long.
     void setStartRetryPause(std::chrono::milliseconds pause) { startRetryPause_ = pause; }

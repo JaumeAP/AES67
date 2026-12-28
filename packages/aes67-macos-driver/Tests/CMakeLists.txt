@@ -81,10 +81,14 @@ target_compile_features(TestRTPTransmitter PRIVATE cxx_std_17)
 
 target_link_libraries(TestRTPTransmitter PRIVATE "-framework Accelerate")
 
-# Test: a receiver and a sender that run out of memory while they start. On its
-# own because it replaces operator new.
+# Test: a receiver, a sender and a clock that run out of memory while they
+# start. On its own because it replaces operator new.
 add_executable(TestStreamStart
     TestStreamStart.cpp
+    ../NetworkEngine/PTP/PTPArbitrator.cpp
+    ../NetworkEngine/PTP/PTPMaster.cpp
+    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
+    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
     ../NetworkEngine/RTP/RTPReceiver.cpp
     ../NetworkEngine/RTP/RTPTransmitter.cpp
     ../NetworkEngine/RTP/PCMCodec.cpp
@@ -93,7 +97,8 @@ add_executable(TestStreamStart
     ../NetworkEngine/NetworkInterfaceDetection.cpp
 )
 target_include_directories(TestStreamStart PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(TestStreamStart PRIVATE aes67_net doctest_headers "-framework Accelerate")
+target_link_libraries(TestStreamStart PRIVATE aes67_net doctest_headers "-framework Accelerate"
+    "-framework CoreAudio" "-framework CoreFoundation")
 target_compile_features(TestStreamStart PRIVATE cxx_std_17)
 
 # Test: PTP Clock

@@ -154,7 +154,7 @@ void PTPDInterface::start() {
     if (!startArbitrator()) {
         // Made for each start, as one that has been stopped does nothing more.
         arbitratorRetry_.emplace([this] { return !startArbitrator(); }, startRetryPause_);
-        arbitratorRetry_->wake();
+        arbitratorRetry_->wakeLater();
     }
 }
 
@@ -231,12 +231,12 @@ void PTPDInterface::serviceLoop() {
             stopSlave();
             source_.store(Source::Daemon);
             taken.reset();
-            slaveDue = now + startRetryPause_;
+            slaveDue = now + kDaemonLockGrace;
             std::cout << "[PTPDInterface] Reading PTP status from " << servicePath_ << '\n';
         }
 
         if (source_.load() == Source::Daemon) {
-            if (locked) slaveDue = now + startRetryPause_;
+            if (locked) slaveDue = now + kDaemonLockGrace;
             const uint32_t sequence = status.sequence;
             if (taken != sequence) {
                 taken = sequence;

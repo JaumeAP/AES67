@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 
 using namespace AES67;
@@ -45,6 +46,35 @@ TEST_CASE("A Wake While The Task Runs Is Not Lost") {
     self = &task;
     task.wake();
     CHECK(waitFor([&] { return runs == 2; }, 5s));
+}
+
+TEST_CASE("Woken For Later It Waits Its Interval, And A Wake Ends That") {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int> runs{0};
+    RepeatingTask task([&] { ++runs; return false; }, 200ms);
+    const Clock::time_point before = Clock::now();
+    task.wakeLater();
+    CHECK(waitFor([&] { return runs == 1; }, 5s));
+    CHECK(Clock::now() - before >= 200ms);
+
+    RepeatingTask rare([&] { ++runs; return false; }, 1h);
+    rare.wakeLater();
+    std::this_thread::sleep_for(50ms);
+    CHECK(runs == 1);
+    rare.wake();
+    CHECK(waitFor([&] { return runs == 2; }, 5s));
+}
+
+TEST_CASE("A Task That Throws Is Done Again") {
+    std::atomic<int> runs{0};
+    RepeatingTask task(
+        [&]() -> bool {
+            if (++runs < 3) throw std::runtime_error("no memory");
+            return false;
+        },
+        1ms);
+    task.wake();
+    CHECK(waitFor([&] { return runs == 3; }, 5s));
 }
 
 TEST_CASE("After Stop Nothing Runs, Woken Or Not") {
