@@ -10,6 +10,7 @@
 
 #include "NetworkEngine/PTP/StreamClocks.h"
 
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -69,8 +70,36 @@ TEST_CASE("A Clock Runs From Its First Stream Until PTP Is Off") {
 
     clocks.setEnabled(false);
     clocks.need({0});
+    CHECK(noted.news().empty());
+    clocks.stopAll();
     CHECK(noted.news() == Calls{"stop 0", "stop 5", "stop 7"});
+    clocks.stopAll();
+    CHECK(noted.news().empty());
     clocks.setEnabled(true);
     clocks.need({0});
     CHECK(noted.news() == Calls{"start 0"});
+}
+
+TEST_CASE("What Is Asked Of A Clock Is Asked Of That Of Its Domain") {
+    Noted noted;
+    DomainClocks asked = noted.clocks();
+    std::vector<bool> enabled;
+    asked.setEnabled = [&](bool on) { enabled.push_back(on); };
+    asked.diagnostics = [](int domain) {
+        PTPDiagnostics of;
+        of.isLocked = domain == 5;
+        return of;
+    };
+    asked.lockedTime = [](int domain) { return std::optional<uint64_t>(100 + domain); };
+    StreamClocks clocks(asked);
+
+    clocks.setEnabled(true);
+    clocks.setEnabled(false);
+    CHECK(enabled == std::vector<bool>{true, false});
+    CHECK(clocks.diagnostics(5).isLocked);
+    CHECK_FALSE(clocks.diagnostics(0).isLocked);
+    const auto five = clocks.referenceFor(5);
+    const auto none = clocks.referenceFor(0);
+    CHECK(five() == 105);
+    CHECK(none() == 100);
 }

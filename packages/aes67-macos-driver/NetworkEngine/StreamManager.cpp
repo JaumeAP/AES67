@@ -29,11 +29,14 @@ DomainClocks clocksOfThisHost() {
             [](int domain) { PTPClockManager::getInstance().removeClock(domain); },
             [](int domain) {
                 return PTPClockManager::getInstance().getDiagnostics(domain).isLocked;
+            },
+            [](bool enabled) { PTPClockManager::getInstance().setPTPEnabled(enabled); },
+            [](int domain) { return PTPClockManager::getInstance().getDiagnostics(domain); },
+            // For the threads that send: the instance is looked up here.
+            [&clocks = PTPClockManager::getInstance()](int domain) {
+                return clocks.getLockedTimeForDomain(domain);
             }};
 }
-
-/// How often the clocks that streams wait for are looked at.
-constexpr std::chrono::milliseconds kLockCheckInterval{200};
 
 } // namespace
 
@@ -43,28 +46,31 @@ StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelB
 }
 
 StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
-                             DomainClocks clocks, std::unique_ptr<StreamConfigManager> saved)
+                             DomainClocks clocks, std::unique_ptr<StreamConfigManager> saved,
+                             std::chrono::milliseconds lockCheckInterval)
     : inputChannels_(inputChannels)
     , outputChannels_(outputChannels)
     , clocks_(std::move(clocks))
     , configManager_(std::move(saved))
-    , lockWatch_([this] { return startLockedStreams(); }, kLockCheckInterval)
+    , lockWatch_([this] { return startLockedStreams(); }, lockCheckInterval)
 {
 }
 
 PTPDiagnostics StreamManager::getPTPDiagnostics(int domain) {
     // Reports whatever is actually running — which, unless setPTPEnabled(true)
     // has been called, is nothing, and the disconnected defaults are the
-    // honest answer. This manager holds no clock of its own: they are owned
-    // by PTPClockManager's singleton, keyed by domain, because several
-    // streams on the same domain must share one clock rather than each
-    // starting its own.
-    return PTPClockManager::getInstance().getDiagnostics(domain);
+    // honest answer. This manager holds no clock of its own: there is one for
+    // each domain of this host, because several streams on the same domain
+    // must share one clock rather than each starting its own.
+    return clocks_.diagnostics(domain);
 }
 
 void StreamManager::setPTPEnabled(bool enabled) {
-    clocks_.setEnabled(enabled);
-    PTPClockManager::getInstance().setPTPEnabled(enabled);
+    {
+        const std::lock_guard<std::mutex> settling(clocksMutex_);
+        clocks_.setEnabled(enabled);
+        if (!enabled) clocks_.stopAll();
+    }
     // Clocks for the domains already in use, so enabling PTP after streams
     // exist behaves the same as enabling it before.
     settleClocks();
@@ -103,7 +109,14 @@ bool StreamManager::startIfDue(ManagedStream& managed) {
         managed.info.state = StreamState::Idle;
         return true;
     }
-    const bool runs = managed.isTransmit ? managed.transmitter->start() : managed.receiver->start();
+    bool runs = false;
+    try {
+        runs = managed.isTransmit ? managed.transmitter->start() : managed.receiver->start();
+    } catch (const std::exception& e) {
+        AES67_LOGF("StreamManager: starting '%s' threw: %s", managed.sdp.sessionName.c_str(),
+                   e.what());
+        stop(managed);   // it may have its socket
+    }
     managed.info.state = runs ? StreamState::Running : StreamState::Failed;
     return runs;
 }
@@ -140,16 +153,19 @@ bool StreamManager::startLockedStreams() {
                     continue;
                 }
                 managed.info.state = StreamState::Idle;
-                const bool runs = startIfDue(managed);
+                startIfDue(managed);
+                const StreamState state = managed.info.state;
                 AES67_LOGF("StreamManager: the PTP clock of domain %d has locked; '%s' %s",
                            managed.sdp.ptpDomain, managed.sdp.sessionName.c_str(),
-                           runs ? "starts" : "could not start, and is silent until audio restarts");
+                           state == StreamState::Running ? "starts"
+                           : state == StreamState::Idle  ? "starts when the audio does"
+                               : "could not start, and is silent until audio restarts");
                 started.push_back(managed.info);
             }
         }
         for (const StreamInfo& info : started) notifyStreamStatusChanged(info);   // see addNew
     } catch (const std::exception& e) {
-        AES67_LOGF("StreamManager: starting the streams that waited threw: %s", e.what());
+        AES67_LOGF("StreamManager: looking at the streams that wait threw: %s", e.what());
         return true;
     }
     return waiting;
@@ -168,9 +184,9 @@ StreamManager::~StreamManager() {
     // locked a destroyed std::mutex. Every teardown with a stream still open.
     // An object being destroyed has nothing useful to tell an observer, and
     // the try/catch below catches exceptions, not a use-after-free.
-    streamAddedCallback_ = nullptr;
-    streamRemovedCallback_ = nullptr;
-    streamStatusCallback_ = nullptr;
+    setStreamAddedCallback(nullptr);
+    setStreamRemovedCallback(nullptr);
+    setStreamStatusCallback(nullptr);
 
     // removeAllStreams() joins threads, closes sockets and touches containers,
     // any of which can throw. Letting that out of a destructor during unwinding
@@ -178,8 +194,8 @@ StreamManager::~StreamManager() {
     // exception is already plausible.
     try {
         removeAllStreams();
-        clocks_.setEnabled(false);
-        settleClocks();   // which stops them
+        const std::lock_guard<std::mutex> settling(clocksMutex_);
+        clocks_.stopAll();
     } catch (const std::exception& e) {
         AES67_LOGF("StreamManager: teardown threw: %s", e.what());
     } catch (...) {
@@ -903,15 +919,6 @@ std::string StreamManager::replaceEngine(ManagedStream& managed, const SDPSessio
     return "";
 }
 
-void StreamManager::changeClock(ManagedStream& managed, int domain) {
-    managed.sdp.ptpDomain = domain;
-    const bool waited = managed.info.state == StreamState::WaitingForLock;
-    if (clocks_.admits(domain) && !waited) return;   // it goes on as it is
-    stop(managed);
-    askForLock(managed);
-    startIfDue(managed);
-}
-
 bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp) {
     const auto refuse = [&managed](const std::string& why) {
         if (managed.refusedMove != why) {
@@ -936,13 +943,16 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
     }
 
     const bool moves = !sameTransport(managed.sdp, sdp);
+    const bool changesClock = sdp.ptpDomain != managed.sdp.ptpDomain;
     std::string error;
-    if ((moves || sdp.ptpDomain != managed.sdp.ptpDomain) &&
-        !canCarry(sdp, /*isTransmit=*/false, &error, &id)) {
+    if ((moves || changesClock) && !canCarry(sdp, /*isTransmit=*/false, &error, &id)) {
         return refuse(error);
     }
 
-    if (moves) {
+    // On another clock that lets it, one that has its audio goes on as it is:
+    // it takes the same packets.
+    const bool waits = managed.info.state == StreamState::WaitingForLock;
+    if (moves || (changesClock && (waits || !clocks_.admits(sdp.ptpDomain)))) {
         // The address of the interface, again: it may have another one by now.
         // Only what a file asked for; a stream added here listens on them all.
         std::string interfaceIP = managed.networkInterface;
@@ -957,8 +967,6 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
         AES67_LOGF("StreamManager: sink '%s' re-pointed to %s:%u (%s %u ch @ %u Hz)",
                    sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
                    sdp.encoding.c_str(), sdp.numChannels, sdp.sampleRate);
-    } else if (sdp.ptpDomain != managed.sdp.ptpDomain) {
-        changeClock(managed, sdp.ptpDomain);
     }
 
     // Also when it already listened there: whose stream it is may have changed,
@@ -1361,31 +1369,30 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     // the moment there is one and it is locked.
     return std::make_unique<RTPTransmitter>(
         sdp, mapping, outputChannels_, networkInterface, sourcePort, effectiveDscp,
-        [domain = sdp.ptpDomain, &clocks = PTPClockManager::getInstance()] {
-            return clocks.getLockedTimeForDomain(domain);
-        });
+        clocks_.referenceFor(sdp.ptpDomain));
 }
 
 //
 // Callback Invocation
 //
 
-void StreamManager::notifyStreamAdded(const StreamInfo& info) {
-    if (streamAddedCallback_) {
-        streamAddedCallback_(info);
+void StreamManager::notify(const StreamCallback& which, const StreamInfo& info) {
+    StreamCallback callback;
+    {
+        const std::lock_guard<std::mutex> lock(callbacksMutex_);
+        callback = which;
     }
+    if (callback) callback(info);
 }
 
+void StreamManager::notifyStreamAdded(const StreamInfo& info) { notify(streamAddedCallback_, info); }
+
 void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
-    if (streamRemovedCallback_) {
-        streamRemovedCallback_(info);
-    }
+    notify(streamRemovedCallback_, info);
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
-    if (streamStatusCallback_) {
-        streamStatusCallback_(info);
-    }
+    notify(streamStatusCallback_, info);
 }
 
 //

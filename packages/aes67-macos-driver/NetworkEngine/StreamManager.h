@@ -39,11 +39,15 @@ public:
     /// @param inputChannels  Ring buffers written by RTP receivers (RX path).
     /// @param outputChannels Ring buffers read by RTP transmitters (TX path).
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels);
+    /// How often the clocks that streams wait for are looked at.
+    static constexpr std::chrono::milliseconds kLockCheckInterval{200};
+
     /// With other clocks than those of this host, and other settings than its
     /// file. A test gives clocks that lock when it says so.
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
                   DomainClocks clocks,
-                  std::unique_ptr<StreamConfigManager> saved = std::make_unique<StreamConfigManager>());
+                  std::unique_ptr<StreamConfigManager> saved = std::make_unique<StreamConfigManager>(),
+                  std::chrono::milliseconds lockCheckInterval = kLockCheckInterval);
     ~StreamManager();
 
     // Prevent copy/move
@@ -455,20 +459,27 @@ public:
 
     // Register callback for stream added
     void setStreamAddedCallback(StreamCallback callback) {
-        streamAddedCallback_ = std::move(callback);
+        setCallback(streamAddedCallback_, std::move(callback));
     }
 
     // Register callback for stream removed
     void setStreamRemovedCallback(StreamCallback callback) {
-        streamRemovedCallback_ = std::move(callback);
+        setCallback(streamRemovedCallback_, std::move(callback));
     }
 
     // Register callback for stream status changed
     void setStreamStatusCallback(StreamCallback callback) {
-        streamStatusCallback_ = std::move(callback);
+        setCallback(streamStatusCallback_, std::move(callback));
     }
 
 private:
+    void setCallback(StreamCallback& which, StreamCallback callback) {
+        const std::lock_guard<std::mutex> lock(callbacksMutex_);
+        which = std::move(callback);
+    }
+    /// Calls it with no lock held, if there is one.
+    void notify(const StreamCallback& which, const StreamInfo& info);
+
     // Internal stream state
     struct ManagedStream {
         SDPSession sdp;
@@ -507,10 +518,6 @@ private:
     /// was possible, or nothing. With streamsMutex_ held.
     std::string replaceEngine(ManagedStream& managed, const SDPSession& sdp,
                               const std::string& interfaceIP);
-
-    /// The same packets on another clock: it goes on when that one lets it, and
-    /// otherwise waits, as a new stream does. With streamsMutex_ held.
-    void changeClock(ManagedStream& managed, int domain);
 
     /// Adds a stream that has its session and its direction, with an id made
     /// here, and then lets `lock` go to say so and save. Null when refused.
@@ -575,10 +582,10 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void notifyStreamStatusChanged(const StreamInfo& info);
 
-    /// Starts the PTP clocks that the streams need, or with PTP disabled stops
-    /// all of them, and has the locks looked at while a stream waits for one.
-    /// After a stream comes or gets another domain, and NOT with streamsMutex_
-    /// held: stopping a clock joins its threads.
+    /// Starts the PTP clocks that the streams need, unless PTP is disabled, and
+    /// has the locks looked at while a stream waits for one. After a stream
+    /// comes or gets another domain, and NOT with streamsMutex_ held: starting
+    /// a clock opens sockets, and stopping one joins its threads.
     void settleClocks();
 
     // StreamInfo::state is set in the next three and in startLockedStreams(),
@@ -658,16 +665,16 @@ private:
     std::function<std::string(const std::string&)> resolveInterface_{
         NetworkUtils::resolveInterfaceToIP};
 
+    std::atomic<uint32_t> playoutDelaySamples_{0};
+
+    StreamClocks clocks_;
+    std::mutex clocksMutex_;   // For what starts and stops them; taken before streamsMutex_
+
     // Grandmaster of the streams currently open, and whether to police it.
     // Its own mutex rather than streamsMutex_, for the same reason
     // profileKind_ is atomic: canAddStream() is called both with
     // streamsMutex_ held (addStream/createTxStream) and without it
     // (getAddStreamError), so it can't take that lock itself.
-    std::atomic<uint32_t> playoutDelaySamples_{0};
-
-    StreamClocks clocks_;
-    std::mutex clocksMutex_;   // For settleClocks(); taken before streamsMutex_
-
     mutable std::mutex refClockMutex_;
     std::string activeGrandmaster_;
     std::atomic<bool> ignoreRefClockMismatch_{false};
@@ -685,7 +692,8 @@ private:
     // Device state
     std::atomic<double> currentDeviceSampleRate_{48000.0};
 
-    // Callbacks
+    // Callbacks. They are set while streams that were loaded may start already.
+    std::mutex callbacksMutex_;
     StreamCallback streamAddedCallback_;
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;

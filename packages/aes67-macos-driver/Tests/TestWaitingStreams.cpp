@@ -12,15 +12,18 @@
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/StreamManager.h"
 #include "support/ConfigFile.h"
-#include "support/PTPServiceFixture.h"
 #include "support/PortHolder.h"
 #include "support/RingBuffers.h"
 #include "support/SdpFixture.h"
+#include "support/WaitFor.h"
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <thread>
 
 using namespace AES67;
@@ -50,7 +53,23 @@ public:
                 [this](int domain) {
                     const std::lock_guard<std::mutex> lock(mutex_);
                     return locked_.count(domain) != 0;
+                },
+                [](bool) {}, [](int) { return PTPDiagnostics{}; },
+                [this](int domain) -> std::optional<uint64_t> {
+                    const std::lock_guard<std::mutex> lock(mutex_);
+                    askedForTime_.insert(domain);
+                    if (broken_) throw std::runtime_error("no time");
+                    return std::nullopt;
                 }};
+    }
+    /// Asked for the time they throw, and a sender asks as it starts.
+    void breakThem(bool broken) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        broken_ = broken;
+    }
+    std::set<int> askedForTime() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return askedForTime_;
     }
     /// As the real one: a clock that does not run never locks.
     void lock(int domain) {
@@ -74,14 +93,21 @@ private:
     mutable std::mutex mutex_;
     std::set<int> running_;
     std::set<int> locked_;
+    std::set<int> askedForTime_;
     int starts_{0};
+    bool broken_{false};
 };
+
+/// How often the locks are looked at here, and how long is much longer.
+constexpr auto kLockCheck = 20ms;
+constexpr auto kAWhile = 10 * kLockCheck;
 
 struct Installation {
     FakeClocks clocks;
     StreamManager::DeviceChannelBuffers in = makeRings(64);
     StreamManager::DeviceChannelBuffers out = makeRings(64);
-    StreamManager manager{in, out, clocks.clocks()};
+    StreamManager manager{in, out, clocks.clocks(), std::make_unique<StreamConfigManager>(),
+                          kLockCheck};
 
     Installation() {
         manager.setAutoSave(false);
@@ -97,9 +123,6 @@ struct Installation {
         return waitFor([&] { return !waits(id); }, 5s);
     }
 };
-
-/// Longer than the locks are looked at apart.
-constexpr auto kAWhile = 500ms;
 
 SDPSession sessionIn(int domain, const std::string& name = "Mix") {
     SDPSession sdp = createTestSDP(name, 5004, 2, 48000);
@@ -155,6 +178,24 @@ TEST_CASE("Whoever Watches The Streams Is Told That One Has Started") {
     std::this_thread::sleep_for(kAWhile);
     CHECK(mac.waits(late));
     CHECK(told == 1);
+}
+
+TEST_CASE("Who Watches Can Be Changed While A Stream Starts") {
+    // The device sets its callbacks when the saved streams wait already. What
+    // this is about shows under ThreadSanitizer.
+    Installation mac;
+    std::atomic<int> told{0};
+    const auto watch = [&] {
+        mac.manager.setStreamStatusCallback([&told](const StreamInfo&) { ++told; });
+    };
+    const StreamID id = mac.manager.addStream(sessionIn(0));
+    REQUIRE(mac.waits(id));
+    watch();
+    mac.clocks.lock(0);
+    CHECK(waitFor([&] {
+        for (int time = 0; time < 1000; ++time) watch();
+        return told == 1;
+    }, 5s));
 }
 
 TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After") {
@@ -317,6 +358,54 @@ TEST_CASE("A Sink Whose Source Changes Its Domain And Nothing Else Is On That Cl
     }
 }
 
+TEST_CASE("A Sink That Cannot Start On Another Clock Goes On Waiting For The One It Had") {
+    Installation mac;
+    mac.manager.setIOActive(true);
+    // Domain 5 runs and has locked, for a stream that is gone.
+    REQUIRE(mac.manager.removeStream(mac.manager.addStream(sessionIn(5, "Before"))));
+    mac.clocks.lock(5);
+
+    const PortHolder other(0);   // some other program has its port
+    REQUIRE(other.holds());
+    SDPSession session = sessionIn(0);
+    session.port = other.port();
+    const StreamID id = mac.manager.addStream(session);
+    REQUIRE(mac.waits(id));
+    session.ptpDomain = 5;
+    CHECK_FALSE(mac.manager.repointReceiveStream(id, session));
+    CHECK(mac.waits(id));
+    CHECK(mac.manager.getStreamInfo(id)->ptp.domain == 0);
+    CHECK(mac.manager.getReceiveSessions().front().ptpDomain == 0);
+}
+
+TEST_CASE("A Start That Throws Is One That Failed, And Is Tried Again With The Audio") {
+    Installation mac;
+    mac.manager.setIOActive(true);
+    std::atomic<int> failed{0};
+    mac.manager.setStreamStatusCallback([&](const StreamInfo& info) {
+        if (info.state == StreamState::Failed) ++failed;
+    });
+    const uint16_t port = freePort();
+    const StreamID id = mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
+                                                   createTestMapping(2, 0), port);
+    REQUIRE(mac.waits(id));
+
+    mac.clocks.breakThem(true);
+    const int domain = mac.manager.getTransmitSessions().front().ptpDomain;
+    mac.clocks.lock(domain);
+    CHECK(waitFor([&] { return failed == 1; }, 5s));
+    CHECK(mac.state(id) == StreamState::Failed);
+    CHECK_FALSE(isTaken(port));   // the socket it had by then is closed
+
+    mac.clocks.breakThem(false);
+    mac.manager.setIOActive(false);
+    mac.manager.setIOActive(true);
+    CHECK(mac.state(id) == StreamState::Running);
+    CHECK(isTaken(port));
+    // The time comes from the clocks that the manager was given.
+    CHECK(mac.clocks.askedForTime() == std::set<int>{domain});
+}
+
 TEST_CASE("A Sender Sent Elsewhere Goes On, Or Goes On Waiting") {
     Installation mac;
     mac.manager.setIOActive(true);
@@ -377,7 +466,7 @@ TEST_CASE("Saved Streams Wait After A Restart As Well") {
     ChannelMapping sending = createTestMapping(2, 2);
     PersistedStreamConfig sender = StreamConfigManager::createConfig(sessionIn(0, "Out"), sending);
     sender.isTransmit = true;
-    REQUIRE(StreamConfigManager().saveConfig(
+    file.write(StreamConfigManager::toJSON(
         {StreamConfigManager::createConfig(sessionIn(4, "In"), createTestMapping(2, 0)), sender}));
 
     Installation mac;
