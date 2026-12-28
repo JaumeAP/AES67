@@ -353,11 +353,16 @@ class DriverManager: ObservableObject {
     }
 
     /// What the driver does while no daemon answers (PTPDInterface in the
-    /// driver): its own measurement, and the clock of this Mac when it cannot
+    /// driver): its own measurement, and the clock of this Mac while it cannot
     /// open the PTP ports.
     private static let withoutDaemon =
         "Without a PTP daemon the driver measures the network clock itself, and runs on the "
-        + "local clock if macOS does not let it use the PTP ports."
+        + "local clock while it cannot open the PTP ports."
+
+    /// The way back to registerDaemon() once the driver is installed: the main
+    /// window's button removes then, and offers an update only to a later one.
+    private static let howToTryAgain =
+        "To try again, click Uninstall Driver in the main window and then Install Driver."
 
     /// `notRemoved` is why the daemon that was running is still registered, if
     /// it is. Registering is tried all the same, and both results are said.
@@ -376,11 +381,13 @@ class DriverManager: ObservableObject {
                      message: "The driver is installed. The PTP daemon that was running could "
                             + "not be removed: \(notRemoved.localizedDescription) \(registered) "
                             + "The driver goes on using the one that runs, unless that one is of a "
-                            + "version it does not understand. \(Self.withoutDaemon)")
+                            + "version it does not understand. \(Self.withoutDaemon) "
+                            + "\(Self.howToTryAgain)")
         } else if let failure = failure {
             showAlert(title: "PTP Daemon Not Registered",
                      message: "The driver is installed. Registering the PTP daemon failed: "
-                            + "\(failure.localizedDescription) \(Self.withoutDaemon)")
+                            + "\(failure.localizedDescription) \(Self.withoutDaemon) "
+                            + "\(Self.howToTryAgain)")
         }
         if failure != nil { return }
 
@@ -460,7 +467,7 @@ class DriverManager: ObservableObject {
             "ditto \(q(source.path)) \(q(Self.driverInstallPath))",
             "chown -R root:wheel \(q(Self.driverInstallPath))",
             "chmod -R 755 \(q(Self.driverInstallPath))",
-            "killall coreaudiod",
+            PrivilegedScript.restartCoreAudio,
         ]
 
         guard let source = PrivilegedScript.adminShell(commands) else {

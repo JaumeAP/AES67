@@ -314,13 +314,15 @@ struct ContentView: View {
 
                 Spacer()
 
-                // The first button puts the driver, the PTP daemon and its
-                // LaunchDaemon down or takes them away; the second, there only
-                // when this app carries a later driver, replaces them; the
-                // switch decides whether the installed driver publishes a
-                // device to Core Audio at all. All reflect what is actually
-                // on disk — checkDriverStatus() and loadDeviceActivation()
-                // read it back rather than trusting what was last asked for.
+                // The first button copies the driver to its place and registers
+                // the PTP daemon that is in this app, or undoes both; the
+                // second, there only when this app carries a later driver,
+                // replaces the one and registers the other again; the switch
+                // decides whether the installed driver publishes a device to
+                // Core Audio at all. They show what is on disk of the driver —
+                // checkDriverStatus() and loadDeviceActivation() read it back
+                // rather than trusting what was last asked for. Nothing here
+                // shows whether the daemon is registered.
                 Button(driverManager.isDriverInstalled ? "Uninstall Driver" : "Install Driver") {
                     driverManager.setDriverInstalled(!driverManager.isDriverInstalled)
                 }

@@ -47,6 +47,12 @@ enum PrivilegedScript {
         !commands.contains { $0.contains("\n") || $0.contains("\r") }
     }
 
+    /// Restarts Core Audio, which launchd starts again whenever it is wanted.
+    /// Not finding it running is not a failure of what came before in the chain:
+    /// the driver is read when it starts. In brackets, because `||` after a
+    /// chain of `&&` would forgive every command in it.
+    static let restartCoreAudio = "(killall coreaudiod || true)"
+
     /// The AppleScript that runs these commands, in order, stopping at the
     /// first failure, with one administrator prompt for the lot.
     ///

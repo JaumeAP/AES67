@@ -132,6 +132,26 @@ func runPrivilegedScriptTests() {
         check(unescaped == 2, "the literal has exactly two unescaped quotes, found \(unescaped)")
     }
 
+    // MARK: - restartCoreAudio
+
+    // Asked of a real shell, with `false` in the place of a killall that finds
+    // no process: nothing here restarts Core Audio.
+    let notRunning = PrivilegedScript.restartCoreAudio
+        .replacingOccurrences(of: "killall coreaudiod", with: "false")
+    check(notRunning.contains("false"), "it is killall that restarts Core Audio")
+    for (copy, succeeds) in [("true", true), ("false", false)] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", [copy, notRunning].joined(separator: " && ")]
+        do {
+            try process.run()
+            process.waitUntilExit()
+            check((process.terminationStatus == 0) == succeeds,
+                  "with no Core Audio to restart, the result is that of the copy: \(copy)")
+        } catch {
+            check(false, "could not run /bin/sh: \(error)")
+        }
+    }
 
 }
 
