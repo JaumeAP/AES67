@@ -98,6 +98,10 @@ namespace {
 
 int run(int argc, char** argv) {
     AES67::PTPSlaveConfig config;
+    // The driver's master and slave have the same clock identity, from the same
+    // interface, and are ports 1 and 2. A slave does not follow its own port,
+    // and this one has to follow that master.
+    config.portNumber = 3;
     std::string socketPath = AES67::kPTPServiceSocketPath;
     bool verbose = false;
 

@@ -767,8 +767,6 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
 void PTPSlave::handlePdelayReq(const PTPHeader& header, uint64_t receiveTimeNs) {
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
     if (!config_.respondToPdelayReq) return;
-    // Our own request coming back through multicast loopback is not a peer.
-    if (header.sourcePortIdentity == selfPortId_) return;
     sendPdelayResp(header, receiveTimeNs);
 }
 
@@ -961,6 +959,15 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
         malformedCount_.fetch_add(1, std::memory_order_relaxed);
     }
     if (check != PTPMessageCheck::Ok) return;
+
+    // Our own request coming back through multicast loopback is not a peer,
+    // and an Announce or a Sync of this port is no master to follow (sec
+    // 9.3.2.5): the driver's master, which has this identity, sent it before
+    // it gave the segment up. The port and not only the clock, because every
+    // program of this machine takes its identity from the interface, and each
+    // has a port number of its own: 1 is the driver's master and its slave
+    // beside it, 2 its slave alone (PTPDInterface) and 3 that of aes67ptpd.
+    if (header.sourcePortIdentity == selfPortId_) return;
 
     // Which socket a message is allowed on is IEEE 1588-2008 Table 15: event
     // messages carry a timestamp and belong on 319, general ones on 320.

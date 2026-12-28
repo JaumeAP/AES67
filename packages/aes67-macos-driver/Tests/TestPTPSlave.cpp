@@ -737,6 +737,30 @@ TEST_CASE("The Pdelay_Resp_Follow_Up is taken from whoever sent the Pdelay_Resp"
     CHECK(slave.getMeanPathDelayNs() == 700);
 }
 
+TEST_CASE("What this port sent itself is not a master's") {
+    // sec 9.3.2.5. The driver's own master stops when it gives the segment up,
+    // and what it sent just before is still to be read.
+    PTPSlave slave(slaveConfig());
+    const PTPPortIdentity self = slave.getPortIdentity();
+    const auto itsPort = static_cast<uint8_t>(self.portNumber);
+    ClockId own{};
+    for (size_t i = 0; i < own.size(); ++i) own[i] = self.clockIdentity.id[i];
+
+    deliverMaster(slave, fromPort(announce(own, 6), itsPort));
+    CHECK_FALSE(diagnosticsOf(slave).isConnected);
+    CHECK(diagnosticsOf(slave).announceMessagesReceived == 0);
+    deliverSyncPair(slave, own, 1, 1000000000ULL, 1000005000ULL, itsPort);
+    CHECK(diagnosticsOf(slave).syncMessagesReceived == 0);
+
+    // Another port of the same clock is another sender: two programs of one
+    // machine take their identity from the same interface.
+    const auto another = static_cast<uint8_t>(itsPort + 1);
+    deliverMaster(slave, fromPort(announce(own, 6), another));
+    CHECK(diagnosticsOf(slave).isConnected);
+    deliverSyncPair(slave, own, 1, 1000000000ULL, 1000005000ULL, another);
+    CHECK(slave.getOffsetNs() == 5000);
+}
+
 TEST_CASE("A message that is wrong about its length or its time is dropped") {
     const Message goodAnnounce = announce(kMasterClockId, kClockClassLocked);
     const Message goodSync = sync(kMasterClockId, 7);

@@ -506,23 +506,6 @@ carries over from a master to the next, which is a fault this class has had.
 `aes67-core` with no sockets or threads. The slave keeps the sockets, and the
 arithmetic is tested without one.
 
-### The slave accepts an Announce of its own port
-
-**Where:** `PTPSlave::handleAnnounce`, against `PTPMaster::handleForeignAnnounce`,
-which drops its own.
-
-**What happens:** the driver's master and its slave build their identity from the
-same interface. When the host hands the segment over from one to the other, an
-Announce the master sent just before is still to be read, and the slave takes it
-for a foreign master's.
-
-**To decide first:** `aes67ptpd` and the driver's master have the same identity
-when they run on one Mac. A slave that refuses its own identity would then refuse
-the daemon, so they need different port numbers, or another way to be told apart.
-
-**Suggested fix:** once that is settled, drop an Announce whose source port is
-this one.
-
 ### A lock outlives the Syncs it came from
 
 **Where:** `PTPOffsetTracker` (`packages/aes67-core/NetworkEngine/PTP/`), which
