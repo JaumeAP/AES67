@@ -51,6 +51,30 @@ struct Clocks {
     }
 };
 
+/// How late measurements are, in nanoseconds. The standard fixes the numbers of
+/// its generators and not those of its distributions, which are computed here so
+/// that every library gives the tracker the same ones.
+class Lateness {
+public:
+    /// Anywhere between the two, all as likely.
+    int64_t between(int64_t least, int64_t most) {
+        return least + std::llround(unit() * static_cast<double>(most - least));
+    }
+    /// A normal distribution around 0 (Box and Muller).
+    int64_t normal(double deviation) {
+        const double radius = deviation * std::sqrt(-2.0 * std::log(unit()));
+        return std::llround(radius * std::cos(2.0 * 3.14159265358979 * unit()));
+    }
+    /// What a queue does: never early, seldom long.
+    int64_t queue(double mean) { return std::llround(-mean * std::log(unit())); }
+
+private:
+    /// Between 0 and 1 and never either.
+    double unit() { return (static_cast<double>(random_() >> 11) + 0.5) * 0x1p-53; }
+
+    std::mt19937_64 random_{1588};
+};
+
 /// Measurements until it is locked, or -1.
 int untilLocked(PTPOffsetTracker& tracker, Clocks& clocks, int most = 100) {
     for (int n = 1; n <= most; ++n) {
@@ -110,11 +134,10 @@ TEST_CASE("A drift of 200 ppm neither unlocks it nor biases it") {
 
 TEST_CASE("Jitter is smoothed, reported, and leaves no bias behind") {
     // Late by a tenth of a millisecond, one standard deviation, while drifting.
-    std::mt19937 random(1588);
-    std::normal_distribution<double> jitter(0.0, 100.0 * kUs);
+    Lateness jitter;
     PTPOffsetTracker tracker;
     Clocks clocks{-37 * kSecond, 200.0};
-    for (int i = 0; i < 100; ++i) clocks.next(tracker, std::llround(jitter(random)));
+    for (int i = 0; i < 100; ++i) clocks.next(tracker, jitter.normal(100.0 * kUs));
     REQUIRE(tracker.locked());
 
     constexpr int kMany = 20000;
@@ -122,7 +145,7 @@ TEST_CASE("Jitter is smoothed, reported, and leaves no bias behind") {
     double squares = 0.0;
     double deviation = 0.0;
     for (int i = 0; i < kMany; ++i) {
-        clocks.next(tracker, std::llround(jitter(random)));
+        clocks.next(tracker, jitter.normal(100.0 * kUs));
         REQUIRE(tracker.locked());
         const auto off = static_cast<double>(tracker.offsetNs() - clocks.truth());
         error += off / kMany;
@@ -255,18 +278,54 @@ TEST_CASE("It stays locked through the jitter of a host and the queues of a netw
             CAPTURE(kind.queued);
             CAPTURE(kind.size);
             CAPTURE(rate);
-            std::mt19937 random(1588);
-            std::normal_distribution<double> host(0.0, static_cast<double>(kind.size));
-            std::exponential_distribution<double> queue(1.0 / static_cast<double>(kind.size));
+            Lateness late;
+            const auto size = static_cast<double>(kind.size);
             PTPOffsetTracker tracker;
             Clocks clocks{-37 * kSecond, 50.0, kSecond / rate};
             constexpr int kMany = 100000;
             int locked = 0;
             for (int i = 0; i < kMany; ++i) {
-                clocks.next(tracker, std::llround(kind.queued ? queue(random) : host(random)));
+                clocks.next(tracker, kind.queued ? late.queue(size) : late.normal(size));
                 locked += tracker.locked() ? 1 : 0;
             }
             CHECK(static_cast<double>(locked) / kMany >= kind.floor);
+        }
+    }
+}
+
+TEST_CASE("Far between, Syncs lose the lock to neither the drift nor the queues") {
+    // 200 ppm over 2 s is 0.4 ms of the tolerance, and a queue takes from what
+    // is left. A line through eight Syncs does not say how much of it is drift.
+    struct Kind {
+        int64_t size;
+        double floor;  ///< of the time locked
+        double wrong;  ///< the most of that time over a millisecond out
+    };
+    for (const Kind kind : {Kind{300 * kUs, 0.999, 0.002}, Kind{500 * kUs, 0.995, 0.02},
+                            Kind{kMs, 0.90, 0.15}}) {
+        for (const int64_t interval : {kSecond / 4, kSecond / 2, kSecond, 2 * kSecond}) {
+            for (const double ppm : {-200.0, -50.0, 50.0, 200.0}) {
+                CAPTURE(kind.size);
+                CAPTURE(interval);
+                CAPTURE(ppm);
+                Lateness late;
+                PTPOffsetTracker tracker;
+                Clocks clocks{-37 * kSecond, ppm, interval};
+                constexpr int kMany = 100000;
+                int locked = 0;
+                int wrong = 0;
+                for (int i = 0; i < kMany; ++i) {
+                    clocks.next(tracker, late.queue(static_cast<double>(kind.size)));
+                    if (!tracker.locked()) continue;
+                    ++locked;
+                    // What a queue adds on average is in the offset: no filter
+                    // can tell it from the clocks' own.
+                    const int64_t off = tracker.offsetNs() - clocks.truth() - kind.size;
+                    wrong += std::llabs(off) > kMs ? 1 : 0;
+                }
+                CHECK(static_cast<double>(locked) / kMany >= kind.floor);
+                CHECK(static_cast<double>(wrong) / locked <= kind.wrong);
+            }
         }
     }
 }
@@ -282,14 +341,13 @@ TEST_CASE("A first measurement that was wrong does not hold it up") {
 TEST_CASE("An offset that wanders is never locked to") {
     // Two per cent of a second either way, at random, and a sway of the same
     // size that is smooth from one to the next.
-    std::mt19937 random(1588);
-    std::uniform_int_distribution<int64_t> anywhere(-20 * kMs, 20 * kMs);
+    Lateness anywhere;
     PTPOffsetTracker noise;
     PTPOffsetTracker sway;
     Clocks a{-37 * kSecond};
     Clocks b{-37 * kSecond};
     for (int i = 0; i < 20000; ++i) {
-        a.next(noise, anywhere(random));
+        a.next(noise, anywhere.between(-20 * kMs, 20 * kMs));
         CHECK_FALSE(noise.locked());
         b.next(sway, std::llround(20.0 * kMs * std::sin(2.0 * 3.14159265 * i / 16.0)));
         CHECK_FALSE(sway.locked());
@@ -305,12 +363,11 @@ TEST_CASE("Nor is one that runs away in a straight line") {
     for (const auto& [interval, size] :
          {std::pair{kSync, 100.0 * kUs}, std::pair{kSecond / 128, 5.0 * kUs}}) {
         CAPTURE(interval);
-        std::mt19937 random(1588);
-        std::normal_distribution<double> jitter(0.0, size);
+        Lateness jitter;
         PTPOffsetTracker shaken;
         Clocks running{0, 3000.0, interval};
         for (int i = 0; i < 20000; ++i) {
-            running.next(shaken, std::llround(jitter(random)));
+            running.next(shaken, jitter.normal(size));
             REQUIRE_FALSE(shaken.locked());
         }
     }

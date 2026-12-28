@@ -74,6 +74,15 @@ public:
     static constexpr double kMaxRate = 1000e-6;
     static constexpr double kErrors = 3.0;
 
+    /// Syncs this far apart leave the line little to say of its own slope: with
+    /// 0.5 ms of jitter at one a second it is some 80 ppm out, and what a clock
+    /// drifts from one Sync to the next takes a fifth of the tolerance. So the
+    /// line is drawn out by the rate the clocks had over the last kRateMemory
+    /// lines, as far as this one allows for it. Closer together, the drift
+    /// between two is nothing and the jitter of that rate is not.
+    static constexpr double kFarApartNs = 200'000'000.0;
+    static constexpr int kRateMemory = 256;
+
     static constexpr size_t kWindow = 8;
     static constexpr int kLockAfter = 8;
     static constexpr int kLoseAfter = 8;
@@ -93,15 +102,16 @@ public:
 
     /// `offsetNs` measured at `timeNs` of the slave's clock. Any 64-bit values.
     Outcome add(int64_t timeNs, int64_t offsetNs) {
-        const std::optional<double> distance = line_.distance(timeNs, offsetNs);
+        const std::optional<double> distance = line_.distance(timeNs, offsetNs, usualRate_);
         if (line_.count() == 0 || within(distance)) {
             line_.add(timeNs, offsetNs);
             elsewhere_.clear();
+            learnRate();
             count(line_.count() < kWindow || line_.leastSlope() <= kMaxRate);
             return Outcome::Agreed;
         }
 
-        if (!within(elsewhere_.distance(timeNs, offsetNs))) elsewhere_.clear();
+        if (!within(elsewhere_.distance(timeNs, offsetNs, usualRate_))) elsewhere_.clear();
         elsewhere_.add(timeNs, offsetNs);
         // Late by what a queue can hold it up, or early by no more than the line
         // can be wrong: late ones that were within the tolerance lift it.
@@ -183,8 +193,9 @@ private:
         }
 
         /// How far a measurement is from where the line has it, or nothing when
-        /// the two are further apart than 64 bits hold.
-        std::optional<double> distance(int64_t timeNs, int64_t offsetNs) const {
+        /// the two are further apart than 64 bits hold. `usualRate` is what the
+        /// clocks have had until now, 0 when nobody knows.
+        std::optional<double> distance(int64_t timeNs, int64_t offsetNs, double usualRate) const {
             int64_t dt = 0;
             int64_t dv = 0;
             if (__builtin_sub_overflow(timeNs, points_[newest_].timeNs, &dt) ||
@@ -194,7 +205,11 @@ private:
             // Only by the slope that is sure and that a clock can have: jitter
             // tilts the line, and an end of it drawn out by that tilt leaves the
             // measurements it has to agree with.
-            const double slope = std::copysign(std::min(leastSlope(), kMaxRate), slope_);
+            // Of those, the one closest to the usual rate, or to none.
+            const double wanted = spacingNs_ >= kFarApartNs ? usualRate : 0.0;
+            const double error = kErrors * slopeError_;
+            const double slope = std::clamp(std::clamp(wanted, slope_ - error, slope_ + error),
+                                            -kMaxRate, kMaxRate);
             return static_cast<double>(dv) - fitted_ - slope * static_cast<double>(dt);
         }
 
@@ -212,10 +227,16 @@ private:
             slope_ = 0.0;
             slopeError_ = 0.0;
             deviation_ = 0.0;
+            spacingNs_ = 0.0;
             // Two points have a line, and any jitter between them is its slope.
             if (count_ < 3) return;
 
             const auto n = static_cast<double>(count_);
+            // The shortest gap: a Sync left out makes one longer.
+            spacingNs_ = -timeOf(1);
+            for (size_t i = 2; i < count_; ++i) {
+                spacingNs_ = std::min(spacingNs_, timeOf(i - 1) - timeOf(i));
+            }
             double meanT = 0.0;
             double meanV = 0.0;
             for (size_t i = 0; i < count_; ++i) {
@@ -264,10 +285,20 @@ private:
         double meanTime_{0.0};  ///< of the points, less that of the newest
         double slopeError_{0.0};
         double deviation_{0.0};
+        double spacingNs_{0.0};  ///< between the two points closest to each other
     };
 
     static bool within(const std::optional<double>& distance) {
         return distance && std::abs(*distance) <= kToleranceNs;
+    }
+
+    /// The mean of the slopes of all full lines, until there are kRateMemory of
+    /// them, and then one that forgets. A step leaves it as it is: a clock that
+    /// was set runs on the same crystal.
+    void learnRate() {
+        if (line_.count() < kWindow) return;
+        if (ratesSeen_ < kRateMemory) ++ratesSeen_;
+        usualRate_ += (std::clamp(line_.slope(), -kMaxRate, kMaxRate) - usualRate_) / ratesSeen_;
     }
 
     void count(bool agrees) {
@@ -284,6 +315,8 @@ private:
     Line elsewhere_;  ///< the last ones left out, while they agree with each other
     int agreed_{0};   ///< in a row until it is locked; kLockAfter while it is
     int disagreed_{0};
+    double usualRate_{0.0};  ///< of the clocks, over many lines; 0 before the first
+    int ratesSeen_{0};
 };
 
 }  // namespace AES67
