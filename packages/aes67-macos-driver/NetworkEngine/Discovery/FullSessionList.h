@@ -16,13 +16,16 @@
 
 namespace AES67 {
 
-/// How much of a full list one host may have, as a part of it. More than any
-/// sender announces, so whoever has more is a flood or a fault: 250 of 1000.
-constexpr size_t kMostOfOneHostPart = 4;
+/// What a full list is divided by for the most that one host may have of it.
+/// More than any sender announces, so whoever has more is a flood or a fault:
+/// 250 of 1000.
+constexpr size_t kHostShareDivisor = 4;
 
 /// The one to go. Of the host with the most sessions, when that is more than
 /// one host may have: made-up sessions that are repeated look alive, and would
-/// push out every real one that is heard for the first time.
+/// push out every real one that is heard for the first time. Sessions spread
+/// over four or more source addresses avoid this rule, and the source address
+/// of a UDP packet can be forged.
 ///
 /// Of those, or of all when no host has too many, one heard only once, and of
 /// those the LEAST-recently-seen, not the earliest-inserted: a live session
@@ -35,11 +38,12 @@ template <typename Session, typename IsRepeat>
 typename std::vector<Session>::iterator firstToGo(std::vector<Session>& all, IsRepeat isRepeat) {
     std::unordered_map<std::string, size_t> had;
     for (const Session& one : all) ++had[one.sourceAddress];
-    const size_t allowed = all.size() / kMostOfOneHostPart;
+    const auto worst = std::max_element(
+        had.begin(), had.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    const bool isFlood = worst != had.end() && worst->second > all.size() / kHostShareDivisor;
     const auto keptFor = [&](const Session& one) {
-        const size_t many = had[one.sourceAddress];
-        const size_t tooMany = many > allowed ? many : 0;
-        return std::make_tuple(all.size() - tooMany, isRepeat(one), one.lastSeen);
+        return std::make_tuple(isFlood && one.sourceAddress != worst->first, isRepeat(one),
+                               one.lastSeen);
     };
     return std::min_element(all.begin(), all.end(), [&](const Session& a, const Session& b) {
         return keptFor(a) < keptFor(b);
