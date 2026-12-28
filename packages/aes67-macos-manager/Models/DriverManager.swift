@@ -81,6 +81,9 @@ class DriverManager: ObservableObject {
     /// publishing anything — see isDeviceActive.
     @Published var isDriverInstalled: Bool = false
 
+    /// Whether this app carries a later driver than the one installed.
+    @Published var isDriverUpdateAvailable: Bool = false
+
     /// Whether the installed driver publishes its device to Core Audio.
     ///
     /// Two separate things: the bundle can sit in the HAL while the device it
@@ -129,8 +132,28 @@ class DriverManager: ObservableObject {
 
     func checkDriverStatus() {
         // Check if AES67Driver.driver exists in HAL plugins
-        let driverPath = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-        isDriverInstalled = FileManager.default.fileExists(atPath: driverPath)
+        isDriverInstalled = FileManager.default.fileExists(atPath: Self.driverInstallPath)
+        isDriverUpdateAvailable = isDriverInstalled && carriesLaterDriver
+    }
+
+    /// One whose version cannot be read is taken for an earlier one.
+    private var carriesLaterDriver: Bool {
+        guard let embedded = embeddedDriverURL.flatMap({ Self.driverVersion(at: $0.path) }) else {
+            return false
+        }
+        guard let installed = Self.driverVersion(at: Self.driverInstallPath) else { return true }
+        return installed.compare(embedded, options: .numeric) == .orderedAscending
+    }
+
+    /// The version and the build of a driver bundle, as in "1.4.0 212". Read
+    /// from the file each time: Bundle keeps what it read first, and this one is
+    /// replaced while the app runs.
+    private static func driverVersion(at path: String) -> String? {
+        let plist = URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist")
+        guard let info = NSDictionary(contentsOf: plist),
+              let version = info["CFBundleShortVersionString"] as? String,
+              let build = info["CFBundleVersion"] as? String else { return nil }
+        return "\(version) \(build)"
     }
 
     func checkDriverInstallation() {
@@ -302,46 +325,56 @@ class DriverManager: ObservableObject {
     /// changes nothing for launchd, which keeps running the program it started:
     /// after an update that is the daemon of the version before, and the driver
     /// refuses its status when the protocol between the two has changed.
-    private func registerDaemon() {
-        guard carriesDaemon else { return }
+    ///
+    /// `completion` is called on the main thread once that is done, however it
+    /// went: the driver runs without the daemon. What went wrong is said after
+    /// what `completion` does at once, as the alerts wait for the main queue.
+    private func registerDaemon(completion: @escaping () -> Void) {
+        guard carriesDaemon else { return completion() }
         guard #available(macOS 13.0, *) else {
             showAlert(title: "PTP Daemon Not Registered",
                      message: "Registering a daemon needs macOS 13 or later. The driver will "
                             + "run on the local clock.")
-            return
+            return completion()
         }
         let service = SMAppService.daemon(plistName: Self.daemonPlistName)
         guard service.status == .enabled else {
             register(service)
-            return
+            return completion()
         }
         // Not the form that returns at once: until the old daemon is out,
         // registering finds it still there.
         service.unregister { error in
             DispatchQueue.main.async {
-                if let error = error {
-                    self.showAlert(title: "PTP Daemon Not Updated",
-                                   message: "The driver is installed, but the PTP daemon that was "
-                                          + "running could not be replaced: "
-                                          + "\(error.localizedDescription) If it is of another "
-                                          + "version, the driver will run on the local clock.")
-                    return
-                }
-                self.register(service)
+                self.register(service, notRemoved: error)
+                completion()
             }
         }
     }
 
+    /// `notRemoved` is why the daemon that was running is still registered, if
+    /// it is. Registering is tried all the same, and both results are said.
     @available(macOS 13.0, *)
-    private func register(_ service: SMAppService) {
+    private func register(_ service: SMAppService, notRemoved: Error? = nil) {
+        var failure: Error?
         do {
             try service.register()
         } catch {
-            showAlert(title: "PTP Daemon Not Registered",
-                     message: "The driver is installed and will run on the local clock. "
-                            + "Registering the PTP daemon failed: \(error.localizedDescription)")
-            return
+            failure = error
         }
+        if let notRemoved = notRemoved {
+            let registered = failure.map { "Registering the new one failed too: \($0.localizedDescription)" }
+                ?? "Registering the new one gave no error."
+            showAlert(title: "PTP Daemon Not Updated",
+                     message: "The PTP daemon that was running could not be removed: "
+                            + "\(notRemoved.localizedDescription) \(registered) If the one that "
+                            + "runs is of another version, the driver will run on the local clock.")
+        } else if let failure = failure {
+            showAlert(title: "PTP Daemon Not Registered",
+                     message: "The driver will run on the local clock. "
+                            + "Registering the PTP daemon failed: \(failure.localizedDescription)")
+        }
+        if failure != nil { return }
 
         // Registering it without an error is not the daemon running. Since macOS 13 a
         // registered daemon sits in Login Items awaiting the user's approval,
@@ -350,7 +383,7 @@ class DriverManager: ObservableObject {
         // never running.
         if service.status == .requiresApproval {
             showAlert(title: "PTP Daemon Needs Your Approval",
-                     message: "The driver is installed. macOS is holding the PTP daemon in "
+                     message: "macOS is holding the PTP daemon in "
                             + "System Settings > General > Login Items & Extensions, under "
                             + "\"Allow in the Background\". Turn it on there and the driver "
                             + "will follow the network clock; until then it runs on the local one.",
@@ -386,6 +419,10 @@ class DriverManager: ObservableObject {
 
     /// Installs this app's embedded driver into the HAL and restarts Core
     /// Audio, replacing whatever was there before.
+    ///
+    /// The daemon goes first. The driver looks for it once, when Core Audio
+    /// starts it: one started before the daemon is replaced finds the old one,
+    /// or none, and stays without.
     func installDriver() {
         guard let source = embeddedDriverURL else {
             showAlert(title: "Driver Not Bundled",
@@ -393,7 +430,10 @@ class DriverManager: ObservableObject {
                              + "rebuild with AES67Driver.driver present before build.sh runs.")
             return
         }
+        registerDaemon { self.copyDriver(from: source) }
+    }
 
+    private func copyDriver(from source: URL) {
         // ditto, not cp -R: preserves the bundle's resource fork / extended
         // attributes, which cp -R can silently drop.
         let q = PrivilegedScript.shellQuoted
@@ -417,12 +457,7 @@ class DriverManager: ObservableObject {
         if let error = error {
             showAlert(title: "Install Failed",
                      message: "Could not install the AES67 driver: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-        }
-        // The daemon is registered separately, and only if the driver went in:
-        // it is launchd's business, not the privileged copy's, and it asks the
-        // user rather than the administrator.
-        if error == nil {
-            registerDaemon()
+        } else {
             setLaunchAtLogin(true)
         }
 

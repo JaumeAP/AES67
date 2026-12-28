@@ -78,6 +78,9 @@
 "Network Routing" = "Encaminamiento de red";
 "Diagnostic" = "Diagnóstico";
 "Refresh" = "Actualizar";
+"Update Driver" = "Actualizar el driver";
+"Update Driver to the version in this app" = "Actualizar el driver a la versión de esta app";
+"Replace the installed driver and PTP daemon with the later ones in this app" = "Sustituye el driver y el demonio PTP instalados por los de esta app, que son posteriores";
 "No Streams Active" = "Ningún flujo activo";
 "Add an AES67 stream to get started" = "Añade un flujo AES67 para empezar";
 "Import SDP File" = "Importar un archivo SDP";

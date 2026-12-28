@@ -78,6 +78,9 @@
 "Network Routing" = "Network Routing";
 "Diagnostic" = "Diagnostic";
 "Refresh" = "Refresh";
+"Update Driver" = "Update Driver";
+"Update Driver to the version in this app" = "Update Driver to the version in this app";
+"Replace the installed driver and PTP daemon with the later ones in this app" = "Replace the installed driver and PTP daemon with the later ones in this app";
 "No Streams Active" = "No Streams Active";
 "Add an AES67 stream to get started" = "Add an AES67 stream to get started";
 "Import SDP File" = "Import SDP File";

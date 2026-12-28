@@ -262,7 +262,8 @@ void PTPServiceClient::readLoop() {
                                   << " of its protocol, with a status of " << incoming.length
                                   << " octets, and this driver version " << kPTPServiceVersion
                                   << " with " << sizeof(PTPServiceStatus)
-                                  << ". Installing the driver again replaces it.\n";
+                                  << ". \"Update Driver\" in AES67 Manager replaces it, or uninstalling "
+                                     "and installing the driver when that is not offered.\n";
                     } else {
                         std::cerr << ": what answers there is not one.\n";
                     }

@@ -69,6 +69,9 @@ Discover	Descobreix	Descubrir
 Network Routing	Encaminament de xarxa	Encaminamiento de red
 Diagnostic	Diagnòstic	Diagnóstico
 Refresh	Actualitza	Actualizar
+Update Driver	Actualitza el driver	Actualizar el driver
+Update Driver to the version in this app	Actualitza el driver a la versió d'aquesta app	Actualizar el driver a la versión de esta app
+Replace the installed driver and PTP daemon with the later ones in this app	Substitueix el driver i el dimoni PTP instal·lats pels d'aquesta app, que són posteriors	Sustituye el driver y el demonio PTP instalados por los de esta app, que son posteriores
 No Streams Active	Cap flux actiu	Ningún flujo activo
 Add an AES67 stream to get started	Afegeix un flux AES67 per començar	Añade un flujo AES67 para empezar
 Import SDP File	Importa un fitxer SDP	Importar un archivo SDP

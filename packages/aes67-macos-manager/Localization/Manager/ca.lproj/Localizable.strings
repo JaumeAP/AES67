@@ -78,6 +78,9 @@
 "Network Routing" = "Encaminament de xarxa";
 "Diagnostic" = "Diagnòstic";
 "Refresh" = "Actualitza";
+"Update Driver" = "Actualitza el driver";
+"Update Driver to the version in this app" = "Actualitza el driver a la versió d'aquesta app";
+"Replace the installed driver and PTP daemon with the later ones in this app" = "Substitueix el driver i el dimoni PTP instal·lats pels d'aquesta app, que són posteriors";
 "No Streams Active" = "Cap flux actiu";
 "Add an AES67 stream to get started" = "Afegeix un flux AES67 per començar";
 "Import SDP File" = "Importa un fitxer SDP";

@@ -327,6 +327,12 @@ struct ContentView: View {
                       ? "Remove the driver, the PTP daemon and its LaunchDaemon"
                       : "Install the driver, the PTP daemon and its LaunchDaemon")
 
+                if driverManager.isDriverUpdateAvailable {
+                    Button("Update Driver") { driverManager.installDriver() }
+                        .help("Replace the installed driver and PTP daemon with the later ones in this app")
+                        .accessibilityLabel("Update Driver to the version in this app")
+                }
+
                 Toggle(isOn: Binding(
                     get: { driverManager.isDeviceActive },
                     set: { driverManager.setDeviceActive($0) }
