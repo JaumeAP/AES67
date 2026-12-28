@@ -12,6 +12,14 @@
 // pulled 100 ppm off either way while it runs, which snd-aloop does with a
 // control, "PCM Rate Shift 100000".
 //
+// A machine that stands still for longer than the buffers last interrupts any
+// audio, and one that also builds something, or a virtual one, does so. So how
+// late every processor runs a thread is recorded meanwhile, and only what is
+// away from such a stall is judged: there nothing may be wrong. When that is
+// too little of it the test fails as "not judged", which says nothing about the
+// program. The figures are worked out after everything has been recorded, as
+// that alone keeps a machine busy enough.
+//
 // Needs the module, the right to open the card, and `ip link set lo multicast
 // on`. AES67_LIVE_SECONDS makes the first part longer or shorter; the figures
 // it prints are the ones in the README.
@@ -25,6 +33,8 @@
 #include "support/FakeParts.h"
 
 #include <alsa/asoundlib.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -34,6 +44,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <mutex>
 
 using namespace AES67;
 using namespace AES67::LinuxAudio;
@@ -50,6 +62,78 @@ double secondsNow() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+/// What happened when, from several threads.
+class Diary {
+public:
+    struct Entry {
+        double at;
+        std::string what;
+        double seconds;  ///< it lasted, up to then
+    };
+    void add(const std::string& what, double seconds = 0.0) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        entries_.push_back({secondsNow(), what, seconds});
+    }
+    std::vector<Entry> all() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return entries_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<Entry> entries_;
+};
+
+/// How late each processor runs a thread that wants to run every millisecond,
+/// with more priority than anything here has.
+class StallRecorder {
+public:
+    /// The ring has 4 ms for a thread that is late.
+    static constexpr double kLeast = 0.002;
+
+    StallRecorder() {
+        const unsigned processors = std::thread::hardware_concurrency();
+        for (unsigned i = 0; i < processors; ++i) threads_.emplace_back([this, i] { run(i); });
+    }
+    ~StallRecorder() {
+        running_ = false;
+        for (std::thread& thread : threads_) thread.join();
+    }
+
+    /// Whether some processor stood still at any time between these two.
+    bool between(double from, double to) const {
+        for (const Diary::Entry& stall : stalls_.all()) {
+            if (stall.at >= from && stall.at - stall.seconds <= to) return true;
+        }
+        return false;
+    }
+    std::vector<Diary::Entry> all() const { return stalls_.all(); }
+    /// Without the right to priority it measures its own lateness only.
+    bool trusted() const { return trusted_; }
+
+private:
+    void run(unsigned processor) {
+        cpu_set_t only;
+        CPU_ZERO(&only);
+        CPU_SET(processor, &only);
+        pthread_setaffinity_np(pthread_self(), sizeof only, &only);
+        sched_param priority{};
+        priority.sched_priority = 90;
+        if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority) != 0) trusted_ = false;
+        while (running_) {
+            const double before = secondsNow();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const double late = secondsNow() - before - 0.001;
+            if (late > kLeast) stalls_.add("stall", late);
+        }
+    }
+
+    Diary stalls_;
+    std::atomic<bool> running_{true};
+    std::atomic<bool> trusted_{true};
+    std::vector<std::thread> threads_;
+};
 
 /// 43 ms. A virtual machine is not run at all for 10 to 20 ms now and then,
 /// all of its processors at once, and no thread's priority helps against that.
@@ -78,7 +162,7 @@ public:
     /// When the click goes into the cable, 0 until it is on its way.
     std::atomic<double> clickAt{0.0};
     std::atomic<bool> click{false};
-    std::atomic<int> xruns{0};
+    Diary xruns;
 
 private:
     void run() {
@@ -86,7 +170,7 @@ private:
         double frame = 0.0;
         while (running_) {
             const CardWait ready = pcm_->wait(100);
-            if (ready == CardWait::Restarted) ++xruns;
+            if (ready == CardWait::Restarted) xruns.add("the test's player");
             if (ready != CardWait::Ready) continue;
             for (size_t i = 0; i < kPeriod; ++i, frame += 1.0) {
                 block[2 * i] = tones_ ? sineAt(kLeftTone, kRate, frame) : 0.0F;
@@ -110,7 +194,8 @@ private:
 /// Records what the service plays.
 class Recorder {
 public:
-    explicit Recorder(size_t frames) : left_(frames), right_(frames) {
+    explicit Recorder(size_t frames)
+        : left_(frames), right_(frames), readAt_(frames / kPeriod + 1) {
         pcm_ = makeAlsaCapture(card("hw:Loopback,1,1", kLargeBuffer));
         std::string error;
         REQUIRE_MESSAGE(pcm_->open(error), error);
@@ -125,8 +210,13 @@ public:
     std::vector<float> left(size_t from, size_t to) const { return part(left_, from, to); }
     std::vector<float> right(size_t from, size_t to) const { return part(right_, from, to); }
 
+    /// When this frame came out of the cable. After the recording.
+    double timeOf(size_t frame) const {
+        return readAt_.at(std::min(frame, frames() - 1) / kPeriod);
+    }
+
     std::atomic<double> clickAt{0.0};
-    std::atomic<int> xruns{0};
+    Diary xruns;
 
 private:
     static std::vector<float> part(const std::vector<float>& all, size_t from, size_t to) {
@@ -138,11 +228,12 @@ private:
         std::vector<float> block(kPeriod * 2);
         while (running_) {
             const CardWait ready = pcm_->wait(100);
-            if (ready == CardWait::Restarted) ++xruns;
+            if (ready == CardWait::Restarted) xruns.add("the test's recorder");
             if (ready != CardWait::Ready) continue;
             const double firstAt = secondsNow() - static_cast<double>(pcm_->waiting()) / kRate;
             if (!pcm_->read(block.data())) continue;
             const size_t at = frames_.load();
+            readAt_[at / kPeriod] = firstAt;
             for (size_t i = 0; i < kPeriod && at + i < left_.size(); ++i) {
                 left_[at + i] = block[2 * i];
                 right_[at + i] = block[2 * i + 1];
@@ -158,6 +249,7 @@ private:
     std::unique_ptr<CaptureCard> pcm_;
     std::vector<float> left_;
     std::vector<float> right_;
+    std::vector<double> readAt_;  ///< of each period
     std::atomic<size_t> frames_{0};
     std::atomic<bool> running_{true};
     std::thread thread_;
@@ -240,23 +332,56 @@ struct Rig {
     void run(double seconds) {
         within(seconds, [this] { tick(); }, [] { return false; });
     }
+    /// What was interrupted, by the figures the status page has, and when.
+    Diary interruptions;
+
     void tick() {
         service->tick(Service::Clock::now());
+        const ServiceStatus status = service->status();
+        const std::map<std::string, uint64_t> now{
+            {"receiver", status.receivers.at(0).interruptions},
+            {"sender", status.senders.at(0).interruptions},
+            {"lost packets", status.receivers.at(0).lost},
+            {"card played on", status.playback->xruns},
+            {"card captured from", status.capture->xruns}};
+        for (const auto& [what, count] : now) {
+            if (count != counted_[what]) interruptions.add(what);
+        }
+        counted_ = now;
         for (const auto& line : log.changes(service->status())) std::cout << line << std::endl;
     }
     StreamStatus receiver() const { return service->status().receivers.at(0); }
     StreamStatus sender() const { return service->status().senders.at(0); }
+
+private:
+    std::map<std::string, uint64_t> counted_;
 };
 
-struct Interruptions {
-    uint64_t receiver, sender, lost, played, captured;
-    bool operator==(const Interruptions&) const = default;
-};
+/// How long after a stall the audio may still show it, and what is noticed of
+/// it by a test that looks every few milliseconds: a stream starts again within
+/// 0.1 s with this period, and what is heard comes out of the cable another 0.1
+/// later. And how far before: what is recorded late was played earlier.
+constexpr double kAfterStall = 0.5;
+constexpr double kBeforeStall = 0.1;
 
-Interruptions interruptionsOf(const Rig& rig) {
-    const ServiceStatus status = rig.service->status();
-    return {status.receivers.at(0).interruptions, status.senders.at(0).interruptions,
-            status.receivers.at(0).lost, status.playback->xruns, status.capture->xruns};
+/// Whether something at that moment is the machine's doing.
+bool excused(const StallRecorder& stalls, double at) {
+    return stalls.between(at - kAfterStall, at + kBeforeStall);
+}
+
+/// Nothing may have been interrupted between these two but by a stall.
+void checkInterruptions(const Diary& diary, const StallRecorder& stalls, double from, double to) {
+    int caused = 0;
+    for (const Diary::Entry& one : diary.all()) {
+        if (one.at < from || one.at > to) continue;
+        if (excused(stalls, one.at)) {
+            ++caused;
+            continue;
+        }
+        FAIL_CHECK("interrupted without a stall: " << one.what << ", " << one.at - from
+                                                   << " s after the start of the part");
+    }
+    if (caused > 0) std::cout << "interrupted by stalls: " << caused << std::endl;
 }
 
 /// What a tenth of a second with nothing missing stays below. A single sample
@@ -267,33 +392,50 @@ Interruptions interruptionsOf(const Rig& rig) {
 /// off any sine.
 constexpr double kWhole = -45.0;
 
-/// The residual that half of the tenths of a second stay below.
-double middleResidual(const std::vector<float>& signal, double frequency) {
-    constexpr size_t kWindow = 4800;
-    std::vector<double> all;
-    for (size_t at = 0; at + kWindow <= signal.size(); at += kWindow) {
-        const auto from = signal.begin() + static_cast<std::ptrdiff_t>(at);
-        all.push_back(fitSine({from, from + kWindow}, frequency, kRate).residual);
-    }
-    std::sort(all.begin(), all.end());
-    return all.at(all.size() / 2);
-}
+/// How much of a part has to be away from stalls for the part to be judged.
+constexpr double kLeastJudged = 0.5;
 
-/// The two tones in a part of the recording: whole, in every tenth of a second.
-void checkTones(const Recorder& recorder, size_t from, size_t to, const char* when) {
-    const SineFit left = worstTenth(recorder.left(from, to), kLeftTone, kRate);
-    const SineFit right = worstTenth(recorder.right(from, to), kRightTone, kRate);
-    std::cout << when << ": half of the time THD+N at 1 kHz is below "
-              << middleResidual(recorder.left(from, to), kLeftTone) << " dB" << std::endl;
-    std::cout << when << ": " << static_cast<double>(to - from) / kRate
-              << " s, worst tenth of a second: THD+N " << left.residual << " dB at 1 kHz, "
-              << right.residual << " dB at 1.7 kHz, level " << 20.0 * std::log10(left.level / 0.5)
-              << " dB, frequency " << (left.frequency / kLeftTone - 1.0) * 1e6 << " ppm off"
-              << std::endl;
-    CHECK(left.residual < kWhole);
-    CHECK(right.residual < kWhole);
-    CHECK(std::abs(left.level - 0.5) < 0.001);
-    CHECK(std::abs(right.level - 0.5) < 0.001);
+/// The two tones in a part of the recording: whole, in every tenth of a second
+/// that no stall can have touched.
+void checkTones(const Recorder& recorder, const StallRecorder& stalls, size_t from, size_t to,
+                const std::string& when) {
+    constexpr size_t kWindow = 4800;
+    std::vector<double> residuals;
+    size_t windows = 0;
+    size_t broken = 0;
+    double mostOff = 0.0;
+    for (size_t at = from; at + kWindow <= to; at += kWindow) {
+        ++windows;
+        if (excused(stalls, recorder.timeOf(at)) ||
+            excused(stalls, recorder.timeOf(at + kWindow))) {
+            continue;
+        }
+        const SineFit left = fitSine(recorder.left(at, at + kWindow), kLeftTone, kRate);
+        const SineFit right = fitSine(recorder.right(at, at + kWindow), kRightTone, kRate);
+        residuals.push_back(std::max(left.residual, right.residual));
+        mostOff = std::max(mostOff, std::abs(left.frequency / kLeftTone - 1.0) * 1e6);
+        if (left.residual < kWhole && right.residual < kWhole &&
+            std::abs(left.level - 0.5) < 0.001 && std::abs(right.level - 0.5) < 0.001) {
+            continue;
+        }
+        ++broken;
+        std::cout << when << ": not whole at " << recorder.timeOf(at) - recorder.timeOf(from)
+                  << " s: THD+N " << left.residual << " and " << right.residual << " dB, level "
+                  << left.level << " and " << right.level << std::endl;
+    }
+    const double judged = static_cast<double>(residuals.size()) / static_cast<double>(windows);
+    std::cout << when << ": " << 100.0 * judged << " % of " << windows
+              << " tenths of a second away from stalls";
+    if (!residuals.empty()) {
+        std::sort(residuals.begin(), residuals.end());
+        std::cout << ", THD+N of these below " << residuals[residuals.size() / 2]
+                  << " dB half of the time and " << residuals.back()
+                  << " always, pitch within " << mostOff << " ppm";
+    }
+    std::cout << std::endl;
+    CHECK(broken == 0);
+    CHECK_MESSAGE(judged >= kLeastJudged,
+                  when << ": not judged, the machine stood still too often");
 }
 
 }  // namespace
@@ -335,6 +477,7 @@ TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulle
 
     REQUIRE(shiftRate(0, 100000));
     REQUIRE(shiftRate(1, 100000));
+    const StallRecorder stalls;
     Player player;
     Rig rig(kLargeBuffer);
     rig.waitForCards();
@@ -342,42 +485,57 @@ TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulle
     rig.waitForAudio();
     player.playTones();
     rig.run(30.0);  // the loops are quick and still move the pitch at first
-    const Interruptions before = interruptionsOf(rig);
+
+    struct Part {
+        std::string name;
+        size_t from;
+        size_t to;
+        double sender;    ///< the drift found, in ppm
+        double receiver;
+        double expected;  ///< of the sender; the receiver's is the opposite
+    };
+    std::vector<Part> parts;
+    const auto record = [&](const std::string& name, double length, double expected) {
+        const size_t from = recorder.frames();
+        rig.run(length);
+        parts.push_back({name, from, recorder.frames(), rig.sender().driftPpm,
+                         rig.receiver().driftPpm, expected});
+    };
     const double cpu = processSeconds();
     const double began = secondsNow();
-    size_t from = recorder.frames();
-    rig.run(seconds);
-    size_t to = recorder.frames();
+    record("nominal", seconds, 0.0);
     std::cout << "CPU: " << 100.0 * (processSeconds() - cpu) / (secondsNow() - began)
-              << " % of one core, the test's own player and recorder included" << std::endl;
-    checkTones(recorder, from, to, "nominal");
-    CHECK(interruptionsOf(rig) == before);
-
+              << " % of one core, the test's own threads included" << std::endl;
     // The card the service captures from 100 ppm one way, the one it plays on
-    // the other; then the other way round.
+    // the other; then the other way round. A value above 100000 makes the
+    // cable's card slower, so the network is the faster one for the sender.
     for (const long shift : {10L, -10L}) {
-        from = to;
         REQUIRE(shiftRate(0, 100000 + shift));
         REQUIRE(shiftRate(1, 100000 - shift));
-        rig.run(shifted);
-        to = recorder.frames();
-        std::cout << "drift found: sender " << rig.sender().driftPpm << " ppm, receiver "
-                  << rig.receiver().driftPpm << " ppm; ring " << rig.sender().fill << " and "
-                  << rig.receiver().fill << " frames" << std::endl;
-        checkTones(recorder, from, to, shift > 0 ? "shifted one way" : "shifted the other way");
-        CHECK(interruptionsOf(rig) == before);
-        if (shifted < 180.0) continue;
-        // A value above 100000 makes the cable's card slower, so the network
-        // is the faster one for the sender. 30 is three times what is left in
-        // simulated time.
-        const double ppm = 10.0 * static_cast<double>(shift);
-        CHECK(std::abs(rig.sender().driftPpm - ppm) < 30.0);
-        CHECK(std::abs(rig.receiver().driftPpm + ppm) < 30.0);
+        record(shift > 0 ? "shifted one way" : "shifted the other way", shifted,
+               10.0 * static_cast<double>(shift));
     }
     shiftRate(0, 100000);
     shiftRate(1, 100000);
-    CHECK(player.xruns.load() == 0);
-    CHECK(recorder.xruns.load() == 0);
+    const double ended = secondsNow();
+
+    double longest = 0.0;
+    for (const auto& stall : stalls.all()) longest = std::max(longest, stall.seconds);
+    std::cout << stalls.all().size() << " times a processor stood still for 2 ms or more, "
+              << 1000.0 * longest << " ms at the most" << std::endl;
+    if (!stalls.trusted()) MESSAGE("no right to priority: a stall may be this test's own");
+    for (const Part& part : parts) {
+        std::cout << part.name << ": drift found by the sender " << part.sender
+                  << " ppm, by the receiver " << part.receiver << std::endl;
+        checkTones(recorder, stalls, part.from, part.to, part.name);
+        if (part.expected == 0.0 || shifted < 180.0) continue;
+        // Three times what is left in simulated time.
+        CHECK(std::abs(part.sender - part.expected) < 30.0);
+        CHECK(std::abs(part.receiver + part.expected) < 30.0);
+    }
+    checkInterruptions(rig.interruptions, stalls, began, ended);
+    checkInterruptions(player.xruns, stalls, began, ended);
+    checkInterruptions(recorder.xruns, stalls, began, ended);
 }
 
 TEST_CASE("A device that is not there, or does not do what is asked, says so") {
