@@ -41,18 +41,18 @@ public:
         bool inDoubt{false};
     };
 
-    void publish(int64_t offsetNs, std::optional<int64_t> deviationNs, bool locked,
-                 bool inDoubt = false) {
+    /// The doubt of one that is not locked is not kept.
+    void publish(const Reading& reading) {
         const uint32_t before = state_.load(std::memory_order_relaxed);
-        const uint32_t worth = !locked ? kUnlocked : inDoubt ? kInDoubt : kSure;
+        const uint32_t worth = !reading.locked ? kUnlocked : reading.inDoubt ? kInDoubt : kSure;
         const uint32_t after = (before / kWorths + 1) * kWorths + worth;
         if (worth < worthOf(before)) state_.store(after, std::memory_order_release);
-        offsetNs_.store(offsetNs, std::memory_order_release);
-        deviationNs_.store(deviationNs.value_or(kUnknown), std::memory_order_release);
+        offsetNs_.store(reading.offsetNs, std::memory_order_release);
+        deviationNs_.store(reading.deviationNs.value_or(kUnknown), std::memory_order_release);
         if (worth > worthOf(before)) state_.store(after, std::memory_order_release);
     }
 
-    void clear() { publish(0, std::nullopt, false); }
+    void clear() { publish(Reading{}); }
 
     /// Everything at once, to show or to pass on.
     Reading read() const {

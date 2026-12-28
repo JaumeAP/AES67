@@ -276,7 +276,7 @@ void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     }
 
     // Consumed by PTPClock and the audio threads.
-    state_.offset.publish(m.offsetFromMasterNs, m.offsetDeviationNs, m.locked, m.inDoubt);
+    state_.offset.publish({m.offsetFromMasterNs, m.offsetDeviationNs, m.locked, m.inDoubt});
     state_.frequencyDrift.store(m.frequencyDriftPpb);
     state_.clockClass.store(m.clockClass);
     state_.clockAccuracy.store(m.clockAccuracy);

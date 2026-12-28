@@ -1362,7 +1362,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
         offsets_.offsetNs() - pathDelayNs_.load(std::memory_order_acquire);
     const bool wasLocked = offset_.locked();
     const bool nowLocked = offsets_.locked();
-    offset_.publish(offset, offsets_.deviationNs(), nowLocked, offsets_.inDoubt());
+    offset_.publish({offset, offsets_.deviationNs(), nowLocked, offsets_.inDoubt()});
 
     updateDrift(sync.t2Ns);
 

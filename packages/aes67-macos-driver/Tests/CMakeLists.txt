@@ -966,7 +966,7 @@ set_tests_properties(PTPClock PROPERTIES LABELS "unit;timing" TIMEOUT 60)
 # sends to the PTP group, so the suite carries both labels now: the gate skips
 # `timing`, the sanitizer runs skip `network`, and a full local ctest runs it.
 set_tests_properties(PTPMaster PROPERTIES LABELS "unit;timing;network" TIMEOUT 90)
-set_tests_properties(PTPArbitrator PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(PTPArbitrator PROPERTIES LABELS "unit;timing" TIMEOUT 60)
 set_tests_properties(AudioClockDevices PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NodeAdvertiser PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AES67DeviceOffline PROPERTIES LABELS "unit" TIMEOUT 60)

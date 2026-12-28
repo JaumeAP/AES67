@@ -122,8 +122,7 @@ struct SetClock {
         AES67::PTPLockedOffset said;
         AES67::PTPLockedOffset read;
         const auto pass = [](const AES67::PTPLockedOffset& from, AES67::PTPLockedOffset& to) {
-            const auto reading = from.read();
-            to.publish(reading.offsetNs, reading.deviationNs, reading.locked, reading.inDoubt);
+            to.publish(from.read());
         };
         SenderTimestamp timestamp = stereo();
         bool started = false;
@@ -135,8 +134,8 @@ struct SetClock {
                                    (ofTheMaster ? by : 0);
             if (t % syncEvery == 0) {
                 tracker.add(host, host - master);
-                slave.publish(tracker.offsetNs(), tracker.deviationNs(), tracker.locked(),
-                              tracker.inDoubt());
+                slave.publish({tracker.offsetNs(), tracker.deviationNs(), tracker.locked(),
+                               tracker.inDoubt()});
             }
             if (t % (250 * kTick) == publishAt) pass(slave, said);
             if (t % (125 * kTick) == pollAt) pass(said, read);
@@ -162,7 +161,7 @@ struct SetClock {
 
 TEST_CASE("Setting this host's clock moves no timestamp, setting the master's moves it once") {
     for (const int64_t step : {4, 5, 9, -5, 20}) {
-        for (const int64_t perSecond : {8, 4}) {
+        for (const int64_t perSecond : {8, 4, 2, 1}) {
             for (const bool throughTheDaemon : {false, true}) {
                 for (int phase = 0; phase < 10; ++phase) {
                     CAPTURE(step);

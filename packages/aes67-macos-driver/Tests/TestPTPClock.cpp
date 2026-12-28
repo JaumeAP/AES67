@@ -159,7 +159,7 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
 
     for (const int64_t offset : {int64_t{5000000}, int64_t{-5000000}}) {
         CAPTURE(offset);
-        state.offset.publish(offset, std::nullopt, true);
+        state.offset.publish({offset, std::nullopt, true, false});
 
         const auto aheadOfMaster = [&local](uint64_t ptpTime) {
             return static_cast<int64_t>(local.getTime() - ptpTime);
@@ -169,15 +169,13 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
         CHECK(std::abs(aheadOfMaster(*locked) - offset) < 1000000);
         CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
 
-        // In doubt, there is none to correct a count by, and what only asks
-        // for the time is not thrown back on the local clock.
-        state.offset.publish(offset, std::nullopt, true, true);
+        // In doubt, it is locked and there is none to correct a count by.
+        state.offset.publish({offset, std::nullopt, true, true});
         CHECK(clock.isLocked());
         CHECK_FALSE(clock.getLockedTime().has_value());
-        CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
 
         // Not locked, the offset means nothing and the local clock answers.
-        state.offset.publish(offset, std::nullopt, false);
+        state.offset.publish({offset, std::nullopt, false, false});
         CHECK_FALSE(clock.getLockedTime().has_value());
         CHECK(std::abs(aheadOfMaster(clock.getTime())) < 1000000);
     }

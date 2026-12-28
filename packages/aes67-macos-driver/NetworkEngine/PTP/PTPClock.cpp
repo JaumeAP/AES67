@@ -176,13 +176,7 @@ void PTPClock::stop() {
 }
 
 uint64_t PTPClock::getTime() const {
-    // In doubt too: that is over in a second or so, and the local clock may be
-    // 37 s away.
-    if (ptpdInterface_) {
-        const PTPLockedOffset::Reading reading = ptpdInterface_->getState().offset.read();
-        if (reading.locked) return localClock_->getTime() - static_cast<uint64_t>(reading.offsetNs);
-    }
-    return localClock_->getTime();
+    return getLockedTime().value_or(localClock_->getTime());
 }
 
 std::optional<uint64_t> PTPClock::getLockedTime() const {
@@ -590,10 +584,11 @@ uint64_t PTPClockManager::getTimeForDomain(int domain) {
     std::lock_guard<std::mutex> lock(clocksMutex_);
 
     auto it = clocks_.find(domain);
-    // The local time as well while it is not locked.
-    if (it != clocks_.end()) return it->second->getTime();
+    if (it != clocks_.end()) {
+        if (const auto locked = it->second->getLockedTime()) return *locked;
+    }
 
-    // Fallback to local clock if PTP not available
+    // Fallback to local clock if PTP not available or not locked
     return fallbackClock_->getTime();
 }
 

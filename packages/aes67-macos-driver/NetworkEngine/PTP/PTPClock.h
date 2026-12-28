@@ -90,7 +90,8 @@ public:
     // Time Access
     //
 
-    // Get current PTP time (nanoseconds), or the local clock's while not locked
+    // Get current PTP time (nanoseconds), or the local clock's while
+    // getLockedTime() has none
     uint64_t getTime() const;
 
     /// PTP time in nanoseconds, or nothing while not locked, or while it is in
@@ -278,8 +279,9 @@ public:
     uint64_t getTimeForDomain(int domain);
 
     /// PTP time of a domain, or nothing: PTP off, no clock for the domain, or
-    /// one that is not locked or is in doubt. Never blocks, so an audio thread may ask; while
-    /// another thread holds the list of clocks the answer is nothing as well.
+    /// one that is not locked or is in doubt. Never blocks, so an audio thread
+    /// may ask; while another thread holds the list of clocks the answer is
+    /// nothing as well.
     std::optional<uint64_t> getLockedTimeForDomain(int domain) const;
 
     // Get fallback local time
