@@ -76,18 +76,25 @@ fixes it.
   at 48 kHz, so one of 96 kHz is refused at every start. Try them again when one
   of those changes.
 
-- **Nobody is told which streams wait or were not loaded.** The driver's PTP
-  property has the names of the streams that wait for a lock
-  (`waitingStreams`), and the Manager does not read it. Those that were not
-  loaded are only in the log, so a user cannot see them, nor remove them but by
+- **Nobody outside the driver is told what a stream is doing.** Whether it
+  waits for a lock or could not start is in `StreamInfo::state`, and which saved
+  ones were not loaded, and why, in `getUnloadedStreams`; no property publishes
+  either. So a user cannot see them, nor remove one that was not loaded but by
   editing the file. An entry with no id cannot be removed any other way at all:
   `removeStream` takes an id.
 
-- **A stream that cannot start when its clock locks is silent until the audio
-  restarts.** `StreamManager::startLockedStreams` logs it and lists the stream as
-  one that no longer waits. Nobody tries again, as nobody does for a stream that
-  fails when the audio starts (`setIOActive`). Try both again, or say in
-  `StreamInfo` that the stream failed.
+- **A stream that could not start is silent until the audio restarts.** When its
+  clock locks (`StreamManager::startLockedStreams`) or the audio starts
+  (`setIOActive`) and it cannot have its socket, its state is `Failed` and nobody
+  tries again before the next `setIOActive`. `setIOActive` does not raise the
+  status callback either, for any change of state.
+
+- **A sender with a receiver of the same name cannot be patched.**
+  `AES67Device::applySenderConnectionPatch` finds the sender of a patch among the
+  transmit sessions, and then its id by name among all streams, so it can get
+  the receiver's: a move is refused, and `master_enable` false removes the
+  receiver. `StreamManager` has to give the transmit sessions with their ids, as
+  `getReceiveStreams` does.
 
 - **`AES67_CONFIG_PATH` is not used while its file does not exist.** When it
   names a file still to be made and another settings file exists in one of the
