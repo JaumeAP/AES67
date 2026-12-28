@@ -16,6 +16,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstddef>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -81,25 +82,20 @@ public:
     /// host still says something of it.
     std::vector<SAPAnnouncement> withdraw(const SAPAnnouncement& deletion) {
         dropExpired(deletion.lastSeen);
-        auto firstNamed = std::stable_partition(
-            sessions_.begin(), sessions_.end(),
-            [&](const SAPAnnouncement& known) { return !isNamedBy(known, deletion); });
-        if (firstNamed == sessions_.end()) {
+        std::vector<SAPAnnouncement> named = takeOut(
+            [&](const SAPAnnouncement& known) { return isNamedBy(known, deletion); });
+        if (named.empty()) {
             // The announcement it withdraws was not heard, or is gone already.
-            firstNamed = std::stable_partition(
-                sessions_.begin(), sessions_.end(),
-                [&](const SAPAnnouncement& known) { return !isOlderVersion(known, deletion); });
+            named = takeOut(
+                [&](const SAPAnnouncement& known) { return isOlderVersion(known, deletion); });
         }
-        const auto firstGone = std::stable_partition(
-            sessions_.begin(), firstNamed, [&](const SAPAnnouncement& known) {
-                return !known.isOvertaken || !known.origin.hasSessionId() ||
-                       std::none_of(firstNamed, sessions_.end(),
-                                    [&](const SAPAnnouncement& named) {
-                                        return isOneSession(known, named);
-                                    });
-            });
-        std::vector<SAPAnnouncement> gone(firstGone, sessions_.end());
-        sessions_.erase(firstGone, sessions_.end());
+        std::vector<SAPAnnouncement> gone = takeOut([&](const SAPAnnouncement& known) {
+            return known.isOvertaken && known.origin.hasSessionId() &&
+                   std::any_of(named.begin(), named.end(), [&](const SAPAnnouncement& one) {
+                       return isOneSession(known, one);
+                   });
+        });
+        gone.insert(gone.end(), named.begin(), named.end());
         return endedEntries(std::move(gone));
     }
 
@@ -130,15 +126,28 @@ private:
                         sessions_.end());
     }
 
+    /// Removes those that are wanted and gives them, in the order of the list.
+    template <typename Predicate>
+    std::vector<SAPAnnouncement> takeOut(Predicate isWanted) {
+        const auto first = std::stable_partition(
+            sessions_.begin(), sessions_.end(),
+            [&](const SAPAnnouncement& known) { return !isWanted(known); });
+        std::vector<SAPAnnouncement> taken(std::make_move_iterator(first),
+                                           std::make_move_iterator(sessions_.end()));
+        sessions_.erase(first, sessions_.end());
+        return taken;
+    }
+
     /// Whether the deletion names this one. By the hash when both have one: it
-    /// names one version (RFC 2974 sec 5 and 6). Otherwise by the `o=` line that a deletion carries (sec 6), which names
-    /// its own version and those before it, and nothing with an id of 0.
+    /// names one version (RFC 2974 sec 5 and 6). Otherwise by the `o=` line that
+    /// a deletion carries (sec 6), which names its own version and those before
+    /// it, and nothing when its id is 0 or there is no such line.
     static bool isNamedBy(const SAPAnnouncement& known, const SAPAnnouncement& deletion) {
         if (known.msgIdHash != 0 && deletion.msgIdHash != 0) {
             return SAPListener::sameSession(known, deletion);
         }
-        return known.sourceAddress == deletion.sourceAddress && known.origin.hasSessionId() &&
-               known.origin == deletion.origin && known.origin.version <= deletion.origin.version;
+        return known.origin.hasSessionId() && isOneSession(known, deletion) &&
+               known.origin.version <= deletion.origin.version;
     }
 
     /// Of what has left the list, one deletion for each entry of the directory
