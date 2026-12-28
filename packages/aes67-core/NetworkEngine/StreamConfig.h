@@ -64,6 +64,20 @@ struct PersistedStreamConfig {
     bool isValid() const;
 };
 
+/// One entry of the settings file: what it says, and what was understood of it,
+/// if anything was.
+struct SavedStream {
+    std::string text;
+    std::optional<PersistedStreamConfig> config;
+};
+
+struct SavedStreamList {
+    std::vector<SavedStream> streams;
+    /// Whether all of the list was read. When not, there is more in the file
+    /// than in `streams`.
+    bool whole{true};
+};
+
 //
 // Stream Configuration Manager
 //
@@ -104,10 +118,21 @@ public:
     // Save/Load Operations
     //
 
-    // Save all stream configurations to file
-    bool saveConfig(const std::vector<PersistedStreamConfig>& configs);
+    /// Whether there is something where the file goes, readable or not.
+    bool fileExists() const;
 
-    // Load all stream configurations from file
+    /// Writes these streams to the file, and after them the entries of `kept`
+    /// as they are (SavedStream::text). False, with the file as it was, when
+    /// what is in it could not be read and could not be copied to a .bak either.
+    bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
+                    const std::vector<std::string>& kept = {});
+
+    /// Every entry of the file. Nothing when there is no file or no list in it.
+    /// One that is not read whole is copied to a .bak, and stays where it is
+    /// until the next save.
+    std::optional<std::vector<SavedStream>> loadEntries();
+
+    /// The streams of the file that could be read.
     std::optional<std::vector<PersistedStreamConfig>> loadConfig();
 
     // Save a single stream configuration (append or update)
@@ -120,8 +145,12 @@ public:
     // JSON Serialization
     //
 
-    // Convert stream configs to JSON string
-    static std::string toJSON(const std::vector<PersistedStreamConfig>& configs);
+    // Convert stream configs to JSON string, with the entries of `kept` after them
+    static std::string toJSON(const std::vector<PersistedStreamConfig>& configs,
+                              const std::vector<std::string>& kept = {});
+
+    /// The entries of a settings file, or nothing when it has no list of them.
+    static std::optional<SavedStreamList> entriesFromJSON(const std::string& text);
 
     // Parse stream configs from JSON string
     static std::optional<std::vector<PersistedStreamConfig>> fromJSON(const std::string& text);
@@ -149,6 +178,11 @@ public:
 private:
     std::string configPath_;
     std::string defaultConfigFile_{"streams.json"};
+
+    /// The file has something that was not read and that no .bak has.
+    bool backupOwed_{false};
+    /// Copies the file to its .bak if that is owed. False when it cannot.
+    bool backUpIfOwed();
 
     // Helper methods for JSON serialization. The escaper is AES67::jsonEscape
     // in JsonEscape.h: this class used to carry a second copy that omitted

@@ -80,6 +80,12 @@ TEST_CASE("A UUID string of the wrong length parses to the null identifier") {
     CHECK(StreamID("0123456789abcdeffedcba98765432100000").isNull());
 }
 
+TEST_CASE("Thirty-two characters that are not all hexadecimal are no identifier") {
+    // From a settings file edited by hand: it may not end the program.
+    CHECK(StreamID("zz234567-89ab-cdef-fedc-ba9876543210").isNull());
+    CHECK(StreamID("0123456789abcdeffedcba987654321g").isNull());
+}
+
 TEST_CASE("StreamID comparison is byte order on the raw UUID") {
     const uint8_t lowBytes[16] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01};

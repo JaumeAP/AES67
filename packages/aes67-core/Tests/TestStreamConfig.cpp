@@ -12,7 +12,10 @@
 #include "support/SdpFixture.h"
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <cassert>
 #include <cstring>
 
@@ -530,6 +533,148 @@ TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
     CHECK(unfiltered->sdp.sourceFilters.empty());
 
     std::cout << "PASS" << std::endl;
+}
+
+//
+// The file and what is lost of it
+//
+
+namespace {
+
+/// A manager on a file of its own, in a folder that goes with it.
+struct OwnFile {
+    std::filesystem::path folder;
+    std::filesystem::path path;
+    std::filesystem::path backup;
+    StreamConfigManager manager;
+
+    explicit OwnFile(const std::string& name)
+        : folder(std::filesystem::temp_directory_path() / ("aes67-streamconfig-" + name)),
+          path(folder / "streams.json"), backup(folder / "streams.json.bak") {
+        std::filesystem::remove_all(folder);
+        std::filesystem::create_directories(folder);
+        manager.setConfigPath(path.string());
+    }
+    ~OwnFile() {
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+    }
+    void write(const std::string& text) const { std::ofstream(path) << text; }
+    static std::string read(const std::filesystem::path& from) {
+        std::ifstream file(from);
+        return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    }
+};
+
+std::string twoStreams() {
+    return StreamConfigManager::toJSON(
+        {StreamConfigManager::createConfig(createTestSDP("One"), createTestMapping(2, 0)),
+         StreamConfigManager::createConfig(createTestSDP("Two"), createTestMapping(2, 2))});
+}
+
+} // namespace
+
+TEST_CASE("Entries are written back as they are, after the streams") {
+    const auto list = StreamConfigManager::entriesFromJSON(twoStreams());
+    REQUIRE(list.has_value());
+    CHECK(list->whole);
+    REQUIRE(list->streams.size() == 2);
+    const std::vector<std::string> kept{list->streams[1].text, "{\n      \"unknown\": 1\n    }"};
+
+    const auto again = StreamConfigManager::entriesFromJSON(
+        StreamConfigManager::toJSON({*list->streams[0].config}, kept));
+    REQUIRE(again.has_value());
+    CHECK(again->whole);
+    REQUIRE(again->streams.size() == 3);
+    CHECK(again->streams[0].config->sdp.sessionName == "One");
+    CHECK(again->streams[1].text == kept[0]);
+    CHECK(again->streams[1].config->sdp.sessionName == "Two");
+    CHECK(again->streams[2].text == kept[1]);
+    CHECK_FALSE(again->streams[2].config.has_value());
+
+    // With no stream before them, and with nothing at all.
+    CHECK(StreamConfigManager::entriesFromJSON(StreamConfigManager::toJSON({}, kept))
+              ->streams.size() == 2);
+    const auto none = StreamConfigManager::entriesFromJSON(StreamConfigManager::toJSON({}));
+    REQUIRE(none.has_value());
+    CHECK(none->whole);
+    CHECK(none->streams.empty());
+}
+
+TEST_CASE("A number out of range costs its entry and not the program") {
+    std::string text = twoStreams();
+    text.replace(text.find("\"routes\": []"), 12, "\"routes\": [99999999999, 1]");
+    const auto list = StreamConfigManager::entriesFromJSON(text);
+    REQUIRE(list.has_value());
+    REQUIRE(list->streams.size() == 2);
+    CHECK_FALSE(list->streams[0].config.has_value());
+    CHECK(list->streams[1].config.has_value());
+}
+
+TEST_CASE("A file that is no list of streams stays, with a copy, until a save") {
+    OwnFile file("corrupt");
+    CHECK_FALSE(file.manager.fileExists());
+    CHECK_FALSE(file.manager.loadEntries().has_value());
+    CHECK_FALSE(std::filesystem::exists(file.backup));
+
+    // At two starts in a row: the first may not leave the second without one.
+    file.write("{ \"streams\": [ half");
+    for (int start = 0; start < 2; ++start) {
+        CHECK_FALSE(file.manager.loadEntries().has_value());
+        CHECK(file.manager.fileExists());
+        CHECK(OwnFile::read(file.path) == "{ \"streams\": [ half");
+        CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+    }
+
+    REQUIRE(file.manager.saveConfig({}));
+    CHECK(file.manager.loadEntries()->empty());
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+
+    // An empty file has nothing worth the place of that copy.
+    file.write("");
+    CHECK_FALSE(file.manager.loadEntries().has_value());
+    CHECK(file.manager.fileExists());
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+}
+
+TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
+    // A quote too many and a bracket on one line: which of them are in the
+    // string is not known, and the bracket ends the list.
+    std::string text = twoStreams();
+    text.replace(text.rfind("\"description\": \"\""), 17, "\"description\": \"5\" Mix 1]\"");
+    OwnFile file("half");
+    file.write(text);
+    const auto entries = file.manager.loadEntries();
+    REQUIRE(entries.has_value());
+    CHECK(entries->size() == 1);
+    CHECK(OwnFile::read(file.backup) == text);
+}
+
+TEST_CASE("Nothing is written over what could be neither read nor copied") {
+    OwnFile file("unreadable");
+    file.write(twoStreams());
+    std::filesystem::permissions(file.path, std::filesystem::perms::owner_write);
+    if (std::ifstream(file.path).is_open()) {
+        MESSAGE("SKIP: this user reads everything");
+        return;
+    }
+    CHECK(file.manager.fileExists());
+    CHECK_FALSE(file.manager.loadEntries().has_value());
+    CHECK_FALSE(file.manager.saveConfig({}));
+
+    std::filesystem::permissions(file.path, std::filesystem::perms::owner_all);
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->size() == 2);
+
+    // Now that it can be copied, it is, and then the save goes ahead.
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.backup))->size() == 2);
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+}
+
+TEST_CASE("A link to a file that is not there is something that is there") {
+    OwnFile file("link");
+    std::filesystem::create_symlink(file.folder / "gone.json", file.path);
+    CHECK(file.manager.fileExists());
 }
 
 //

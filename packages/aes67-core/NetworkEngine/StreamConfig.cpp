@@ -123,13 +123,41 @@ bool StreamConfigManager::ensureConfigDirectoryExists() {
     return ensureParentDirectory(configPath_, "StreamConfigManager");
 }
 
-bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs) {
+bool StreamConfigManager::fileExists() const {
+    // The link and not what it points at, and "cannot tell" is not "no": both
+    // would have somebody write over a file that is there.
+    std::error_code ignored;
+    return std::filesystem::symlink_status(configPath_, ignored).type() !=
+           std::filesystem::file_type::not_found;
+}
+
+bool StreamConfigManager::backUpIfOwed() {
+    if (!backupOwed_) return true;
+
+    std::error_code ec;
+    std::filesystem::copy_file(configPath_, configPath_ + ".bak",
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        AES67_LOGF("StreamConfigManager: Failed to create backup: %s", ec.message().c_str());
+        return false;
+    }
+    backupOwed_ = false;
+    return true;
+}
+
+bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
+                                     const std::vector<std::string>& kept) {
     if (!ensureConfigDirectoryExists()) {
         AES67_LOG("StreamConfigManager: Failed to create config directory");
         return false;
     }
+    if (!backUpIfOwed()) {
+        AES67_LOGF("StreamConfigManager: Not saving over %s, which could not be read",
+                   configPath_.c_str());
+        return false;
+    }
 
-    std::string json = toJSON(configs);
+    std::string json = toJSON(configs, kept);
     if (json.empty()) {
         AES67_LOG("StreamConfigManager: Failed to serialize configs to JSON");
         return false;
@@ -142,50 +170,70 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
     }
 
     file << json;
-    AES67_LOGF("StreamConfigManager: Saved %zu stream configurations to %s", configs.size(), configPath_.c_str());
+    AES67_LOGF("StreamConfigManager: Saved %zu stream configurations to %s, and %zu that are not loaded",
+               configs.size(), configPath_.c_str(), kept.size());
     return true;
 }
 
-std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::loadConfig() {
-    std::ifstream file(configPath_);
-    if (!file.is_open()) {
+std::optional<std::vector<SavedStream>> StreamConfigManager::loadEntries() {
+    backupOwed_ = false;
+    if (!fileExists()) {
         AES67_LOGF("StreamConfigManager: Config file not found: %s", configPath_.c_str());
         return std::nullopt;
     }
 
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string json = buffer.str();
-    file.close();
-
-    auto configs = fromJSON(json);
-    if (configs) {
-        AES67_LOGF("StreamConfigManager: Loaded %zu stream configurations from %s", configs->size(), configPath_.c_str());
-    } else {
-        // JSON is corrupt — back it up and start fresh
-        AES67_LOGF("WARNING: StreamConfigManager: Config file is corrupt, backing up to %s.bak",
-                   configPath_.c_str());
-
-        std::string backupPath = configPath_ + ".bak";
-        std::error_code ec;
-        std::filesystem::copy_file(configPath_, backupPath,
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            AES67_LOGF("StreamConfigManager: Failed to create backup: %s", ec.message().c_str());
-        }
-
-        // Remove the corrupt file so a fresh one can be written on next save
-        std::filesystem::remove(configPath_, ec);
+    // An empty one has nothing to lose, and its copy would replace one that has.
+    std::error_code ec;
+    if (std::filesystem::file_size(configPath_, ec) == 0 && !ec) {
+        AES67_LOGF("StreamConfigManager: Config file is empty: %s", configPath_.c_str());
+        return std::nullopt;
     }
 
+    std::ifstream file(configPath_);
+    std::stringstream buffer;
+    if (file.is_open()) buffer << file.rdbuf();
+
+    auto list = entriesFromJSON(buffer.str());
+    if (!list || !list->whole) {
+        // It stays where it is: without it the next start would take this for
+        // a machine that has never saved a stream.
+        AES67_LOGF("WARNING: StreamConfigManager: Config file cannot be read whole, backing up to %s.bak",
+                   configPath_.c_str());
+        backupOwed_ = true;
+        backUpIfOwed();
+    }
+    if (!list) return std::nullopt;
+
+    AES67_LOGF("StreamConfigManager: Read %zu saved streams from %s", list->streams.size(),
+               configPath_.c_str());
+    return std::move(list->streams);
+}
+
+namespace {
+
+/// What could be read of each, in order.
+std::vector<PersistedStreamConfig> readable(std::vector<SavedStream> streams) {
+    std::vector<PersistedStreamConfig> configs;
+    for (SavedStream& stream : streams) {
+        if (stream.config) configs.push_back(std::move(*stream.config));
+    }
     return configs;
+}
+
+} // namespace
+
+std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::loadConfig() {
+    auto entries = loadEntries();
+    if (!entries) return std::nullopt;
+    return readable(std::move(*entries));
 }
 
 // ============================================================================
 // JSON Serialization
 // ============================================================================
 
-std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>& configs) {
+std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>& configs,
+                                        const std::vector<std::string>& kept) {
     std::ostringstream json;
     json << "{\n";
     json << "  \"version\": \"1.0\",\n";
@@ -197,6 +245,12 @@ std::string StreamConfigManager::toJSON(const std::vector<PersistedStreamConfig>
         first = false;
 
         json << "    " << configToJSON(config);
+    }
+    for (const std::string& entry : kept) {
+        if (!first) json << ",\n";
+        first = false;
+
+        json << "    " << entry;
     }
 
     json << "\n  ]\n";
@@ -335,8 +389,14 @@ std::string bracketsInStringsEscaped(const std::string& json) {
 } // namespace
 
 std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(const std::string& text) {
+    auto list = entriesFromJSON(text);
+    if (!list) return std::nullopt;
+    return readable(std::move(list->streams));
+}
+
+std::optional<SavedStreamList> StreamConfigManager::entriesFromJSON(const std::string& text) {
     const std::string json = bracketsInStringsEscaped(text);
-    std::vector<PersistedStreamConfig> configs;
+    SavedStreamList list;
 
     // Find streams array manually (regex with . doesn't match newlines by default)
     size_t arrayStart = json.find("\"streams\"");
@@ -394,15 +454,24 @@ std::optional<std::vector<PersistedStreamConfig>> StreamConfigManager::fromJSON(
         }
     }
 
+    // Half an entry, after a bracket in it was taken for the end of the list.
+    list.whole = currentObject.find_first_not_of(", \t\r\n") == std::string::npos;
+
     // Parse each stream object
     for (const auto& obj : streamObjects) {
-        auto config = configFromJSON(obj);
-        if (config) {
-            configs.push_back(*config);
+        SavedStream stream;
+        // From its own brace: what comes before it separates it from the last.
+        stream.text = obj.substr(obj.find('{'));
+        try {
+            stream.config = configFromJSON(stream.text);
+        } catch (const std::exception& e) {
+            // A number out of range, in a file somebody edited.
+            AES67_LOGF("StreamConfigManager: Stream entry not read: %s", e.what());
         }
+        list.streams.push_back(std::move(stream));
     }
 
-    return configs;
+    return list;
 }
 
 std::optional<PersistedStreamConfig> StreamConfigManager::configFromJSON(const std::string& json) {
