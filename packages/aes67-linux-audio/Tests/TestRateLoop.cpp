@@ -165,6 +165,17 @@ TEST_CASE("A clock that steps 200 ppm leaves a short ring its spare, and no corn
     }
 }
 
+TEST_CASE("furthest() is as far as the level goes, whatever packet and period have in common") {
+    for (const size_t packet : {size_t{6}, size_t{12}, size_t{48}, size_t{192}}) {
+        for (const size_t period : {size_t{64}, size_t{192}, size_t{256}, size_t{1024}}) {
+            const double common = RateLoop::stepFor(packet, 48000, period, 48000);
+            const double gone = stepBy(200.0, packet, period).furthest;
+            MESSAGE("packets of " << packet << ", periods of " << period << ": " << gone);
+            CHECK(gone < RateLoop::furthest(48000.0, common));
+        }
+    }
+}
+
 TEST_CASE("A clock that steps 20 ppm, as one that warms up, is followed calmly") {
     // With the shortest packets, whose level is known best: a loop that turned
     // quick altogether would go 57 ppm past the drift. What it does go past it
