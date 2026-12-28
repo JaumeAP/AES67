@@ -305,6 +305,36 @@ request. The RTSP client escapes its path; this one does not.
   driver refuses: `239.1.1.999`, `239.01.1.1`, port `+5004`, and whatever follows
   the `/` of a port or of a TTL. Numbers have to be digits only, and an address
   what `isInternetAddress` of `SDPFields.cpp` takes.
+- `SDPLines.swift` checks only `c=`, `m=` and `a=rtpmap`, so it also takes a
+  description that the driver refuses for having no `s=`, `v=1`, a bad `o=`,
+  `t=`, `a=ptime`, `a=framecount` or `a=source-filter`, or an address that is not
+  of the family stated. With several audios the two can choose different ones.
+- `SDPLinesTests.swift` repeats by hand the cases of `TestSDPStandards.cpp` on
+  which audio is chosen. One file of cases that both suites read would keep the
+  two readers together.
+- `SDPImport.swift` adds a session without a description as L24, 48 kHz and 2
+  channels. The one way there is a description that is not UTF-8:
+  `SetCFString` in `AES67Device.cpp` leaves it out. Refuse an empty one, and
+  give the text to the Manager whatever its encoding.
+- `StreamInfo.swift`: `refusal` looks at the sample rate before the 128 channels,
+  so the device can be asked to change its rate for a stream that does not fit.
+- `StreamInfo.swift`: nothing reaches `AddStreamResult.noChannels` any more.
+- `DiscoveredSessionsView.swift` and `StreamListView.swift` each have the question
+  about the sample rate and the second try. One view modifier that holds the
+  pending `ParsedSDPInfo` would serve both.
+- `SDPClock.swift` keeps a flag and a reset that the split of `SDPLines` into
+  session and audio makes unnecessary.
+- `SDPParser.cpp`: `readSections` gives its error through a parameter that
+  `parseReadable` throws away, and `SAPListener.cpp` reads a refused description
+  twice. One result with the session and the refusal would do.
+- `aes67-macos-manager/build.sh` compiles again for a newer `*.swift` only, not
+  when `build.sh` itself, with its flags and list of sources, is newer.
+- `build-dmg.sh`, run on its own, packs an installer older than the Manager or the
+  Controller. The `dmg` target builds them first.
+- `aes67-macos-controller/README.md` does not list `SDPLines.swift` and
+  `NoticeView.swift` among the files it compiles from the Manager, and
+  `aes67-macos-manager/README.md` does not say that the disk image needs the
+  driver built first.
 - `SDPImport.swift` puts the whole address in the text of
   `invalidMulticastAddress`, however long. The other errors cut it at 120
   characters.
