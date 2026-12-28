@@ -695,6 +695,8 @@ changes, and a reference that does nothing in place of a null pointer.
 - `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: the wait after lost Syncs
   also doubles while the box is alone, so a standby switched on later may leave
   it passive for up to an hour. Double only if it gave way since the last stop.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: the count of lost Syncs
+  survives a passive spell; clear `lostSyncs_.inARow` in `giveWayTo`.
 - `packages/aes67-linux-ptpd/src/Grandmaster.h`: the comment of `worksSince`
   says "when one last did", but it is set at the first stamp after failing.
 - `packages/aes67-linux-ptpd/Tests/TestGrandmaster.cpp` is at 1000 lines: move
