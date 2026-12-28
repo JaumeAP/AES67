@@ -33,12 +33,20 @@ public:
     /// Opens /dev/ptpN. `device` empty means the one the interface reports
     /// through ethtool, which is the normal case: the caller passes the
     /// interface name and this finds the clock behind it.
+    ///
+    /// A device that is named has to be that same clock. A Compute Module 5
+    /// has two for one interface, the MAC's and the PHY's, and announcing or
+    /// steering the one that does not stamp the packets is the error this
+    /// daemon exists to avoid: it fails, and says which of them does.
     bool open(const std::string& interfaceName, const std::string& device,
               std::string& error);
 
     /// True once open() succeeded. A closed clock reports the system clock
     /// and says so; it is never silently substituted.
     bool isHardware() const { return fd_ >= 0; }
+
+    /// Back to the system clock, for packets that the kernel stamps.
+    void close();
 
     /// The device actually opened, for the log line that says which.
     const std::string& devicePath() const { return devicePath_; }
