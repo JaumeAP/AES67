@@ -8,7 +8,8 @@
 // of masters that the rest of the repository uses) and comes back when that
 // one is gone. While another is in charge it sends nothing, and goes on
 // following its own reference: it does not follow the other master. A port
-// whose Syncs get no transmit timestamp stops being the master too.
+// whose Syncs get no transmit timestamp stops being the master too, and tries
+// again after a while.
 //
 // Platform-free: the network, the clock and the pulse are interfaces, and the
 // time it works by is handed to it.
@@ -80,6 +81,7 @@ private:
     void sendSync(TimePoint now);
     void sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs);
     bool followUpPendingSync(TimePoint now, std::string& error);
+    void syncLost(TimePoint now);
     void stopWithoutStamps(TimePoint now);
     void followTheReference(TimePoint now);
     void reportStatus();
@@ -108,7 +110,10 @@ private:
     std::optional<PendingSync> pendingSync_;
     bool clockChecked_ = false;
     int unstampedInARow_ = 0;     ///< Syncs since the last one that got its stamp
-    bool stampsMissing_ = false;  ///< too many of them: see stopWithoutStamps()
+    /// There were too many of them, and none has got its stamp since.
+    bool stampsMissing_ = false;
+    TimePoint retryAt_{};  ///< until then any other master is given way to
+    std::chrono::minutes retryWait_{0};
 
     uint16_t announceSequence_ = 0;
     uint16_t syncSequence_ = 0;

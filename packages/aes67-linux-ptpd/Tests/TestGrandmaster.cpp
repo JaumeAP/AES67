@@ -132,6 +132,50 @@ struct OtherMaster {
     }
 };
 
+/// The box in charge and its standby on one network, 20 s after they started.
+struct Pair {
+    Pair() : standby(standbyConfig()) {
+        standby.net.address[5] = 0x04;
+        main.port.start(Bench::at(0));
+        standby.port.start(Bench::at(0));
+        run(20000);
+        REQUIRE(main.port.role() == PortRole::Master);
+        REQUIRE(standby.port.role() == PortRole::Passive);
+    }
+
+    Bench main;
+    Bench standby;
+    int bothMs = 0;    ///< of the last run(), with two masters
+    int nobodyMs = 0;  ///< and with none
+
+    void run(int64_t ms, bool mainAlive = true) {
+        bothMs = nobodyMs = 0;
+        for (int64_t i = 0; i < ms; ++i) {
+            const size_t fromMain = main.net.sent.size();
+            const size_t fromStandby = standby.net.sent.size();
+            if (mainAlive) main.run(1);
+            standby.run(1);
+            for (size_t j = fromMain; j < main.net.sent.size(); ++j) {
+                standby.net.deliver(Channel::General, main.net.sent[j].bytes);
+            }
+            for (size_t j = fromStandby; mainAlive && j < standby.net.sent.size(); ++j) {
+                main.net.deliver(Channel::General, standby.net.sent[j].bytes);
+            }
+            const bool mainSends = mainAlive && main.port.role() == PortRole::Master;
+            const bool standbySends = standby.port.role() == PortRole::Master;
+            bothMs += mainSends && standbySends ? 1 : 0;
+            nobodyMs += !mainSends && !standbySends ? 1 : 0;
+        }
+    }
+
+private:
+    static GrandmasterConfig standbyConfig() {
+        GrandmasterConfig config;
+        config.preset = *presetByName("standby");
+        return config;
+    }
+};
+
 }  // namespace
 
 TEST_CASE("Every Sync has the Follow_Up of its own departure, before the next Sync") {
@@ -455,67 +499,36 @@ TEST_CASE("The lock decides between two of the same priority") {
 }
 
 TEST_CASE("A standby takes over and gives back") {
-    GrandmasterConfig standbyConfig;
-    standbyConfig.preset = *presetByName("standby");
-    Bench main;
-    Bench standby(standbyConfig);
-    standby.net.address[5] = 0x04;
-    main.port.start(Bench::at(0));
-    standby.port.start(Bench::at(0));
-
-    int bothMs = 0;
-    int nobodyMs = 0;
-    const auto run = [&](int64_t ms, bool mainAlive) {
-        bothMs = nobodyMs = 0;
-        for (int64_t i = 0; i < ms; ++i) {
-            const size_t fromMain = main.net.sent.size();
-            const size_t fromStandby = standby.net.sent.size();
-            if (mainAlive) main.run(1);
-            standby.run(1);
-            for (size_t j = fromMain; j < main.net.sent.size(); ++j) {
-                standby.net.deliver(Channel::General, main.net.sent[j].bytes);
-            }
-            for (size_t j = fromStandby; mainAlive && j < standby.net.sent.size(); ++j) {
-                main.net.deliver(Channel::General, standby.net.sent[j].bytes);
-            }
-            const bool mainSends = mainAlive && main.port.role() == PortRole::Master;
-            const bool standbySends = standby.port.role() == PortRole::Master;
-            bothMs += mainSends && standbySends ? 1 : 0;
-            nobodyMs += !mainSends && !standbySends ? 1 : 0;
-        }
-    };
-
     // Switched on at the same instant, which is the worst case: both have
     // heard nobody when they begin.
-    run(20000, true);
-    CHECK(main.port.role() == PortRole::Master);
-    CHECK(standby.port.role() == PortRole::Passive);
-    CHECK(standby.net.count(PTPMessageType::Announce) <= 2);
-    CHECK(bothMs <= 1002);
+    Pair boxes;
+    CHECK(boxes.standby.net.count(PTPMessageType::Announce) <= 2);
+    CHECK(boxes.bothMs <= 1002);
 
-    run(20000, false);
-    CHECK(standby.port.role() == PortRole::Master);
-    CHECK(nobodyMs <= 3001);
+    boxes.run(20000, false);
+    CHECK(boxes.standby.port.role() == PortRole::Master);
+    CHECK(boxes.nobodyMs <= 3001);
 
-    main.port.start(Bench::at(main.net.nowMs));
-    run(20000, true);
-    CHECK(main.port.role() == PortRole::Master);
-    CHECK(standby.port.role() == PortRole::Passive);
-    CHECK(nobodyMs == 0);
+    boxes.main.port.start(Bench::at(boxes.main.net.nowMs));
+    boxes.run(20000);
+    CHECK(boxes.main.port.role() == PortRole::Master);
+    CHECK(boxes.standby.port.role() == PortRole::Passive);
+    CHECK(boxes.nobodyMs == 0);
     // Until its second Announce.
-    CHECK(bothMs <= 1002);
+    CHECK(boxes.bothMs <= 1002);
 
     // The first box sends, and the time its Syncs leave does not come back:
     // 2 s until it stops, and three intervals until the standby starts. From
-    // then on there is one master, and it is the one that works.
-    main.net.stamps = false;
-    run(7000, true);
-    CHECK(nobodyMs <= 3001);
-    CHECK(standby.port.role() == PortRole::Master);
-    run(60000, true);
-    CHECK(bothMs == 0);
-    CHECK(nobodyMs == 0);
-    CHECK(standby.port.role() == PortRole::Master);
+    // then on, until the first tries again, there is one master, and it is the
+    // one that works.
+    boxes.main.net.stamps = false;
+    boxes.run(7000);
+    CHECK(boxes.nobodyMs <= 3001);
+    CHECK(boxes.standby.port.role() == PortRole::Master);
+    boxes.run(50000);
+    CHECK(boxes.bothMs == 0);
+    CHECK(boxes.nobodyMs == 0);
+    CHECK(boxes.standby.port.role() == PortRole::Master);
 }
 
 TEST_CASE("The reference is followed whatever becomes of the transmit timestamps") {
@@ -571,11 +584,14 @@ TEST_CASE("Without transmit timestamps it is not the master for ever") {
     bench.run(2 * kListeningMs - 200);
     CHECK(bench.net.sent.size() == before);
 
+    CHECK(bench.port.status().transmitTimestampsMissing);
+
     // Alone it tries again, and one stamp is enough.
     bench.net.stamps = true;
     bench.run(1000);
     CHECK(bench.port.role() == PortRole::Master);
     CHECK(bench.net.count(PTPMessageType::Follow_Up) > 0);
+    CHECK_FALSE(bench.port.status().transmitTimestampsMissing);
     bench.run(20000);
     CHECK(bench.port.role() == PortRole::Master);
     OtherMaster worse;
@@ -603,6 +619,78 @@ TEST_CASE("Without transmit timestamps any master there is is better") {
     bench.net.stamps = true;
     worse.over(bench, 6);
     CHECK(bench.port.role() == PortRole::Master);
+    CHECK_FALSE(bench.port.status().transmitTimestampsMissing);
+}
+
+TEST_CASE("Syncs that cannot be sent end the mastership as those without a stamp do") {
+    // The Announces go out by the other socket, and would keep everybody else
+    // quiet.
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.run(5000);
+    bench.net.eventsGoOut = false;
+    bench.run(1500);
+    CHECK(bench.port.role() == PortRole::Listening);
+    CHECK(bench.port.counters().syncsWithoutFollowUp == 10);
+    CHECK(bench.port.status().transmitTimestampsMissing);
+}
+
+TEST_CASE("A main box that lost its timestamps for a moment takes its place back") {
+    Pair boxes;
+    boxes.main.net.stamps = false;
+    boxes.run(2500);
+    boxes.main.net.stamps = true;
+    boxes.run(10000);
+    CHECK(boxes.standby.port.role() == PortRole::Master);
+    // A minute after it stopped, which was two seconds into it.
+    boxes.run(47000);
+    CHECK(boxes.standby.port.role() == PortRole::Master);
+    boxes.run(4000);
+    CHECK(boxes.main.port.role() == PortRole::Master);
+    CHECK(boxes.standby.port.role() == PortRole::Passive);
+    CHECK(boxes.bothMs <= 1002);
+    boxes.run(600000);
+    CHECK(boxes.nobodyMs == 0);
+    CHECK(boxes.bothMs == 0);
+
+    // It is the first wait again, after ten minutes without a fault.
+    boxes.main.net.stamps = false;
+    boxes.run(2500);
+    boxes.main.net.stamps = true;
+    boxes.run(62000);
+    CHECK(boxes.main.port.role() == PortRole::Master);
+}
+
+TEST_CASE("A main box whose timestamps are gone for good tries ever less often") {
+    Pair boxes;
+    boxes.main.net.stamps = false;
+    boxes.run(10000);
+    REQUIRE(boxes.standby.port.role() == PortRole::Master);
+
+    // Until each try, in minutes; and what each costs: ten Syncs of 200 ms, one
+    // second of it with two masters, and then three without any.
+    std::vector<int64_t> tries;
+    while (tries.size() < 8) {
+        int64_t waited = 8000;  // the 10 s from the start of the last, less its 2 s
+        while (boxes.main.port.role() != PortRole::Master) {
+            boxes.run(1);
+            ++waited;
+            REQUIRE(waited < 3700000);
+        }
+        tries.push_back((waited + 30000) / 60000);
+        boxes.run(10000);
+        CHECK(boxes.bothMs <= 1002);
+        CHECK(boxes.nobodyMs <= 3001);
+        CHECK(boxes.main.port.role() == PortRole::Passive);
+        CHECK(boxes.standby.port.role() == PortRole::Master);
+    }
+    CHECK(tries == std::vector<int64_t>{1, 2, 4, 8, 16, 32, 60, 60});
+
+    // With its stamps again it does not need more than the longest.
+    boxes.main.net.stamps = true;
+    boxes.run(3600000);
+    CHECK(boxes.main.port.role() == PortRole::Master);
+    CHECK_FALSE(boxes.main.port.status().transmitTimestampsMissing);
 }
 
 TEST_CASE("The preset changes while it runs, and the lock stays") {

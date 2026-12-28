@@ -43,16 +43,25 @@ table of masters that the macOS driver of this repository uses.
   for three of its own intervals.
 - While a better one is there it is passive: no Announce, no Sync, no
   Delay_Resp. It goes on following its own reference, so that it is ready.
-- A master whose Syncs get no transmit timestamp cannot be followed, and while
-  it announces nobody takes its place. After ten such Syncs in a row, two
-  seconds with the usual options, it stops and listens for six announce
-  intervals. From then on it gives way to any master there is, a worse one too,
-  until a timestamp comes or the link has been down and up. If there is nobody
-  it tries again, for ten Syncs each time.
+- A master whose Syncs do not go out, or get no transmit timestamp, cannot be
+  followed, and while it announces nobody takes its place. After ten such Syncs
+  in a row, two seconds or about nine with `conservative`, it stops and listens
+  for six announce intervals. If there is nobody else it tries again at once.
+- If there is, it gives way to it, also to a worse one, and then tries again:
+  the first time a minute after it stopped, and then after twice as long each
+  time, up to an hour. One timestamp is enough to stay the master. If none comes
+  it stops after ten Syncs as before, and the slaves have had two masters until
+  its second Announce and then none for three announce intervals. The waits
+  start again at a minute when it has worked for longer than the last of them,
+  or when the link has been down and up.
 - When the link comes back it joins the PTP group again, because a switch with
   IGMP snooping has forgotten it. A switch that keeps a new link blocked for a
   while (spanning tree without edge ports) may lose that too, and then nothing
   is heard until the next IGMP query.
+- Run no other PTP program on that interface, not even one that only listens.
+  The kernel tells the switch that the machine is in the group when the first
+  program joins it, and that it has left when the last one leaves. With another
+  one in it, joining again when the link comes back tells the switch nothing.
 
 For two boxes, run one of them with `--preset standby`. Priority1 is compared
 before the clock class: the standby takes over when the first box is silent,
@@ -95,10 +104,15 @@ has to be divided down first, in hardware.
   it is within 2 ms, and slewed from there. Nearer than that it is never
   stepped. It is locked after ten edges in a row inside the lock window, which
   takes about half a minute from the start.
-- A slew that brings the clock no nearer means that its frequency is not known
-  well, and then it is measured again.
+- A slew that does not bring the clock as near as it was meant to in the time it
+  lasted means that its frequency is not known well, and then it is measured
+  again.
 - An edge is believed when it is a whole number of seconds from the last one.
   One that is lost, doubled or out of place moves nothing.
+- It also locks with up to two edges missing in a row, in a pattern or not. A
+  correction lasts until the next edge, so while some are missing it is made
+  smaller, and the lock takes up to two minutes. With three missing in a row
+  now and then it locks, and loses the lock each time.
 - After 3.5 seconds without an edge in the window it no longer calls itself
   locked, and holds the frequency it had.
 - A pulse every two or three seconds looks like one with edges lost, and is
@@ -179,10 +193,11 @@ The first word is what the port is doing: `nolink`, `listening`, `master` or
   no edge has arrived yet, the servo has not settled, or the edges stopped.
 - `external` -- locked to the pulse arriving on the PHC's input.
 
-`no-followup` counts the Syncs that went out with no transmit timestamp and so
-were never followed up. It should stay at zero; a number that climbs means the
-NIC is not returning stamps and the slaves are getting nothing to correct
-against. Ten in a row end the mastership.
+`no-followup` counts the Syncs that got no transmit timestamp, or did not go
+out, and so were never followed up. It should stay at zero; a number that climbs
+means the NIC is not returning stamps and the slaves are getting nothing to
+correct against. Ten in a row end the mastership, and the line says `no transmit
+timestamps` until there is one again.
 
 ### The status file
 
@@ -207,6 +222,7 @@ daemon waits for each write, and sends nothing meanwhile.
   "clockClass": 13,
   "clock": "PHC /dev/ptp0",
   "timestamps": "hardware",
+  "transmitTimestampsMissing": false,
   "clockIdentity": "b8:27:eb:ff:fe:01:02:03",
   "grandmaster": {"identity": "b8:27:eb:ff:fe:01:02:03", "self": true, "priority1": 128, "clockClass": 13},
   "reference": {"state": "external", "locked": true, "offsetNs": 12, "driftNsps": -18000.1, "edges": 4711, "dropped": 0, "lastEdgeAgeMs": 412},
@@ -218,6 +234,9 @@ daemon waits for each write, and sends nothing meanwhile.
   that moment. Older than three seconds means stopped or stuck.
 - `role` is the first word of the log line, or `stopped`.
 - `clockClass` is what an Announce says, or would say.
+- `transmitTimestampsMissing` is true from when ten Syncs in a row got no
+  transmit timestamp until one gets it, or the link has been down and up. It is
+  why a main box may be `passive` under a worse one.
 - `grandmaster` is who is in charge, and null while there is no telling.
 - `lastEdgeAgeMs` is null until the first edge.
 - `requestsWithoutTimestamp` and `truncatedPackets` going up mean slaves that
@@ -346,6 +365,6 @@ runs it, without the long run.
 
 What no test here shows, because it takes the board: hardware timestamps, the
 real shortfall of a step and that it drops the frequency, that the input does
-not hang, what the clock does when the carrier goes, that PTP 2.1 requests are lost as described, and the
-latencies. It has not run on a Compute Module 5 yet, and this README will say
-so until it has.
+not hang, what the clock does when the carrier goes, that PTP 2.1 requests are
+lost as described, and the latencies. It has not run on a Compute Module 5 yet,
+and this README will say so until it has.

@@ -87,6 +87,7 @@ TEST_CASE("The file is what README.md says") {
           "  \"clockClass\": 13,\n"
           "  \"clock\": \"PHC /dev/ptp0\",\n"
           "  \"timestamps\": \"hardware\",\n"
+          "  \"transmitTimestampsMissing\": false,\n"
           "  \"clockIdentity\": \"b8:27:eb:ff:fe:01:02:03\",\n"
           "  \"grandmaster\": {\"identity\": \"b8:27:eb:ff:fe:01:02:03\", \"self\": true, "
           "\"priority1\": 128, \"clockClass\": 13},\n"
@@ -139,8 +140,13 @@ TEST_CASE("It is written every second, and at once when the state changes") {
     CHECK(has(contents(path), "\"counter\": 3,"));
     CHECK(has(contents(path), "\"clockClass\": 248"));
 
+    status.transmitTimestampsMissing = true;
+    file.update(status, kNow + std::chrono::milliseconds(1002));
+    CHECK(has(contents(path), "\"counter\": 4,"));
+    CHECK(has(contents(path), "\"transmitTimestampsMissing\": true"));
+
     status.role = PortRole::Stopped;
-    REQUIRE(file.write(status, kNow + std::chrono::milliseconds(1002)));
+    REQUIRE(file.write(status, kNow + std::chrono::milliseconds(1003)));
     CHECK(has(contents(path), "\"role\": \"stopped\""));
     CHECK(has(contents(path), "\"link\": false"));
     // Nothing of the writing is left behind.

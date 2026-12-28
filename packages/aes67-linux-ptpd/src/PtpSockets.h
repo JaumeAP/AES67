@@ -28,13 +28,13 @@ public:
     PtpSockets& operator=(const PtpSockets&) = delete;
 
     /// Binds 319 and 320, joins the PTP group on `interfaceName` and asks for
-    /// the timestamps: the NIC's with `hardwareTimestamps`, the kernel's
-    /// without. `error` carries why on false.
-    ///
-    /// It does what it is asked and never the other. They are the times of two
-    /// clocks, and only the caller knows which of them it announces. Turning
-    /// the NIC's stamping on needs CAP_NET_ADMIN.
-    bool open(const std::string& interfaceName, bool hardwareTimestamps, std::string& error);
+    /// the kernel's timestamps. `error` carries why on false.
+    bool open(const std::string& interfaceName, std::string& error);
+
+    /// Changes open sockets to the NIC's timestamps. On false they keep the
+    /// kernel's. They are the times of two clocks, and only the caller knows
+    /// which of them it announces. Needs CAP_NET_ADMIN.
+    bool useHardwareTimestamps(std::string& error);
     void close();
 
     int eventFd() const { return eventFd_; }
@@ -55,6 +55,7 @@ private:
     bool openOne(uint16_t port, int& fd, std::string& error);
     bool setMembership(int fd, bool member) const;
     bool enableHardwareTimestamping(std::string& error) const;
+    bool askForTimestamps(int flags, std::string& error) const;
     bool sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,
                 std::string& error);
     /// One datagram or one stamp, with its time if the clock in use gave one.

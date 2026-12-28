@@ -52,6 +52,7 @@ struct FakeTransport : PtpTransport {
     bool stamps = true;
     int64_t stampOffsetNs = 0;  ///< of another clock, when not zero
     bool link = true;
+    bool eventsGoOut = true;    ///< false: the event socket refuses to send
     bool rejoinWorks = true;
     int rejoins = 0;
 
@@ -88,7 +89,8 @@ struct FakeTransport : PtpTransport {
     }
 
     bool sendEvent(const uint8_t* data, size_t length, std::string& error) override {
-        if (!record(data, length, error)) return false;
+        if (!eventsGoOut) error = "refused";
+        if (!eventsGoOut || !record(data, length, error)) return false;
         if (stamps) {
             departed_.push_back({nowMs + stampDelayMs, sent.back().header.sequenceId,
                                  clock.nowNs + static_cast<uint64_t>(stampOffsetNs)});

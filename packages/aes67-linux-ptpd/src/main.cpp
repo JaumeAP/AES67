@@ -76,12 +76,19 @@ int main(int argc, char** argv) {
                      config.preset.name);
     }
 
+    // Whatever is wrong with the interface or the ports is wrong with either
+    // kind of timestamps, and is said as it is.
+    PtpSockets sockets;
+    if (!sockets.open(config.interfaceName, error)) {
+        std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
+        return 1;
+    }
+
     // One clock is announced and stamps the packets: the NIC's, or the system's
     // with the kernel's timestamps. Both of the NIC's halves, or neither.
     PhcClock clock;
-    PtpSockets sockets;
     if (!clock.open(config.interfaceName, phcDevice, error) ||
-        !sockets.open(config.interfaceName, true, error)) {
+        !sockets.useHardwareTimestamps(error)) {
         if (!allowSoftwareTimestamps) {
             std::fprintf(stderr, "[ptpd] %s (--allow-software-timestamps runs without a "
                                  "hardware clock)\n", error.c_str());
@@ -89,10 +96,6 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr, "[ptpd] %s: carrying on with the system clock\n", error.c_str());
         clock.close();
-        if (!sockets.open(config.interfaceName, false, error)) {
-            std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
-            return 1;
-        }
     }
 
     // The reference is what turns a precise clock into a right one. Without

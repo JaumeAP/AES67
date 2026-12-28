@@ -174,10 +174,9 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
     return true;
 }
 
-bool PtpSockets::open(const std::string& interfaceName, bool hardwareTimestamps,
-                      std::string& error) {
+bool PtpSockets::open(const std::string& interfaceName, std::string& error) {
     close();
-    hardwareTimestamps_ = hardwareTimestamps;
+    hardwareTimestamps_ = false;
     interfaceName_ = interfaceName;
     interfaceIndex_ = ::if_nametoindex(interfaceName.c_str());
     if (interfaceIndex_ == 0) {
@@ -217,28 +216,31 @@ bool PtpSockets::open(const std::string& interfaceName, bool hardwareTimestamps,
         return false;
     }
 
-    if (hardwareTimestamps_ && !enableHardwareTimestamping(error)) return false;
+    return openOne(kEventPort, eventFd_, error) && openOne(kGeneralPort, generalFd_, error) &&
+           askForTimestamps(SOF_TIMESTAMPING_RX_SOFTWARE | SOF_TIMESTAMPING_TX_SOFTWARE |
+                                SOF_TIMESTAMPING_SOFTWARE,
+                            error);
+}
 
-    if (!openOne(kEventPort, eventFd_, error)) return false;
-    if (!openOne(kGeneralPort, generalFd_, error)) return false;
+bool PtpSockets::useHardwareTimestamps(std::string& error) {
+    hardwareTimestamps_ =
+        enableHardwareTimestamping(error) &&
+        askForTimestamps(SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_TX_HARDWARE |
+                             SOF_TIMESTAMPING_RAW_HARDWARE,
+                         error);
+    return hardwareTimestamps_;
+}
 
-    // Ask for both directions on the event socket. The general socket needs
-    // none: its messages carry the time rather than being timed. Without
-    // OPT_TSONLY a stamp brings back the packet it is of, which is how a late
-    // one is told from the one that is awaited.
-    const int stampingFlags =
-        hardwareTimestamps_
-            ? SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_TX_HARDWARE |
-                  SOF_TIMESTAMPING_RAW_HARDWARE
-            : SOF_TIMESTAMPING_RX_SOFTWARE | SOF_TIMESTAMPING_TX_SOFTWARE |
-                  SOF_TIMESTAMPING_SOFTWARE;
-    if (::setsockopt(eventFd_, SOL_SOCKET, SO_TIMESTAMPING, &stampingFlags,
-                     sizeof(stampingFlags)) < 0) {
-        error = std::string("SO_TIMESTAMPING: ") + std::strerror(errno);
-        return false;
+/// For both directions on the event socket. The general socket needs none: its
+/// messages carry the time rather than being timed. Without OPT_TSONLY a stamp
+/// brings back the packet it is of, which is how a late one is told from the
+/// one that is awaited.
+bool PtpSockets::askForTimestamps(int flags, std::string& error) const {
+    if (::setsockopt(eventFd_, SOL_SOCKET, SO_TIMESTAMPING, &flags, sizeof(flags)) == 0) {
+        return true;
     }
-
-    return true;
+    error = std::string("SO_TIMESTAMPING: ") + std::strerror(errno);
+    return false;
 }
 
 bool PtpSockets::sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,

@@ -29,7 +29,7 @@ const char* nameOf(PortRole role);
 struct PortCounters {
     uint64_t announces = 0;
     uint64_t syncs = 0;                 ///< with their Follow_Up
-    uint64_t syncsWithoutFollowUp = 0;  ///< no stamp came back for them
+    uint64_t syncsWithoutFollowUp = 0;  ///< no stamp came back, or not sent
     uint64_t delayResponses = 0;
     uint64_t malformed = 0;
     uint64_t unstampedRequests = 0;  ///< Delay_Req that cannot be answered
@@ -46,6 +46,9 @@ struct PortStatus {
     uint8_t clockClass = 0;  ///< announced, or that would be
     std::string clockName;
     bool hardwareTimestamps = false;
+    /// It stopped being the master for want of them, and has seen none since:
+    /// why it may be passive under a worse one.
+    bool transmitTimestampsMissing = false;
     PTPClockIdentity clockIdentity;
     /// What the grandmaster in charge announces: this one, the better one it
     /// gives way to, or nobody while there is no telling.

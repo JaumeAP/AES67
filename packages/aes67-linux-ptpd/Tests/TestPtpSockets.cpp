@@ -46,7 +46,7 @@ TEST_CASE("The daemon hears the groups it joined and no others") {
     // on one network would run its election against the masters of another.
     PtpSockets sockets;
     std::string error;
-    const bool open = sockets.open(interfaceUnderTest(), false, error);
+    const bool open = sockets.open(interfaceUnderTest(), error);
     INFO(error);
     REQUIRE(open);
     for (const int fd : {sockets.eventFd(), sockets.generalFd()}) {
@@ -57,15 +57,16 @@ TEST_CASE("The daemon hears the groups it joined and no others") {
     CHECK(sockets.rejoin(error));
 }
 
-TEST_CASE("The timestamps are those that were asked for, or it does not open") {
+TEST_CASE("Without the NIC's timestamps it has the kernel's, and says so") {
     PtpSockets sockets;
     std::string error;
-    // The loopback has no hardware clock.
-    CHECK_FALSE(sockets.open("lo", true, error));
-    CHECK(error.find("SIOCSHWTSTAMP") != std::string::npos);
-    CHECK(sockets.eventFd() < 0);
+    CHECK_FALSE(sockets.open("no-such-one", error));
+    CHECK(error == "no interface called no-such-one");
 
-    REQUIRE(sockets.open(interfaceUnderTest(), false, error));
+    // The loopback has no hardware clock.
+    REQUIRE(sockets.open("lo", error));
+    CHECK_FALSE(sockets.useHardwareTimestamps(error));
+    CHECK(error.find("SIOCSHWTSTAMP") != std::string::npos);
     CHECK_FALSE(sockets.hardwareTimestamps());
     CHECK(optionOf(sockets.eventFd(), SOL_SOCKET, SO_TIMESTAMPING) ==
           (SOF_TIMESTAMPING_RX_SOFTWARE | SOF_TIMESTAMPING_TX_SOFTWARE |
@@ -75,7 +76,7 @@ TEST_CASE("The timestamps are those that were asked for, or it does not open") {
 TEST_CASE("Empty datagrams do not hide what comes after them") {
     PtpSockets sockets;
     std::string error;
-    REQUIRE(sockets.open(interfaceUnderTest(), false, error));
+    REQUIRE(sockets.open(interfaceUnderTest(), error));
 
     const int sender = ::socket(AF_INET, SOCK_DGRAM, 0);
     REQUIRE(sender >= 0);
