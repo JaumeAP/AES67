@@ -104,6 +104,11 @@ public:
     // that is already as the packet left it.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);
 
+    // Register a callback for about once a second, on the same thread and also
+    // while nothing is heard: for whoever waits for something other than an
+    // announcement. Before start().
+    void registerPeriodicCallback(const std::function<void()>& callback);
+
     // What is announced now: not what its host has replaced by something else
     // or has long been silent about (SAPSessionList).
     std::vector<SAPAnnouncement> getDiscoveredStreams() const;

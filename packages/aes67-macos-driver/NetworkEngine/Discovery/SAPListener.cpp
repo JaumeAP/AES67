@@ -167,6 +167,11 @@ public:
         callbacks_.push_back(callback);
     }
     
+    void registerPeriodicCallback(const std::function<void()>& callback) {
+        std::lock_guard<std::mutex> lock(callbacksMutex_);
+        periodic_.push_back(callback);
+    }
+
     std::vector<SAPAnnouncement> getDiscoveredStreams() const {
         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
         return discoveredStreams_.current(std::chrono::steady_clock::now());
@@ -182,9 +187,16 @@ private:
 
     void listenLoop() {
         char buffer[2048];
-        
+        std::chrono::steady_clock::time_point nextPeriodic{};
+
         while (running_) {
-            rejoiner_.maybeRejoin(std::chrono::steady_clock::now());
+            const auto now = std::chrono::steady_clock::now();
+            rejoiner_.maybeRejoin(now);
+            if (now >= nextPeriodic) {
+                nextPeriodic = now + std::chrono::seconds(1);
+                std::lock_guard<std::mutex> lock(callbacksMutex_);
+                for (const auto& callback : periodic_) callback();
+            }
 
             struct sockaddr_in srcAddr;
             socklen_t addrLen = sizeof(srcAddr);
@@ -241,6 +253,7 @@ private:
     
     mutable std::mutex callbacksMutex_;
     std::vector<SAPAnnouncementCallback> callbacks_;
+    std::vector<std::function<void()>> periodic_;
     
     mutable std::mutex discoveredStreamsMutex_;
     SAPSessionList discoveredStreams_;
@@ -437,6 +450,10 @@ void SAPListener::stop() {
 
 void SAPListener::registerAnnouncementCallback(const SAPAnnouncementCallback& callback) {
     pimpl_->registerAnnouncementCallback(callback);
+}
+
+void SAPListener::registerPeriodicCallback(const std::function<void()>& callback) {
+    pimpl_->registerPeriodicCallback(callback);
 }
 
 std::vector<SAPAnnouncement> SAPListener::getDiscoveredStreams() const {

@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -82,6 +83,24 @@ TEST_CASE("Callbacks hear of a repeat and of a withdrawal, and which it is") {
     CHECK(told == std::vector<std::string>{"news", "repeat", "withdrawn", "news"});
     CHECK(listed == std::vector<size_t>{1, 1, 0, 1});
     CHECK(announced == std::vector<size_t>{1, 1, 0, 1});
+}
+
+TEST_CASE("Whoever asked to be called every second is, though nothing is heard") {
+    if (TestSupport::noMulticast()) return;
+    std::atomic<int> calls{0};
+    SAPListener listener;
+    listener.registerPeriodicCallback([&] { ++calls; });
+    REQUIRE(listener.initialize("127.0.0.1"));
+    REQUIRE(listener.start());
+    for (int i = 0; calls < 3 && i < 500; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(calls == 3);
+    // Nor more often when much is heard.
+    for (int i = 0; i < 50; ++i) TestSupport::sendToGroup(0xEFFFFFFF, 9875, "?");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(calls <= 4);
+    listener.stop();
 }
 
 TEST_CASE("A listener that could not listen leaves nothing open and can be asked again") {
