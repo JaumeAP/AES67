@@ -83,6 +83,11 @@ where its channels go:
 | `channels` | `{"3": 1, "4": 2}`: on the card's channel 3 the stream's 1, on 4 its 2 |
 | `delay_ms` | how long the receiver holds packets back, for a network that delivers them unevenly; up to 1000, and less with short packets, 256 with 0.125 ms |
 
+A host may announce several sessions of one name. A receiver stays with its own
+while packets arrive, and goes to another one of that host's when it has received
+nothing for six seconds and the other was announced since: a sender that was
+restarted often comes back as a new session.
+
 A sender is announced over SAP (RFC 2974) under its name:
 
 | Key | |

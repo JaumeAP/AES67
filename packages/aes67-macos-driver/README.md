@@ -321,7 +321,10 @@ Registering with a registry is the separate, opt-in half, and stays off until
 The endpoint has no authentication — IS-05 does not define one at this level —
 so it is only as safe as the network it is on, a browser on that network now
 included. A receiver only follows an unsolicited SAP announcement when the
-announcement comes from the host the stream is already bound to.
+announcement comes from the host the stream is already bound to. When that host
+restarts and announces its session anew, the receiver follows about six seconds
+after the last packet, and while packets arrive it does not leave its session for
+another one of the same name.
 
 ### The PTP daemon (`aes67ptpd`)
 

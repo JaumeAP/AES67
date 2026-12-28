@@ -392,12 +392,10 @@ request. The RTSP client escapes its path; this one does not.
   packet by hand to announce something over the loopback.
 - `SessionOrigin` and `sameOrigin` are two forms of one rule: whose session an
   announcement is about.
-- When the driver starts, the first session it hears of a name takes every sink of
-  that name and host, though the one a sink was saved with may be announced a few
-  seconds later. It matters where one host has several sessions of one name and
-  this device takes more than one. Telling the two cases apart takes waiting: a
-  sender that restarted under another id is followed at once because nothing
-  waits.
+- A sender that restarts under another id on the address and port it had, with
+  another sampling rate or packet time and the same payload type, is followed only
+  when its old session counts as over (`SAPSilence`): the packets of the two look
+  the same to `RTPReceiver`, so the old session does not look silent.
 - `whatAnotherHostDoes()` in `SessionDirectory.cpp` lets another host take an
   entry over after a fixed 90 s. Two hosts that announce one session every 300 s,
   whose `o=` line names neither, take it from each other in turns. `SAPSilence`

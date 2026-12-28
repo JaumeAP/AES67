@@ -294,7 +294,7 @@ implementation treats 2022-7 as a driver-level concern, not an add-on.
 
 `auto_sinks_update` — configured sinks follow discovered sources when
 they change. **Now done.** `StreamManager::updateReceiveStreamsFromAnnouncement`,
-fed from the `SAPListener` announcement callback in AES67Device (parsing the
+fed from the `SAPListener` callbacks in AES67Device (parsing the
 SDP off the audio path), re-points any receive stream onto a source that
 re-announced with changed transport — multicast address, port, sample rate,
 encoding, ptime, payload type, source filter — preserving the sink's
@@ -302,12 +302,16 @@ device-channel mapping. Streams are matched by session name and `o=` address
 plus, when both sides know it and neither has a filter, the unicast source
 address; a channel-count change is deliberately NOT followed (it would force a
 device re-map that could collide with neighbouring streams) and is logged
-instead. A stream whose session is still announced does not go to another one of
-its name; when that session is withdrawn, or its host is silent about it for
-more than three of its intervals (`SAPSilence`), it does. The pure decision is `evaluateSinkFollow` in the core's
-`NetworkEngine/SinkFollow.h` (unit-tested in TestSinkFollow: move, no-op,
-not-bound, channel-count-change). On by default; `setAutoSinkFollow(false)`
-disables it.
+instead. Between several sessions of one name and host, `SinkFollower` decides by
+the packets: a stream that receives its session stays with it. One that has
+received nothing for 6 s goes to another session announced since, which is what a
+sender that restarted under another id looks like, and between sessions that are
+all silent it moves once. A session that is withdrawn, or that its host is silent
+about for more than three of its intervals (`SAPSilence`), is left as soon as no
+packets arrive. A stream that does not listen, because no program uses the device,
+goes by the announcements alone. The pure decisions are `evaluateSinkFollow` and
+`SinkFollower` in the core's `NetworkEngine/SinkFollow.h` (unit-tested in
+TestSinkFollow). On by default; `setAutoSinkFollow(false)` disables it.
 
 ## Their documented operational gotchas
 
