@@ -93,7 +93,9 @@ TEST_CASE("What the slower rate cannot carry does not fold back into it") {
     double power = 0.0;
     for (const float sample : signal) power += static_cast<double>(sample) * sample;
     const double rms = std::sqrt(power / static_cast<double>(signal.size()));
-    CHECK(decibels(rms / (0.5 / std::sqrt(2.0))) < -110.0);
+    const double left = decibels(rms / (0.5 / std::sqrt(2.0)));
+    MESSAGE("30 kHz comes through at " << left << " dB");
+    CHECK(left < -156.0);
 }
 
 TEST_CASE("The ratio is what was asked for, to the frame, however long") {
