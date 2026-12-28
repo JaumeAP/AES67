@@ -746,7 +746,11 @@ def passes(name: str, test: Callable[[Bench], str], build: Path) -> bool:
             try:
                 print(f"ok    {name}: {test(bench)}", flush=True)
             except Exception:
+                # Where nobody can go and look, as in CI, the ends of them have to do.
                 print(f"      {name}: logs in {bench.folder}", flush=True)
+                for log in sorted(bench.folder.glob("*.log")):
+                    end = log.read_text(errors="replace").splitlines()[-8:]
+                    print(f"      {log.name}", *end, sep="\n        ", flush=True)
                 raise
     except Failure as failure:
         print(f"FAIL  {name}: {failure}", flush=True)
