@@ -62,22 +62,21 @@ endif()
 
 find_package(Threads REQUIRED)
 
+# The resampler and its rate loop, which other programs can take on their own.
+add_subdirectory(src aes67-resampler)
+
 # Everything that does not need ALSA, which is nearly everything, builds and is
 # tested on macOS too.
 add_library(aes67_linux_audio STATIC
-    src/BlockResampler.cpp
     src/CaptureStream.cpp
     src/CardRunner.cpp
     src/DescriptionSource.cpp
     src/Engines.cpp
-    src/FilterTable.cpp
     src/JsonKeys.cpp
     src/Options.cpp
     src/PlaybackStream.cpp
     src/PtpStreamClock.cpp
-    src/RateLoop.cpp
     src/ReceiverStream.cpp
-    src/Resampler.cpp
     src/Rings.cpp
     src/SampleFormat.cpp
     src/SenderStream.cpp
@@ -92,11 +91,8 @@ target_include_directories(aes67_linux_audio PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${AES67_DRIVER_DIR})
 target_link_libraries(aes67_linux_audio PUBLIC
-    aes67_net_portable aes67_ravenna aes67_core Threads::Threads)
+    aes67_resampler aes67_net_portable aes67_ravenna aes67_core Threads::Threads)
 target_compile_options(aes67_linux_audio PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
-# The dot products of the resampler, and nothing in them that -O3 may not do.
-set_source_files_properties(src/Resampler.cpp src/FilterTable.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<CONFIG:Release,RelWithDebInfo>:-O3>")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(ALSA REQUIRED)
