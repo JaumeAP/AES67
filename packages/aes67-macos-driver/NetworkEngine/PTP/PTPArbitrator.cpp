@@ -75,13 +75,13 @@ void PTPArbitrator::updateDiagnostics(PTPDiagnostics& diag) const {
 
         // We're the grandmaster: no offset to report (we ARE the reference),
         // but the rest of the diagnostic surface should reflect that state
-        // honestly rather than showing stale slave numbers.
+        // honestly rather than showing stale slave numbers. No deviation
+        // either: a zero would say that a master is followed perfectly.
         diag.isConnected = true;
         diag.isLocked = true;
         diag.masterClockID = "SELF (acting as grandmaster)";
         diag.offsetNs = 0;
-        diag.currentOffset = 0.0;
-        diag.offsetStdDev = 0.0;
+        diag.offsetStdDev.reset();
         diag.role = PTPDiagnostics::Role::Master;
         diag.hasCompetitor = false;
     } else {

@@ -26,10 +26,9 @@ struct PTPDiagnostics {
     std::chrono::steady_clock::time_point lastMessageTime;
     
     // Quality metrics
-    double currentOffset{0.0};  // Current offset in nanoseconds
-    double meanOffset{0.0};     // Mean offset over time
     // Of the measured offsets around the filtered one, ns. Nothing while there
-    // are too few of them: that is not a deviation of zero.
+    // are too few of them, or none because this machine is the master: that is
+    // not a deviation of zero.
     std::optional<double> offsetStdDev;
     double frequencyOffset{0.0}; // Frequency offset in PPM
     

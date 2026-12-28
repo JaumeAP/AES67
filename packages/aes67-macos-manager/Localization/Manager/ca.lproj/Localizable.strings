@@ -104,6 +104,8 @@
 "No PTP master clock detected on the network." = "No s'ha detectat cap rellotge mestre PTP a la xarxa.";
 "Troubleshooting steps:" = "Passos per mirar-ho:";
 "Troubleshooting" = "Resolució de problemes";
+"This Mac is the reference clock" = "Aquest Mac és el rellotge de referència";
+"This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.";
 "PTP master found but clock not yet locked." = "Mestre PTP trobat, però el rellotge encara no ha enganxat.";
 "What to check:" = "Què cal mirar:";
 "No Sync messages received yet - check network path to master." = "Encara no ha arribat cap missatge Sync: mira el camí de xarxa fins al mestre.";

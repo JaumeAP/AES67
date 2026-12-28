@@ -104,6 +104,8 @@
 "No PTP master clock detected on the network." = "No PTP master clock detected on the network.";
 "Troubleshooting steps:" = "Troubleshooting steps:";
 "Troubleshooting" = "Troubleshooting";
+"This Mac is the reference clock" = "This Mac is the reference clock";
+"This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "This Mac is the PTP grandmaster. The others follow its clock, and it follows none.";
 "PTP master found but clock not yet locked." = "PTP master found but clock not yet locked.";
 "What to check:" = "What to check:";
 "No Sync messages received yet - check network path to master." = "No Sync messages received yet - check network path to master.";

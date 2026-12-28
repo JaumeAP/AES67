@@ -4,6 +4,7 @@ import AppKit
 // MARK: - PTP Health Status
 
 enum PTPHealth: String {
+    case master = "Master"        // This Mac is the reference: it follows nobody
     case excellent = "Excellent"  // Locked, deviation < 1 us
     case good = "Good"            // Locked, deviation < 100 us
     case degraded = "Degraded"    // Locked, deviation above that
@@ -47,6 +48,7 @@ struct PTPDiagnosticView: View {
     // MARK: - PTP Health Computed Property
 
     private var ptpHealth: PTPHealth {
+        if role == .master { return .master }
         guard isConnected else { return .noMaster }
         guard isLocked else { return .notLocked }
         // By how steadily the master is followed, not by how far away its clock
@@ -61,7 +63,7 @@ struct PTPDiagnosticView: View {
 
     private var healthColor: Color {
         switch ptpHealth {
-        case .excellent, .good:
+        case .master, .excellent, .good:
             return .green
         case .degraded:
             return .yellow
@@ -101,8 +103,10 @@ struct PTPDiagnosticView: View {
         .cornerRadius(10)
     }
 
-    private var healthStatusDescription: String {
+    private var healthStatusDescription: LocalizedStringKey {
         switch ptpHealth {
+        case .master:
+            return "This Mac is the reference clock"
         case .excellent:
             return "Deviation under a microsecond"
         case .good:
@@ -123,6 +127,17 @@ struct PTPDiagnosticView: View {
     @ViewBuilder
     private var healthGuidance: some View {
         switch ptpHealth {
+        case .master:
+            GroupBox {
+                Label("This Mac is the PTP grandmaster. The others follow its clock, and it follows none.",
+                      systemImage: "crown")
+                    .foregroundColor(.green)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.vertical, 4)
+            } label: {
+                Label("Synchronization Status", systemImage: "arrow.triangle.2.circlepath")
+            }
+
         case .noMaster:
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {

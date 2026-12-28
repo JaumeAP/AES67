@@ -30,7 +30,6 @@ PTPDInterface::PTPDInterface(bool useStub)
     diagnostics_.isLocked = false;
     diagnostics_.masterClockID = "";
     diagnostics_.currentDomain = 0;
-    diagnostics_.currentOffset = 0.0;
 }
 
 PTPDInterface::~PTPDInterface() {
@@ -290,7 +289,6 @@ void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     // undefined behavior, not just a stale value.
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
     diagnostics_.isLocked = m.locked;
-    diagnostics_.currentOffset = static_cast<double>(m.offsetFromMasterNs);
     diagnostics_.offsetNs = m.offsetFromMasterNs;
     diagnostics_.offsetStdDev = m.offsetDeviationNs;
     diagnostics_.frequencyOffset = m.frequencyDriftPpb / 1000.0; // ppb to ppm
@@ -308,7 +306,6 @@ void PTPDInterface::clearLock() {
 
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
     diagnostics_.isLocked = false;
-    diagnostics_.currentOffset = 0.0;
     diagnostics_.offsetStdDev.reset();
     diagnostics_.offsetNs = 0;
     diagnostics_.frequencyOffset = 0.0;

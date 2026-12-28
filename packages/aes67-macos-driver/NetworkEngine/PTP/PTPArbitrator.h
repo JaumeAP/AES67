@@ -73,10 +73,6 @@ public:
 
     void updateDiagnostics(PTPDiagnostics& diag) const;
 
-    /// True while we're synced to an external master. Always false while
-    /// role() == Master (there's nothing external to be locked to).
-    bool isSlaveLocked() const { return slaveActive_.load(std::memory_order_acquire) && slave_->isLocked(); }
-
     /// The clock source actually driving PTPMaster's Announce/Sync — for UI
     /// display of "currently locked to: ...".
     const PTPClockSource& clockSource() const { return *clockSource_; }
