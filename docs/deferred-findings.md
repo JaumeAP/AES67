@@ -406,7 +406,8 @@ that too, from the thread that looks for the daemon. The stream's formatting
 state is shared and has no lock, so ThreadSanitizer reports a few races in each,
 by how the threads fall. All are on
 `std::cout` and none on the engine's data; at worst a number is printed in the
-wrong base.
+wrong base. Until it is settled the driver's `gate.sh --tsan` fails, on
+`PTPClock` and on `PTPDInterface`.
 
 **Suggested fix:** log through one place that takes a finished line, or build
 the line in a local stream and write it in one go.
@@ -543,8 +544,8 @@ The attempt every five seconds does the rest.
 
 - In `PTPDInterface`, a slave that cannot start while a daemon with no lock is the
   source clears what the diagnostics say of that daemon until its next status,
-  every five seconds. Taking the status at every pass does away with it, and with
-  `taken`.
+  every five seconds. `startSlave()` should not clear while the daemon is the
+  source.
 - The slave says once why it cannot start, and `PTPDInterface` once that it could
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a
@@ -553,8 +554,7 @@ The attempt every five seconds does the rest.
   a daemon that locks or loses its lock; one that goes silent changes it too, and
   a slave waits two seconds at the start if there is a socket.
 - "Stub mode" is still said of a slave that cannot bind, or of a clock with no
-  lock, in the heads of `PTPDInterface.cpp` and `PTPDInterface.h`, in
-  `PTPClock.cpp` and in the driver's `CMakeLists.txt` beside the daemon.
+  lock, in the head of `PTPDInterface.cpp` and in `PTPClock.cpp`.
 - `TestPTPArbitrator.cpp` and `TestPTPArbitratorRole.cpp` bind the same two ports,
   and a `REQUIRE` that fails in `TestPTPDInterface.cpp` while stderr is caught
   leaves it pointing at a buffer that is gone.
