@@ -30,8 +30,8 @@ inline constexpr uint16_t kEventPort = 319;
 inline constexpr uint16_t kGeneralPort = 320;
 inline constexpr char kPtpPrimaryGroup[] = "224.0.1.129";
 
-/// Message sizes, header included. IEEE 1588-2008 Table 19 and sec 13.
-inline constexpr size_t kHeaderSize = 34;
+/// Message sizes, header (kPtpHeaderSize) included. IEEE 1588-2008 Table 19 and
+/// sec 13.
 inline constexpr size_t kSyncSize = 44;
 inline constexpr size_t kFollowUpSize = 44;
 inline constexpr size_t kDelayRespSize = 54;

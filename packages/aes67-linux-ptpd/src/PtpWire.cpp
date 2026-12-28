@@ -33,7 +33,7 @@ void putTimestamp(uint8_t* p, uint64_t timeNs) {
 void putHeader(uint8_t* out, const PortContext& port, PTPMessageType type,
                uint16_t messageLength, uint16_t flags, uint16_t sequenceId,
                uint8_t controlField, int8_t logMessageInterval) {
-    std::memset(out, 0, kHeaderSize);
+    std::memset(out, 0, kPtpHeaderSize);
     out[0] = static_cast<uint8_t>((port.majorSdoId << 4) |
                                   (static_cast<uint8_t>(type) & 0x0F));
     out[1] = 0x02;  // versionPTP 2, reserved nibble zero
@@ -51,7 +51,7 @@ void putHeader(uint8_t* out, const PortContext& port, PTPMessageType type,
 }  // namespace
 
 bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
-    if (data == nullptr || length < kHeaderSize) return false;
+    if (data == nullptr || length < kPtpHeaderSize) return false;
 
     out = ptpReadHeader(data);
     return true;

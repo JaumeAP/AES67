@@ -72,7 +72,7 @@ TEST_CASE("Another version or a type nobody reads is not a malformed message") {
 TEST_CASE("Every field of the header is read from its octets") {
     // sec 13.3.1, Table 18. Octet n holds 0x80 + n, but the first two: a
     // Delay_Req of majorSdoId 1, and version 2.1.
-    uint8_t message[34];
+    uint8_t message[kPtpHeaderSize];
     for (size_t i = 0; i < sizeof(message); ++i) message[i] = static_cast<uint8_t>(0x80 + i);
     message[0] = 0x11;
     message[1] = 0x12;

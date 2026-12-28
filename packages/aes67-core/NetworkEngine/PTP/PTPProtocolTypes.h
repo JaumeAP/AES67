@@ -159,8 +159,11 @@ struct PTPHeader {
     }
 };
 
+/// The octets of a header (sec 13.3.1, Table 18).
+inline constexpr size_t kPtpHeaderSize = 34;
+
 /// The header a message starts with, unjudged: whether it is ours is for the
-/// caller. `message` has the 34 octets of a header at least.
+/// caller. `message` has the kPtpHeaderSize octets of a header at least.
 PTPHeader ptpReadHeader(const uint8_t* message);
 
 // ============================================================================

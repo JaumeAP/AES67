@@ -57,9 +57,6 @@ namespace {
     // PTP UDP ports (IEEE 1588-2008 Section 13.1)
     // Ports come from PTPSlaveConfig since 2026-08-31 (loopback-test knob).
 
-    // PTP header size (IEEE 1588-2008 Section 13.3)
-    constexpr size_t kPTPHeaderSize = 34;
-
     // Message body offsets (after header)
     constexpr size_t kTimestampOffset = 34;  // Origin/receive timestamp starts at byte 34
 
@@ -522,7 +519,7 @@ void PTPSlave::receiveThread() {
             msg.msg_flags = 0;
 
             ssize_t n = recvmsg(eventSocket_, &msg, 0);
-            if (n >= static_cast<ssize_t>(kPTPHeaderSize)) {
+            if (n >= static_cast<ssize_t>(kPtpHeaderSize)) {
                 // Extract kernel receive timestamp if available
                 uint64_t receiveTimeNs = getSystemTimeNs(); // fallback
                 struct cmsghdr* cmsg;
@@ -544,7 +541,7 @@ void PTPSlave::receiveThread() {
         // Check general socket (Follow_Up, Announce)
         if (generalSocket_ >= 0 && FD_ISSET(generalSocket_, &readfds)) {
             ssize_t n = recv(generalSocket_, buf, sizeof(buf), 0);
-            if (n >= static_cast<ssize_t>(kPTPHeaderSize)) {
+            if (n >= static_cast<ssize_t>(kPtpHeaderSize)) {
                 dispatchMessage(buf, static_cast<size_t>(n), 0, false);
             }
         }
@@ -870,7 +867,7 @@ int PTPSlave::logIntervalToMs(int8_t logInterval) const {
 }
 
 bool PTPSlave::parseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
-    if (len < kPTPHeaderSize) return false;
+    if (len < kPtpHeaderSize) return false;
 
     header = ptpReadHeader(data);
 
@@ -912,7 +909,7 @@ void PTPSlave::parsePortIdentity(const uint8_t* data, size_t offset, PTPPortIden
 
 void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receiveTimeNs,
                                bool onEventSocket) {
-    if (len < kPTPHeaderSize) return;
+    if (len < kPtpHeaderSize) return;
 
     PTPHeader header;
     if (!parseHeader(data, len, header)) return;

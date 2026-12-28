@@ -41,7 +41,6 @@ namespace {
     constexpr uint8_t  kMajorSdoId = 0;
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
-    constexpr size_t   kHeaderSize = 34;
     constexpr int      kReceiveWaitMs = 250;  // how often running_ is looked at
 
     // Same offsets as PTPSlave.cpp's Announce parser, kept in sync by hand.
@@ -383,7 +382,7 @@ void PTPMaster::receiveThread() {
             // Another domain's messages are not ours to judge, and with no
             // whole header there is no domain to go by.
             const auto length = static_cast<size_t>(received);
-            if (length < kHeaderSize) continue;
+            if (length < kPtpHeaderSize) continue;
             const PTPHeader header = ptpReadHeader(buf);
             if (header.domainNumber != static_cast<uint8_t>(config_.domain)) continue;
             // Nor are another profile's.

@@ -241,10 +241,10 @@ TEST_CASE("A port reads its own domain and profile, and not its own clock") {
 }
 
 TEST_CASE("A datagram shorter than a header is refused") {
-    uint8_t message[kHeaderSize];
+    uint8_t message[kPtpHeaderSize];
     std::memset(message, 0, sizeof(message));
     PTPHeader header{};
-    CHECK(parseHeader(message, kHeaderSize - 1, header) == false);
-    CHECK(parseHeader(nullptr, kHeaderSize, header) == false);
-    CHECK(parseHeader(message, kHeaderSize, header));
+    CHECK(parseHeader(message, kPtpHeaderSize - 1, header) == false);
+    CHECK(parseHeader(nullptr, kPtpHeaderSize, header) == false);
+    CHECK(parseHeader(message, kPtpHeaderSize, header));
 }
