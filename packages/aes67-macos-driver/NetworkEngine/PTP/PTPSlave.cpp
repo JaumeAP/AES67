@@ -790,6 +790,7 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
         if (!parseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
         t4_pdelayRespReceiveTimeNs_ = receiveTimeNs;
         pdelayRespCorrectionField_ = header.correctionField;
+        pdelayResponder_ = header.sourcePortIdentity;
         waitingForPdelayResp_ = false;
         waitingForPdelayFollowUp_ = isTwoStep;
         complete = !isTwoStep;
@@ -813,6 +814,9 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* 
         std::lock_guard<std::mutex> lock(pdelayMutex_);
         if (!waitingForPdelayFollowUp_) return;
         if (header.sequenceId != pdelayReqSequenceId_) return;
+        // Its t3 is by the clock that gave t2. Where two ports answer the same
+        // request, that of the other one is another clock's.
+        if (!(header.sourcePortIdentity == pdelayResponder_)) return;
 
         PTPTimestamp t3;
         if (!parseTimestamp(data, kTimestampOffset, t3)) return;

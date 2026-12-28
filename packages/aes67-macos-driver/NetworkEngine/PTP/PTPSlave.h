@@ -362,6 +362,7 @@ private:
     uint64_t t4_pdelayRespReceiveTimeNs_{0};
     PTPTimestamp t2_pdelayRequestReceipt_;
     int64_t pdelayRespCorrectionField_{0};
+    PTPPortIdentity pdelayResponder_;     // Who sent the Pdelay_Resp
     bool waitingForPdelayResp_{false};
     bool waitingForPdelayFollowUp_{false};
 
