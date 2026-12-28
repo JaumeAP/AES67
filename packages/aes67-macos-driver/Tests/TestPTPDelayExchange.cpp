@@ -69,7 +69,11 @@ bool waitFor(Predicate&& done, int milliseconds) {
 
 /// Hands the slave the parent's Announce every 20 ms for a while.
 void keepAnnouncing(PTPSlave& slave, int milliseconds) {
-    waitFor([&] { deliverGeneral(slave, announce(kParent, 6)); return false; }, milliseconds);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+    while (std::chrono::steady_clock::now() < end) {
+        deliverGeneral(slave, announce(kParent, 6));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
 }
 
 int delayReqsSent(const PTPSlave& slave) {
