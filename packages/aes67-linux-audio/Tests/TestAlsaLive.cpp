@@ -314,9 +314,9 @@ TEST_CASE("How long a click takes from the one card to the other") {
         // What README.md adds up, with one packet of 48 frames each way: the
         // capture ring's two packets and the buffer less a period, the period
         // itself, the receiver's own packet, the playback ring's packet and
-        // 4 ms, the card's buffer, and twice the filter's 48 frames.
+        // 4 ms, the card's buffer, and twice the filter's 64 frames.
         const double frames = buffer != 0 ? buffer : 3.0 * kPeriod;
-        const double expected = (96 + frames + 48 + 48 + 192 + frames + 96) / kRate;
+        const double expected = (96 + frames + 48 + 48 + 192 + frames + 128) / kRate;
         std::cout << "buffers of " << frames << " frames: " << 1000.0 * latency
                   << " ms from card in to card out, " << 1000.0 * expected << " by arithmetic"
                   << std::endl;
@@ -327,8 +327,10 @@ TEST_CASE("How long a click takes from the one card to the other") {
 TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulled apart") {
     const char* asked = std::getenv("AES67_LIVE_SECONDS");
     const double seconds = asked != nullptr ? std::atof(asked) : 125.0;
-    // Long enough to have found the most of a drift at 0.02 rad/s: critically
-    // damped, 1 - (1 + 3.6) e^-3.6 = 87 % of it.
+    // Long enough to have found the most of a drift, because a step of 100 ppm
+    // or more turns the loop quick: in simulated time it is within 6 ppm after
+    // 180 s of a step of 100 ppm, and within 10 of one of 200. At the 0.006
+    // rad/s it goes back to, it would have found 29 % by then.
     const double shifted = asked != nullptr ? seconds : 180.0;
 
     REQUIRE(shiftRate(0, 100000));
@@ -366,7 +368,8 @@ TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulle
         CHECK(interruptionsOf(rig) == before);
         if (shifted < 180.0) continue;
         // A value above 100000 makes the cable's card slower, so the network
-        // is the faster one for the sender.
+        // is the faster one for the sender. 30 is three times what is left in
+        // simulated time.
         const double ppm = 10.0 * static_cast<double>(shift);
         CHECK(std::abs(rig.sender().driftPpm - ppm) < 30.0);
         CHECK(std::abs(rig.receiver().driftPpm + ppm) < 30.0);
