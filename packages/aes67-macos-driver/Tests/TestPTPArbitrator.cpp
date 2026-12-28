@@ -10,7 +10,8 @@
 // The cases that call start() put it on loopback and on the high ports
 // AES67PTPStressRun uses, so nothing it sends leaves this machine and nothing
 // it binds is wanted by another suite. What a PTP exchange then does belongs
-// with the loopback tier.
+// with the loopback tier, and what has to wait for a role with
+// TestPTPArbitratorRole.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -193,33 +194,4 @@ TEST_CASE("Starting And Stopping Is Symmetric, On Ports Nothing Else Uses") {
     CHECK_FALSE(arbitrator.isRunning());
     arbitrator.stop();
     CHECK_FALSE(arbitrator.isRunning());
-}
-
-TEST_CASE("The Grandmaster Has No Deviation, Which Is Not One Of Zero") {
-    PTPArbitratorConfig config = defaultConfig();
-    config.masterConfig.eventPort = 20319;
-    config.masterConfig.generalPort = 20320;
-    config.masterConfig.logAnnounceInterval = -2;  // master after 750 ms of silence
-    config.slaveConfig.eventPort = 20319;
-    config.slaveConfig.generalPort = 20320;
-
-    PTPArbitrator arbitrator(config);
-    REQUIRE(arbitrator.start());
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (arbitrator.role() != PTPRole::Master && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    REQUIRE(arbitrator.role() == PTPRole::Master);
-
-    // What the slave measured before it took over is not of this role either.
-    PTPDiagnostics diag;
-    diag.offsetNs = 1234;
-    diag.offsetStdDev = 50.0;
-    arbitrator.updateDiagnostics(diag);
-    CHECK(diag.role == PTPDiagnostics::Role::Master);
-    CHECK(diag.isLocked);
-    CHECK(diag.offsetNs == 0);
-    CHECK_FALSE(diag.offsetStdDev.has_value());
-
-    arbitrator.stop();
 }

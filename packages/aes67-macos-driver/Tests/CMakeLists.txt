@@ -177,6 +177,19 @@ target_link_libraries(TestPTPArbitrator PRIVATE aes67_net doctest_headers
     "-framework CoreAudio" "-framework CoreFoundation")
 target_compile_features(TestPTPArbitrator PRIVATE cxx_std_17)
 
+add_executable(TestPTPArbitratorRole
+    TestPTPArbitratorRole.cpp
+    ../NetworkEngine/PTP/PTPArbitrator.cpp
+    ../NetworkEngine/PTP/PTPMaster.cpp
+    ../NetworkEngine/PTP/CoreAudioClockSource.cpp
+    ../NetworkEngine/PTP/AudioClockDeviceList.cpp
+    ../Driver/AudioThreadPriority.cpp
+)
+target_include_directories(TestPTPArbitratorRole PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestPTPArbitratorRole PRIVATE aes67_net doctest_headers
+    "-framework CoreAudio" "-framework CoreFoundation")
+target_compile_features(TestPTPArbitratorRole PRIVATE cxx_std_17)
+
 # Test: the local clock reference, and the list of what could be one.
 # AudioClockDeviceList and CoreAudioClockSource were compiled into five suites
 # and exercised by none, at 0% of 191 lines. CoreAudio directly, and no
@@ -895,6 +908,7 @@ add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
 add_test(NAME PTPClock COMMAND TestPTPClock)
 add_test(NAME PTPMaster COMMAND TestPTPMaster)
 add_test(NAME PTPArbitrator COMMAND TestPTPArbitrator)
+add_test(NAME PTPArbitratorRole COMMAND TestPTPArbitratorRole)
 add_test(NAME AudioClockDevices COMMAND TestAudioClockDevices)
 add_test(NAME NodeAdvertiser COMMAND TestNodeAdvertiser)
 add_test(NAME AES67DeviceOffline COMMAND TestAES67DeviceOffline)
@@ -969,7 +983,8 @@ set_tests_properties(PTPClock PROPERTIES LABELS "unit;timing" TIMEOUT 60)
 # sends to the PTP group, so the suite carries both labels now: the gate skips
 # `timing`, the sanitizer runs skip `network`, and a full local ctest runs it.
 set_tests_properties(PTPMaster PROPERTIES LABELS "unit;timing;network" TIMEOUT 90)
-set_tests_properties(PTPArbitrator PROPERTIES LABELS "unit;timing" TIMEOUT 60)
+set_tests_properties(PTPArbitrator PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(PTPArbitratorRole PROPERTIES LABELS "unit;timing" TIMEOUT 60)
 set_tests_properties(AudioClockDevices PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NodeAdvertiser PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(AES67DeviceOffline PROPERTIES LABELS "unit" TIMEOUT 60)
