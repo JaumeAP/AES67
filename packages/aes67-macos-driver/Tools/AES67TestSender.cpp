@@ -200,7 +200,7 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
     // at the least (RFC 2974 sec 4), an afternoon's worth of stale entries
     // after a few runs of a tool whose default duration is 60 s.
     // Same message id hash: with the originating source it identifies the
-    // announcement (RFC 2974 SS 3), so the withdrawal has to carry the value
+    // announcement (RFC 2974 SS 6), so the withdrawal has to carry the value
     // the announcement went out with, which is what building it from the same
     // SDP gives.
     sendPacket(buildSAPPacket(sdp, originatingSource, true));

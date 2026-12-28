@@ -29,7 +29,7 @@ void announce(char id) {
     session.sessionID = static_cast<uint64_t>(id);
     session.originAddress = "127.0.0.1";
     session.connectionAddress = "239.255.80.30";
-    // RFC 2974 sec 3.
+    // RFC 2974 sec 6.
     const std::string header{'\x20', '\x00', '\x12', id, '\x7F', '\x00', '\x00', '\x01'};
     TestSupport::sendToGroup(0xEFFFFFFF, 9875, header + SDPParser::generate(session));
 }

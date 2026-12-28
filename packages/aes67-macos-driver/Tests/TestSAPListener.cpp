@@ -321,7 +321,7 @@ TEST_CASE("A trailing newline changes nothing about what is read") {
 namespace {
 
 /// The same datagram from an IPv6 announcer: the A bit set and a 16-byte
-/// originating source (RFC 2974 sec 3), whose last byte is `host`.
+/// originating source (RFC 2974 sec 6), whose last byte is `host`.
 std::vector<char> buildSAPv6(const std::string& body, uint8_t host, uint8_t authWords = 0,
                              bool deletion = false) {
     std::vector<char> packet = buildSAP(body, authWords, deletion);
@@ -477,7 +477,7 @@ TEST_CASE("Without a hash or a name, a repeat is known by its origin line") {
         std::vector<char> packet =
             buildSAP("v=0\r\n" + origin + "s=-\r\nc=IN IP4 239.1.1.1/32\r\nt=0 0\r\n"
                      "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n");
-        packet[2] = packet[3] = 0;  // RFC 2974 sec 3: no message id hash
+        packet[2] = packet[3] = 0;  // RFC 2974 sec 6: no message id hash
         return parse(packet, from);
     };
     const std::string origin = "o=- 7 1 IN IP4 192.168.1.50\r\n";

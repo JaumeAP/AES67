@@ -563,7 +563,7 @@ TEST_CASE("What was heard over SAP is kept when an adapter is put back with its 
     tick();
 
     const auto announce = [](const std::string& group, uint32_t version) {
-        const std::string header{"\x20\x00\x12\x34\x7F\x00\x00\x01", 8};  // RFC 2974 sec 3
+        const std::string header{"\x20\x00\x12\x34\x7F\x00\x00\x01", 8};  // RFC 2974 sec 6
         sendToGroup(0xEFFFFFFF, 9875,
                     header + SDPParser::generate(describeSender(sender("Kept", group, {0}),
                                                                 "127.0.0.1", 0, kGrandmaster,

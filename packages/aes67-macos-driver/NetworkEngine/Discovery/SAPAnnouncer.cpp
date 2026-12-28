@@ -189,7 +189,7 @@ std::vector<uint8_t> SAPAnnouncer::buildPacket(const std::string& sdp, uint16_t 
     // E=C=0. Auth length 0. Then Message ID Hash (2) + originating source
     // (4), and the payload type "application/sdp" as a NUL-terminated string.
     //
-    // That type used to be omitted here, on the grounds that RFC 2974 §3
+    // That type used to be omitted here, on the grounds that RFC 2974 §6
     // makes it optional and SDP is the default. It is optional to write and
     // not optional to be heard: the AES67 Linux daemon accepts a packet only
     // when the sixteen bytes at offset 8 are exactly "application/sdp\0"
@@ -199,9 +199,9 @@ std::vector<uint8_t> SAPAnnouncer::buildPacket(const std::string& sdp, uint16_t 
     // Controller writes it too. Our own SAPListener skips a NUL-terminated
     // type before the body, so the round trip is unchanged.
     //
-    // The full SDP body follows, in both announcement and deletion (RFC 2974
-    // permits it in a deletion, and it lets stricter receivers identify the
-    // withdrawn session).
+    // The full SDP body follows, in both announcement and deletion. RFC 2974 §6
+    // has a single o= line for the payload of a deletion: the body here has
+    // that line in it, and more than the RFC says.
     std::vector<uint8_t> pkt;
     pkt.reserve(24 + sdp.size());
     uint8_t b0 = (1u << 5); // version 1

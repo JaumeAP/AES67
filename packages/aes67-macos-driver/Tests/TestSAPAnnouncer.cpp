@@ -126,7 +126,7 @@ TEST_CASE("The header is the one RFC 2974 describes") {
     CHECK(packet[7] == 3);
 
     // The payload type follows the eight-byte header, as sixteen bytes:
-    // "application/sdp" and its NUL. Optional to write (RFC 2974 section 3),
+    // "application/sdp" and its NUL. Optional to write (RFC 2974 section 6),
     // and not optional to be heard -- the AES67 Linux daemon drops a packet
     // whose offset 8 is anything else (daemon/sap.cpp:115).
     const std::string type(packet.begin() + 8, packet.begin() + 23);

@@ -10,7 +10,7 @@
 namespace AES67 {
 namespace TestSupport {
 
-/// A SAP packet as RFC 2974 sec 3 lays it out: the flags, no authentication
+/// A SAP packet as RFC 2974 sec 6 lays it out: the flags, no authentication
 /// data, the message id hash, 127.0.0.1 as its source, and the description. A
 /// deletion may do without one.
 inline std::string sapPacket(uint8_t hash, const std::string& description, bool deletion = false) {
