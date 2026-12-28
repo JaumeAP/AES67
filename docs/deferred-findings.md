@@ -243,33 +243,29 @@ fixes it.
   can be set in three ways that mean something and one that does not. One
   atomic enumeration (running, failed, stuck) says it.
 
-## A SAP deletion without a hash removes nothing
+## A sender that restarts may be followed only when its old session expires
 
-**Where:** `SAPListener::parseAnnouncement`, which returns before it reads the
-payload of a deletion.
+**Where:** `isOutdated` in `packages/aes67-linux-audio/src/SessionBook.cpp`, and
+`SAPSessionList::isBackAgain` for a session id of 0.
 
-**What happens:** a deletion whose message id hash is 0 matches no session, and
-the session stays listed until its timeout of 300 seconds.
+**What happens:** a device that begins its session versions again after a
+restart, without a deletion for the last one, is taken for an older description
+as long as the last one is listed. That is an hour or more now that sessions
+expire as RFC 2974 sec 4 has it.
 
-**Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
-and compare it as an announcement's.
+**Suggested fix:** a description that is announced again and again while the
+newer one is silent for some announcements is the one that counts, as
+`SessionDirectory::kHostTimeout` does for the hosts.
 
-## A session withdrawn over SAP stays in the directory
+## Two parts of the standards that are not implemented
 
-**Where:** `SAPListener`, which takes a session off its own list on a deletion
-and calls no callback, though `offerAnnouncement` in `SAPToDirectory.h`, which
-those of `AES67Device` and `DiscoveryBridge` use, has a branch for it. The
-branch could not find the entry either: it asks for the identity of a
-description that a deletion does not carry.
-
-**What happens:** `SessionDirectory` lists the session for up to 300 seconds
-more.
-
-**Suggested fix:** let the list tell the directory what has left it, withdrawn
-or expired, and the directory check that it was that host's. The callbacks then
-get the announcement that was withdrawn, marked as a deletion. What stands in
-for it in the list goes with that: `SAPAnnouncement::isReplaced` and
-`SAPSessionList::haveOneEntry`.
+- **mDNS conflict defence (RFC 6762 sec 9).** `MdnsResponder`
+  (`packages/aes67-ravenna/Ravenna/`) neither probes for its names nor answers
+  a conflict, by choice (see `MdnsResponder.h`). Two devices with one name
+  both answer for it, and a browser may show either.
+- **Redundant legs (SMPTE ST 2022-7).** A stream is sent on one network, and of
+  a description with two legs (`a=group:DUP`) the first one is received. When
+  that network fails the audio stops, though the other leg goes on.
 
 ## An HTTP import writes the path of its URL as it came
 
