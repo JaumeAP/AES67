@@ -52,7 +52,8 @@ struct ChannelMapping {
     std::vector<ChannelRoute> routes;
 
     /// The device channels this stream lands on, in order, whether it routes
-    /// them itself or takes the block it was given.
+    /// them itself or takes the block it was given. All that it owns; what is
+    /// written for a stream of a given width is carriedDeviceChannels().
     std::vector<int> deviceChannels() const;
 
     // Validation
@@ -79,14 +80,23 @@ struct ChannelMapping {
 /// the full answer to whether a mapping can be applied -- it also refuses a
 /// null stream id, a zero count and two routes landing on one device channel
 /// -- and StreamChannelMapper::addMapping asks it. This is what the two RTP
-/// classes need before swapping a mapping under a running stream, which is
-/// that nothing indexes off the end.
-///
-/// One answer rather than two: RTPReceiver::updateMapping and
-/// RTPTransmitter::updateMapping each carried this, and the transmitter's had
-/// only the block half of it until somebody noticed -- a routed mapping went
-/// through unchecked in the direction that reads device channels.
+/// classes need of a mapping, which is that nothing indexes off the end.
 bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCount);
+
+/// The device channels that a stream this wide writes: those of its routes, or
+/// without any the block it was given. A route that names a channel one of the
+/// two does not have is left out, and so is a block that does not fit, which
+/// nothing is carried for. ChannelMapping::deviceChannels() is what the mapping
+/// owns: its block is deviceChannelCount wide, and it leaves nothing out.
+std::vector<size_t> carriedDeviceChannels(const ChannelMapping& mapping,
+                                          uint16_t streamChannelCount);
+
+/// The device channel that each channel of a stream this wide is read from,
+/// and nothing for one that carries silence: it has no route, or the block does
+/// not fit. Of several routes the first counts; more would be a mix, which this
+/// driver does not do.
+std::vector<std::optional<size_t>> deviceChannelsRead(const ChannelMapping& mapping,
+                                                      uint16_t streamChannelCount);
 
 /// Central coordinator for mapping AES67 streams to the 128-channel device.
 ///

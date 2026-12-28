@@ -12,6 +12,7 @@
 #include <chrono>
 #include <iterator>
 #include <thread>
+#include <tuple>
 #include "PTPSlave.h"
 #include <iostream>
 
@@ -68,9 +69,12 @@ bool PTPDInterface::init(const std::string& interfaceName) {
         config.lockToDeviceID = masterLockToDeviceID_;
         // The arbitrator builds its own slave; what the installation set
         // reaches the master half here and the slave half inside it.
-        PTPSlaveConfig arbitratorSlaveConfig;
-        applyPTPSettings(settings_, arbitratorSlaveConfig, config.masterConfig);
-        config.slaveConfig = arbitratorSlaveConfig;
+        applyPTPSettings(settings_, config.slaveConfig, config.masterConfig);
+        if (loopbackPorts_) {
+            std::tie(config.slaveConfig.eventPort, config.slaveConfig.generalPort) = *loopbackPorts_;
+            std::tie(config.masterConfig.eventPort, config.masterConfig.generalPort) = *loopbackPorts_;
+            config.slaveConfig.multicastLoopback = true;
+        }
 
         ptpArbitrator_ = std::make_unique<PTPArbitrator>(config);
         ptpArbitrator_->setMeasurementCallback(onMeasurement);
@@ -145,35 +149,41 @@ void PTPDInterface::start() {
         return;
     }
 
-    if (ptpArbitrator_) {
-        if (!ptpArbitrator_->start()) {
-            std::cerr << "[PTPDInterface] Failed to start PTPArbitrator on "
-                      << interfaceName_ << " — falling back to stub mode" << '\n';
-            stubMode_ = true;
-            reportStartFailed();
-            return;
-        }
-        std::cout << "[PTPDInterface] PTPArbitrator started on "
-                  << interfaceName_ << " domain=" << domain_ << '\n';
+    if (!ptpArbitrator_) return;
+    clearLock();   // see startSlave()
+    if (!startArbitrator()) {
+        // Made for each start, as one that has been stopped does nothing more.
+        arbitratorRetry_.emplace([this] { return !startArbitrator(); }, startRetryPause_);
+        arbitratorRetry_->wakeLater();
     }
+}
+
+bool PTPDInterface::startArbitrator() {
+    // Once it runs, getDiagnostics() has it write over what a failure says here.
+    if (noteStart("PTP arbitrator", ptpArbitrator_->start())) return true;
+    reportStartFailed();
+    return false;
+}
+
+bool PTPDInterface::noteStart(const char* what, bool started) {
+    if (!started && !startFailed_) {
+        std::cerr << "[PTPDInterface] Failed to start " << what << " on " << interfaceName_
+                  << " — using the local clock, and trying again every "
+                  << std::chrono::duration<double>(startRetryPause_).count() << " s" << '\n';
+    }
+    if (started) {
+        std::cout << "[PTPDInterface] " << what << " started on " << interfaceName_
+                  << " domain=" << domain_ << '\n';
+    }
+    startFailed_ = !started;
+    return started;
 }
 
 bool PTPDInterface::startSlave() {
     // Before it starts: from then on it is the one that writes.
     clearLock();
-    if (!ptpSlave_->start()) {
-        if (!slaveStartFailed_) {
-            std::cerr << "[PTPDInterface] Failed to start PTP slave on " << interfaceName_
-                      << " — using the local clock, and trying again every "
-                      << kSlavePause.count() << " s" << '\n';
-        }
-        slaveStartFailed_ = true;
-        return false;
-    }
-    slaveStartFailed_ = false;
+    if (!noteStart("PTP slave", ptpSlave_->start())) return false;
     source_.store(Source::Slave);
-    std::cout << "[PTPDInterface] PTP slave started on "
-              << interfaceName_ << " domain=" << domain_ << '\n';
     return true;
 }
 
@@ -221,12 +231,12 @@ void PTPDInterface::serviceLoop() {
             stopSlave();
             source_.store(Source::Daemon);
             taken.reset();
-            slaveDue = now + kSlavePause;
+            slaveDue = now + kDaemonLockGrace;
             std::cout << "[PTPDInterface] Reading PTP status from " << servicePath_ << '\n';
         }
 
         if (source_.load() == Source::Daemon) {
-            if (locked) slaveDue = now + kSlavePause;
+            if (locked) slaveDue = now + kDaemonLockGrace;
             const uint32_t sequence = status.sequence;
             if (taken != sequence) {
                 taken = sequence;
@@ -247,7 +257,7 @@ void PTPDInterface::serviceLoop() {
         }
 
         if (source_.load() != Source::Slave && now >= slaveDue) {
-            slaveDue = now + kSlavePause;
+            slaveDue = now + startRetryPause_;
             if (!startSlave() && source_.load() == Source::None) reportStartFailed();
         }
         std::this_thread::sleep_for(
@@ -262,13 +272,14 @@ void PTPDInterface::stop() {
 
     running_ = false;
 
+    serviceRunning_.store(false);
+    if (serviceThread_.joinable()) serviceThread_.join();
     if (serviceClient_) {
-        serviceRunning_.store(false);
-        if (serviceThread_.joinable()) serviceThread_.join();
         serviceClient_->stop();
         stopSlave();
         source_.store(Source::None);
     } else if (ptpArbitrator_) {
+        arbitratorRetry_.reset();   // before, or it would start it again
         ptpArbitrator_->stop();
     }
 
@@ -283,7 +294,7 @@ PTPState& PTPDInterface::getState() {
 
 PTPDiagnostics PTPDInterface::getDiagnostics() {
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    if (ptpArbitrator_ && !stubMode_) {
+    if (ptpArbitrator_ && ptpArbitrator_->isRunning()) {
         ptpArbitrator_->updateDiagnostics(diagnostics_);
     } else if (source_.load() == Source::Slave) {
         ptpSlave_->updateDiagnostics(diagnostics_);
@@ -325,13 +336,9 @@ void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     diagnostics_.lastMessageTime = std::chrono::steady_clock::now();
 }
 
-void PTPDInterface::reportStartFailed() {
-    clearLock();
-    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (PTP START FAILED)";
-}
+void PTPDInterface::reportStartFailed() { clearLock("STUB-LOCAL-CLOCK (PTP START FAILED)"); }
 
-void PTPDInterface::clearLock() {
+void PTPDInterface::clearLock(const char* master) {
     state_.offset.clear();
     state_.frequencyDrift.store(0.0);
     state_.clockClass.store(kPtpClockClassNoMaster);
@@ -343,7 +350,7 @@ void PTPDInterface::clearLock() {
     diagnostics_.offsetStdDev.reset();
     diagnostics_.offsetNs = 0;
     diagnostics_.frequencyOffset = 0.0;
-    diagnostics_.masterClockID.clear();
+    diagnostics_.masterClockID = master;
     diagnostics_.clockClass = kPtpClockClassNoMaster;
     diagnostics_.clockAccuracy = kPtpClockAccuracyUnknown;
 }

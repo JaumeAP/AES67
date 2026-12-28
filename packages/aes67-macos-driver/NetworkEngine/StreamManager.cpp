@@ -17,60 +17,160 @@
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
+#include <set>
 
 namespace AES67 {
 
+namespace {
+
+class HostClocks : public DomainClocks {
+public:
+    void start(int domain) override { clocks_.getClockForDomain(domain); }   // creates it as well
+    void stop(int domain) override { clocks_.removeClock(domain); }
+    PTPDiagnostics diagnostics(int domain) const override { return clocks_.getDiagnostics(domain); }
+    void setEnabled(bool enabled) override { clocks_.setPTPEnabled(enabled); }
+    std::optional<uint64_t> lockedTime(int domain) const override {
+        return clocks_.getLockedTimeForDomain(domain);
+    }
+
+private:
+    PTPClockManager& clocks_ = PTPClockManager::getInstance();
+};
+
+DomainClocks& clocksOfThisHost() {
+    static HostClocks clocks;
+    return clocks;
+}
+
+} // namespace
+
 StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels)
+    : StreamManager(inputChannels, outputChannels, clocksOfThisHost())
+{
+}
+
+StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
+                             DomainClocks& clocks, std::unique_ptr<StreamConfigManager> saved,
+                             std::chrono::milliseconds lockCheckInterval)
     : inputChannels_(inputChannels)
     , outputChannels_(outputChannels)
-    , configManager_(std::make_unique<StreamConfigManager>())
+    , clocks_(clocks)
+    , configManager_(std::move(saved))
+    , lockWatch_([this] { return startLockedStreams(); }, lockCheckInterval)
 {
 }
 
 PTPDiagnostics StreamManager::getPTPDiagnostics(int domain) {
     // Reports whatever is actually running — which, unless setPTPEnabled(true)
     // has been called, is nothing, and the disconnected defaults are the
-    // honest answer. This manager holds no clock of its own: they are owned
-    // by PTPClockManager's singleton, keyed by domain, because several
-    // streams on the same domain must share one clock rather than each
-    // starting its own.
-    return PTPClockManager::getInstance().getDiagnostics(domain);
+    // honest answer. This manager holds no clock of its own: there is one for
+    // each domain of this host, because several streams on the same domain
+    // must share one clock rather than each starting its own.
+    return clocks_.diagnostics(domain);
 }
 
 void StreamManager::setPTPEnabled(bool enabled) {
-    ptpEnabled_.store(enabled, std::memory_order_relaxed);
-    PTPClockManager::getInstance().setPTPEnabled(enabled);
-
-    if (enabled) {
-        // Start clocks for the domains already in use, so enabling PTP
-        // after streams exist behaves the same as enabling it before.
-        std::vector<int> domains;
-        {
-            std::lock_guard<std::mutex> lock(streamsMutex_);
-            for (const auto& [id, managed] : streams_) {
-                domains.push_back(managed.sdp.ptpDomain);
-            }
-        }
-        for (int domain : domains) {
-            ensurePTPClockForDomain(domain);
-        }
+    {
+        const std::lock_guard<std::mutex> settling(clocksMutex_);
+        clocks_.setEnabled(enabled);
     }
+    // Clocks for the domains already in use, so enabling PTP after streams
+    // exist behaves the same as enabling it before.
+    settleClocks();
     AES67_LOGF("StreamManager: PTP %s", enabled ? "enabled" : "disabled");
 }
 
-void StreamManager::ensurePTPClockForDomain(int domain) {
-    if (!ptpEnabled_.load(std::memory_order_relaxed)) return;
-    if (domain < 0) return; // -1 is SDP's "no PTP on this stream"
+void StreamManager::settleClocks() {
+    // One at a time: StreamClocks::need() asks for that.
+    const std::lock_guard<std::mutex> settling(clocksMutex_);
+    std::set<int> domains;
+    bool waiting = false;
+    {
+        const std::lock_guard<std::mutex> lock(streamsMutex_);
+        for (const auto& [id, managed] : streams_) {
+            domains.insert(managed.sdp.ptpDomain);
+            waiting = waiting || managed.info.state == StreamState::WaitingForLock;
+        }
+    }
+    clocks_.need(domains);
+    if (waiting) lockWatch_.wake();
+}
 
-    // getClockForDomain() creates and starts the clock if this domain
-    // doesn't have one yet, and returns the existing one otherwise — so
-    // calling it per stream is safe and is what makes streams on the same
-    // domain share a single clock.
-    PTPClockManager::getInstance().getClockForDomain(domain);
-    AES67_LOGF("StreamManager: PTP clock active for domain %d", domain);
+void StreamManager::askForLock(ManagedStream& managed) {
+    if (clocks_.admits(managed.sdp.ptpDomain)) {
+        managed.info.state = StreamState::Idle;
+        return;
+    }
+    managed.info.state = StreamState::WaitingForLock;
+    AES67_LOGF("StreamManager: '%s' waits for the PTP clock of domain %d to lock",
+               managed.sdp.sessionName.c_str(), managed.sdp.ptpDomain);
+}
+
+bool StreamManager::startIfDue(ManagedStream& managed) {
+    if (managed.info.state == StreamState::WaitingForLock) return true;
+    if (!ioActive_.load()) {
+        managed.info.state = StreamState::Idle;
+        return true;
+    }
+    const bool runs = managed.isTransmit ? managed.transmitter->start() : managed.receiver->start();
+    managed.info.state = runs ? StreamState::Running : StreamState::Failed;
+    return runs;
+}
+
+void StreamManager::stop(ManagedStream& managed) {
+    if (managed.receiver) managed.receiver->stop();
+    if (managed.transmitter) managed.transmitter->stop();
+    if (managed.info.state != StreamState::WaitingForLock) managed.info.state = StreamState::Idle;
+}
+
+void StreamManager::createEngine(ManagedStream& managed) {
+    // Both end in make_unique and either return an object or throw, so there is
+    // no null to test for.
+    if (managed.isTransmit) {
+        managed.transmitter = createTransmitter(managed.sdp, managed.mapping,
+                                                managed.networkInterface, managed.sourcePort);
+    } else {
+        managed.receiver = createReceiver(managed.sdp, managed.mapping, managed.jitterBufferDepth,
+                                          managed.networkInterface);
+    }
+}
+
+bool StreamManager::startLockedStreams() {
+    bool waiting = false;
+    // Nobody above this catches: it is the body of a thread.
+    try {
+        std::vector<StreamInfo> started;
+        {
+            std::lock_guard<std::mutex> lock(streamsMutex_);
+            for (auto& [id, managed] : streams_) {
+                if (managed.info.state != StreamState::WaitingForLock) continue;
+                if (!clocks_.admits(managed.sdp.ptpDomain)) {
+                    waiting = true;
+                    continue;
+                }
+                managed.info.state = StreamState::Idle;
+                startIfDue(managed);
+                const StreamState state = managed.info.state;
+                AES67_LOGF("StreamManager: the PTP clock of domain %d has locked; '%s' %s",
+                           managed.sdp.ptpDomain, managed.sdp.sessionName.c_str(),
+                           state == StreamState::Running ? "starts"
+                           : state == StreamState::Idle  ? "starts when the audio does"
+                               : "could not start, and is silent until audio restarts");
+                started.push_back(managed.info);
+            }
+        }
+        for (const StreamInfo& info : started) notifyStreamStatusChanged(info);   // see addNew
+    } catch (const std::exception& e) {
+        AES67_LOGF("StreamManager: looking at the streams that wait threw: %s", e.what());
+        return true;
+    }
+    return waiting;
 }
 
 StreamManager::~StreamManager() {
+    // Its thread uses everything below.
+    stopLockWatch();
+
     // The callbacks go first, before removeAllStreams() below raises one per
     // open stream. They are owned by whoever registered them -- AES67Device,
     // whose lambda reaches nodeRouter_ and nmosSyncMutex_, both declared after
@@ -80,9 +180,9 @@ StreamManager::~StreamManager() {
     // locked a destroyed std::mutex. Every teardown with a stream still open.
     // An object being destroyed has nothing useful to tell an observer, and
     // the try/catch below catches exceptions, not a use-after-free.
-    streamAddedCallback_ = nullptr;
-    streamRemovedCallback_ = nullptr;
-    streamStatusCallback_ = nullptr;
+    setStreamAddedCallback(nullptr);
+    setStreamRemovedCallback(nullptr);
+    setStreamStatusCallback(nullptr);
 
     // removeAllStreams() joins threads, closes sockets and touches containers,
     // any of which can throw. Letting that out of a destructor during unwinding
@@ -90,6 +190,8 @@ StreamManager::~StreamManager() {
     // exception is already plausible.
     try {
         removeAllStreams();
+        const std::lock_guard<std::mutex> settling(clocksMutex_);
+        clocks_.stopAll();
     } catch (const std::exception& e) {
         AES67_LOGF("StreamManager: teardown threw: %s", e.what());
     } catch (...) {
@@ -136,18 +238,62 @@ void describe(StreamInfo& info, const SDPSession& sdp) {
     info.ptp.domain = sdp.ptpDomain;
 }
 
+/// Whether two descriptions are, to whoever added them, one stream.
+bool isSameStream(const SDPSession& a, const SDPSession& b) {
+    return a.label() == b.label() && a.connectionAddress == b.connectionAddress &&
+           a.port == b.port && a.encoding == b.encoding && a.sampleRate == b.sampleRate &&
+           a.numChannels == b.numChannels;
+}
+
 } // namespace
 
-StreamID StreamManager::addStream(const SDPSession& sdp) {
+StreamID StreamManager::addStream(const SDPSession& sdp, std::string* errorOut) {
     // Auto-create channel mapping
     auto optMapping = mapper_.createDefaultMapping(sdp);
     if (!optMapping) {
-        AES67_LOGF("StreamManager::addStream: failed to create default mapping for '%s' (%u channels)",
-                   sdp.sessionName.c_str(), sdp.numChannels);
-        return StreamID::null();
+        return refused(sdp, "no " + std::to_string(sdp.numChannels) + " free device channels in a row",
+                       errorOut);
     }
 
-    return addStream(sdp, *optMapping);
+    return addStream(sdp, *optMapping, errorOut);
+}
+
+StreamID StreamManager::refused(const SDPSession& sdp, const std::string& why,
+                                std::string* errorOut) {
+    AES67_LOGF("StreamManager: '%s' (%s:%u) not added: %s", sdp.sessionName.c_str(),
+               sdp.connectionAddress.c_str(), sdp.port, why.c_str());
+    if (errorOut) *errorOut = why;
+    return StreamID::null();
+}
+
+std::string StreamManager::insertStream(ManagedStream managed) {
+    const StreamID id = managed.mapping.streamID;
+    if (streams_.count(id) != 0) return "another stream has its id";
+
+    createEngine(managed);
+    if (!mapper_.addMapping(managed.mapping)) {
+        return "its device channels are taken or do not exist";
+    }
+
+    // It starts now only if a Core Audio client has called StartIO and no lock
+    // is waited for. Otherwise setIOActive(true) or startLockedStreams() does it.
+    askForLock(managed);
+    if (!startIfDue(managed)) {
+        mapper_.removeMapping(id);
+        return "it could not open its socket";
+    }
+
+    managed.info.id = id;
+    describe(managed.info, managed.sdp);
+    managed.info.startTime = std::chrono::steady_clock::now();
+
+    // Counted toward the direction it is, which removeStream() takes it from:
+    // a sender counted as a receiver wrapped the other counter below zero.
+    (managed.isTransmit ? txChannelsInUse_ : rxChannelsInUse_)
+        .fetch_add(managed.sdp.numChannels, std::memory_order_relaxed);
+    adoptGrandmaster(managed.sdp.ptpMasterMAC);
+    streams_.emplace(id, std::move(managed));
+    return "";
 }
 
 std::string StreamManager::nameFor(const SDPSession& sdp) const {
@@ -162,79 +308,42 @@ std::string StreamManager::nameFor(const SDPSession& sdp) const {
     return name;
 }
 
-StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping) {
+StreamID StreamManager::addStream(const SDPSession& session, const ChannelMapping& mapping,
+                                  std::string* errorOut) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
-    SDPSession sdp = session;
-    sdp.sessionName = nameFor(session);
+    ManagedStream managed;
+    managed.sdp = session;
+    managed.sdp.sessionName = nameFor(session);
+    return addNew(std::move(managed), mapping, lock, errorOut);
+}
 
-    // Validate stream can be added
+StreamID StreamManager::addNew(ManagedStream managed, const ChannelMapping& mapping,
+                               std::unique_lock<std::mutex>& lock, std::string* errorOut) {
+    const SDPSession sdp = managed.sdp;
+
     std::string error;
-    if (!canAddStream(sdp, /*isTransmit=*/false, &error)) {
-        AES67_LOGF("StreamManager::addStream: validation failed for '%s': %s",
-                   sdp.sessionName.c_str(), error.c_str());
-        return StreamID::null();
-    }
-
-    // Generate unique stream ID
-    StreamID id = StreamID::generate();
-
-    // Check if stream already exists (shouldn't happen with UUIDs but be safe)
-    if (streams_.find(id) != streams_.end()) {
-        AES67_LOGF("StreamManager::addStream: duplicate stream ID for '%s'",
-                   sdp.sessionName.c_str());
-        return StreamID::null();
-    }
+    if (!canAddStream(sdp, managed.isTransmit, &error)) return refused(sdp, error, errorOut);
 
     // Create complete mapping with stream ID
-    ChannelMapping completeMapping = mapping;
-    completeMapping.streamID = id;
-    completeMapping.streamName = sdp.sessionName;
-    completeMapping.streamChannelCount = sdp.numChannels;
-    completeMapping.deviceChannelCount = sdp.numChannels;
+    const StreamID id = StreamID::generate();
+    managed.mapping = mapping;
+    managed.mapping.streamID = id;
+    managed.mapping.streamName = sdp.sessionName;
+    managed.mapping.streamChannelCount = sdp.numChannels;
+    managed.mapping.deviceChannelCount = sdp.numChannels;
 
-    // Add mapping to mapper
-    if (!mapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
-                   sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
-        return StreamID::null();
-    }
+    const bool isTransmit = managed.isTransmit;
+    error = insertStream(std::move(managed));
+    if (!error.empty()) return refused(sdp, error, errorOut);
 
-    // Create managed stream
-    ManagedStream managed;
-    managed.sdp = sdp;
-    managed.mapping = completeMapping;
-    managed.isTransmit = false;
-
-    // Create RTP receiver. createReceiver ends in make_unique and either
-    // returns an object or throws, so there is no null to test for.
-    managed.receiver = createReceiver(sdp, completeMapping);
-
-    // Only start receiver if IO is active (a Core Audio client has called StartIO).
-    // Otherwise the stream is created dormant and will be started by setIOActive(true).
-    if (ioActive_.load()) {
-        if (!managed.receiver->start()) {
-            AES67_LOGF("StreamManager::addStream: failed to start RTP receiver for '%s' (%s:%u)",
-                       sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port);
-            mapper_.removeMapping(id);
-            return StreamID::null();
-        }
-    }
-
-    // Build stream info
-    managed.info.id = id;
-    describe(managed.info, sdp);
-
-    // State
-    managed.info.isActive = true;
-    managed.info.isConnected = false;
-    managed.info.startTime = std::chrono::steady_clock::now();
-
-    // Store stream
-    streams_[id] = std::move(managed);
-    rxChannelsInUse_.fetch_add(sdp.numChannels, std::memory_order_relaxed);
-    adoptGrandmaster(sdp.ptpMasterMAC);
-    ensurePTPClockForDomain(sdp.ptpDomain);
+    // One refused at the start and now added by hand: kept as well, it would be
+    // in the file twice, and once more after every start.
+    unloaded_.forgetIf([&](const UnloadedStream& kept) {
+        const SavedStream entry = StreamConfigManager::entryFromJSON(kept.text);
+        return entry.config && entry.config->isTransmit == isTransmit &&
+               isSameStream(entry.config->sdp, sdp);
+    });
 
     // Copy what the notification needs, then let the lock go BEFORE calling
     // out or touching the disk. A callback runs somebody else's code — the
@@ -242,9 +351,10 @@ StreamID StreamManager::addStream(const SDPSession& session, const ChannelMappin
     // object a question deadlocks on a mutex that is not recursive
     // (2026-09-04 audit). Writing the config file under the lock only added
     // disk latency to every caller.
-    const StreamInfo added = streams_[id].info;
+    const StreamInfo added = streams_.at(id).info;
     lock.unlock();
 
+    settleClocks();
     notifyStreamAdded(added);
     autoSaveIfEnabled();
 
@@ -288,7 +398,7 @@ StreamID StreamManager::importSDPURL(const std::string& url, std::string* errorO
         return StreamID::null();
     }
 
-    return addStream(*sdpSession);
+    return addStream(*sdpSession, errorOut);
 }
 
 bool StreamManager::removeStream(const StreamID& id) {
@@ -296,19 +406,18 @@ bool StreamManager::removeStream(const StreamID& id) {
 
     auto it = streams_.find(id);
     if (it == streams_.end()) {
-        return false;
+        // One that is only in the settings file is removed from there.
+        if (!unloaded_.forget(id)) return false;
+        lock.unlock();
+        autoSaveIfEnabled();
+        return true;
     }
 
     // Save info for callback before deletion
     StreamInfo info = it->second.info;
 
     // Stop receiver/transmitter
-    if (it->second.receiver) {
-        it->second.receiver->stop();
-    }
-    if (it->second.transmitter) {
-        it->second.transmitter->stop();
-    }
+    stop(it->second);
 
     // Remove from mapper
     mapper_.removeMapping(id);
@@ -324,7 +433,7 @@ bool StreamManager::removeStream(const StreamID& id) {
     // next stream — whatever grandmaster it names — sets the new one.
     recomputeActiveGrandmaster();
 
-    lock.unlock();   // see addStream: callbacks and disk go outside the lock
+    lock.unlock();   // see addNew: callbacks and disk go outside the lock
 
     notifyStreamRemoved(info);
     autoSaveIfEnabled();
@@ -340,12 +449,7 @@ void StreamManager::removeAllStreams() {
         // Stop all streams
         removed.reserve(streams_.size());
         for (auto& pair : streams_) {
-            if (pair.second.receiver) {
-                pair.second.receiver->stop();
-            }
-            if (pair.second.transmitter) {
-                pair.second.transmitter->stop();
-            }
+            stop(pair.second);
             removed.push_back(pair.second.info);
         }
 
@@ -373,80 +477,17 @@ StreamID StreamManager::createTxStream(
     uint16_t numChannels,
     const ChannelMapping& mapping,
     uint16_t sourcePort,
-    int dscp
+    int dscp,
+    std::string* errorOut
 ) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
-    // Build SDP session for transmit stream
-    SDPSession sdp = announcedTxSession(name, multicastIP, port, numChannels,
-                                        currentDeviceSampleRate_.load(), dscp);
-
-    // Validate
-    std::string error;
-    if (!canAddStream(sdp, /*isTransmit=*/true, &error)) {
-        AES67_LOGF("StreamManager::createTxStream: validation failed for '%s': %s",
-                   name.c_str(), error.c_str());
-        return StreamID::null();
-    }
-
-    // Generate stream ID
-    StreamID id = StreamID::generate();
-
-    // Create complete mapping with stream ID
-    ChannelMapping completeMapping = mapping;
-    completeMapping.streamID = id;
-    completeMapping.streamName = name;
-    completeMapping.streamChannelCount = numChannels;
-    completeMapping.deviceChannelCount = numChannels;
-
-    // Add mapping
-    if (!mapper_.addMapping(completeMapping)) {
-        AES67_LOGF("StreamManager::createTxStream: mapper rejected mapping for '%s' (devCh=%zu, count=%u)",
-                   name.c_str(), mapping.deviceChannelStart, numChannels);
-        return StreamID::null();
-    }
-
-    // Create managed stream
     ManagedStream managed;
-    managed.sdp = sdp;
-    managed.mapping = completeMapping;
+    managed.sdp = announcedTxSession(name, multicastIP, port, numChannels,
+                                     currentDeviceSampleRate_.load(), dscp);
     managed.isTransmit = true;
-
-    // Create RTP transmitter. Same as the receiver above: make_unique either
-    // returns an object or throws.
-    managed.transmitter = createTransmitter(sdp, completeMapping, /*networkInterface=*/"", sourcePort);
     managed.sourcePort = sourcePort;
-
-    // Only start transmitter if IO is active (a Core Audio client has called StartIO).
-    // Otherwise the stream is created dormant and will be started by setIOActive(true).
-    if (ioActive_.load()) {
-        if (!managed.transmitter->start()) {
-            AES67_LOGF("StreamManager::createTxStream: failed to start RTP transmitter for '%s' (%s:%u)",
-                       name.c_str(), multicastIP.c_str(), port);
-            mapper_.removeMapping(id);
-            return StreamID::null();
-        }
-    }
-
-    // Build stream info
-    managed.info.id = id;
-    describe(managed.info, sdp);
-    managed.info.isActive = true;
-    managed.info.startTime = std::chrono::steady_clock::now();
-
-    // Store stream
-    streams_[id] = std::move(managed);
-    txChannelsInUse_.fetch_add(numChannels, std::memory_order_relaxed);
-    adoptGrandmaster(sdp.ptpMasterMAC);
-    ensurePTPClockForDomain(sdp.ptpDomain);
-
-    const StreamInfo added = streams_[id].info;
-    lock.unlock();   // see addStream
-
-    notifyStreamAdded(added);
-    autoSaveIfEnabled();
-
-    return id;
+    return addNew(std::move(managed), mapping, lock, errorOut);
 }
 
 namespace {
@@ -646,48 +687,28 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
         return false;
     }
 
-    // Update mapper
-    const ChannelMapping oldMapping = it->second.mapping;
+    ManagedStream& managed = it->second;
     ChannelMapping completeMapping = newMapping;
     completeMapping.streamID = id;
-    completeMapping.streamName = it->second.mapping.streamName;
-    completeMapping.streamChannelCount = it->second.sdp.numChannels;
+    completeMapping.streamName = managed.mapping.streamName;
+    completeMapping.streamChannelCount = managed.sdp.numChannels;
 
-    if (!mapper_.updateMapping(completeMapping)) {
+    // Whatever refuses it does so before anything has changed.
+    if (!mappingFitsDevice(completeMapping, managed.sdp.numChannels) ||
+        !mapper_.updateMapping(completeMapping)) {
         return false;
     }
 
-    // Update receiver/transmitter before committing anything the caller can
-    // read back: mapper_.updateMapping() above already replaced this
-    // stream's entry in the mapper's own bookkeeping, and if the RTP
-    // object's own updateMapping refuses the same mapping, that commit has
-    // to be undone rather than left standing while it->second.mapping still
-    // names the mapping the live receiver or transmitter is actually
-    // running under -- StreamManager's records and the RTP object's own
-    // state disagreeing, with the false return the only sign anything went
-    // wrong.
-    bool updated = false;
-    if (it->second.receiver) {
-        updated = it->second.receiver->updateMapping(completeMapping);
-    } else if (it->second.transmitter) {
-        updated = it->second.transmitter->updateMapping(completeMapping);
-    }
+    // One that cannot start again has its new mapping all the same, and its
+    // state says that it failed.
+    stop(managed);
+    if (managed.receiver) managed.receiver->setMapping(completeMapping);
+    if (managed.transmitter) managed.transmitter->setMapping(completeMapping);
+    managed.mapping = completeMapping;
+    startIfDue(managed);
 
-    if (!updated) {
-        // oldMapping was accepted once already, so this call is expected to
-        // succeed; if it somehow does not, the mapper's bookkeeping is left
-        // pointing at a mapping neither RTP object is running, which is the
-        // pre-existing failure mode this restores rather than worsens.
-        mapper_.updateMapping(oldMapping);
-        return false;
-    }
-
-    // Only now: the mapper and the RTP object agree, so this is safe to hand
-    // back to whoever reads it->second.mapping next.
-    it->second.mapping = completeMapping;
-
-    const StreamInfo changed = it->second.info;
-    lock.unlock();   // see addStream
+    const StreamInfo changed = managed.info;
+    lock.unlock();   // see addNew
 
     notifyStreamStatusChanged(changed);
     autoSaveIfEnabled();
@@ -712,14 +733,10 @@ std::vector<ChannelMapping> StreamManager::getAllMappings() const {
 std::vector<StreamInfo> StreamManager::getActiveStreams() const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
-    std::vector<StreamInfo> activeStreams;
-    for (const auto& pair : streams_) {
-        if (pair.second.info.isActive) {
-            activeStreams.push_back(pair.second.info);
-        }
-    }
-
-    return activeStreams;
+    std::vector<StreamInfo> streams;
+    streams.reserve(streams_.size());
+    for (const auto& pair : streams_) streams.push_back(pair.second.info);
+    return streams;
 }
 
 std::vector<SDPSession> StreamManager::getTransmitSessions() const {
@@ -787,7 +804,8 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
         }
     }
 
-    for (const StreamInfo& info : moved) notifyStreamStatusChanged(info);   // see addStream
+    if (!moved.empty()) settleClocks();
+    for (const StreamInfo& info : moved) notifyStreamStatusChanged(info);   // see addNew
     if (!moved.empty()) autoSaveIfEnabled();
     return moved.size();
 }
@@ -800,11 +818,81 @@ bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& w
     if (!moveReceiver(id, it->second, wanted)) return false;
 
     const StreamInfo changed = it->second.info;
-    lock.unlock();   // see addStream
+    lock.unlock();   // see addNew
 
+    settleClocks();
     notifyStreamStatusChanged(changed);
     autoSaveIfEnabled();
     return true;
+}
+
+bool StreamManager::repointTransmitStream(const StreamID& id, const std::string& address,
+                                          uint16_t port, std::string* errorOut) {
+    std::unique_lock<std::mutex> lock(streamsMutex_);
+    const auto refuse = [&](const std::string& why) {
+        AES67_LOGF("StreamManager: sender not re-addressed to %s:%u: %s", address.c_str(), port,
+                   why.c_str());
+        if (errorOut) *errorOut = why;
+        return false;
+    };
+
+    const auto it = streams_.find(id);
+    if (it == streams_.end() || !it->second.isTransmit) return refuse("there is no such sender");
+    ManagedStream& managed = it->second;
+
+    SDPSession sdp = managed.sdp;
+    sdp.setDestination(address);
+    sdp.port = port;
+    if (sameTransport(managed.sdp, sdp)) return true;
+    ++sdp.sessionVersion;  // the same session, changed (RFC 4566 sec 5.2)
+
+    std::string error;
+    if (!canCarry(sdp, /*isTransmit=*/true, &error, &id)) return refuse(error);
+    error = replaceEngine(managed, sdp, managed.networkInterface);
+    if (!error.empty()) return refuse(error);
+
+    const StreamInfo changed = managed.info;
+    lock.unlock();   // see addNew
+
+    AES67_LOGF("StreamManager: sender '%s' re-addressed to %s:%u", changed.name.c_str(),
+               address.c_str(), port);
+    notifyStreamStatusChanged(changed);
+    autoSaveIfEnabled();
+    return true;
+}
+
+std::string StreamManager::replaceEngine(ManagedStream& managed, const SDPSession& sdp,
+                                         const std::string& interfaceIP) {
+    ManagedStream next;
+    next.sdp = sdp;
+    next.mapping = managed.mapping;
+    next.info = managed.info;
+    next.isTransmit = managed.isTransmit;
+    next.sourcePort = managed.sourcePort;
+    next.jitterBufferDepth = managed.jitterBufferDepth;
+    next.networkInterface = interfaceIP;
+    next.networkInterfaceSetting = managed.networkInterfaceSetting;
+    createEngine(next);
+
+    // One that has its audio keeps it while it stays on its clock, locked or
+    // not; on another it waits, as a new stream does.
+    if (managed.info.state == StreamState::WaitingForLock ||
+        sdp.ptpDomain != managed.sdp.ptpDomain) {
+        askForLock(next);
+    }
+
+    // The old one first: a ring has one writer, and a source port one socket.
+    stop(managed);
+    if (!startIfDue(next)) {
+        const bool back = startIfDue(managed);
+        return "could not open a socket for " + sdp.connectionAddress + ":" +
+               std::to_string(sdp.port) +
+               (back ? "; it stays where it was"
+                     : ", nor again where it was, so it is silent until audio restarts");
+    }
+    describe(next.info, sdp);
+    managed = std::move(next);
+    return "";
 }
 
 bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp) {
@@ -830,10 +918,18 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
                       std::to_string(sdp.numChannels) + " (needs manual re-map)");
     }
 
-    if (!sameTransport(managed.sdp, sdp)) {
-        std::string error;
-        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) return refuse(error);
+    const bool moves = !sameTransport(managed.sdp, sdp);
+    const int domainBefore = managed.sdp.ptpDomain;
+    const bool changesClock = sdp.ptpDomain != domainBefore;
+    std::string error;
+    if ((moves || changesClock) && !canCarry(sdp, /*isTransmit=*/false, &error, &id)) {
+        return refuse(error);
+    }
 
+    // On another clock that lets it, one that has its audio goes on as it is:
+    // it takes the same packets.
+    const bool waits = managed.info.state == StreamState::WaitingForLock;
+    if (moves || (changesClock && (waits || !clocks_.admits(sdp.ptpDomain)))) {
         // The address of the interface, again: it may have another one by now.
         // Only what a file asked for; a stream added here listens on them all.
         std::string interfaceIP = managed.networkInterface;
@@ -843,25 +939,17 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
             if (!now.empty()) interfaceIP = now;
         }
 
-        auto receiver = createReceiver(sdp, managed.mapping, managed.jitterBufferDepth, interfaceIP);
-        if (ioActive_.load()) {
-            // The old one first: both write to the same rings, and a ring has
-            // one writer.
-            managed.receiver->stop();
-            if (!receiver->start()) {
-                const bool back = managed.receiver->start();
-                return refuse("could not listen at " + sdp.connectionAddress + ":" +
-                              std::to_string(sdp.port) +
-                              (back ? "; it stays where it was"
-                                    : ", nor again where it was, so it is silent until "
-                                      "audio restarts"));
-            }
-        }
-        managed.receiver = std::move(receiver);
-        managed.networkInterface = interfaceIP;
+        error = replaceEngine(managed, sdp, interfaceIP);
+        if (!error.empty()) return refuse(error);
+    }
+    if (moves) {
         AES67_LOGF("StreamManager: sink '%s' re-pointed to %s:%u (%s %u ch @ %u Hz)",
                    sdp.sessionName.c_str(), sdp.connectionAddress.c_str(), sdp.port,
                    sdp.encoding.c_str(), sdp.numChannels, sdp.sampleRate);
+    }
+    if (changesClock) {
+        AES67_LOGF("StreamManager: sink '%s' goes from PTP domain %d to %d",
+                   sdp.sessionName.c_str(), domainBefore, sdp.ptpDomain);
     }
 
     // Also when it already listened there: whose stream it is may have changed,
@@ -871,7 +959,6 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
     managed.refusedMove.clear();
     describe(managed.info, sdp);
     recomputeActiveGrandmaster();
-    ensurePTPClockForDomain(sdp.ptpDomain);
     return true;
 }
 
@@ -1031,24 +1118,9 @@ bool StreamManager::canCarry(const SDPSession& sdp, bool isTransmit, std::string
         }
     }
 
-    // PTP lock, when the installation has asked for it. The AES67 Linux
-    // daemon makes this unconditional ("audio operations require the PTP
-    // slave to achieve locked status"); here it is opt-in, because this
-    // driver has carried audio without any PTP at all and switching it on
-    // by default could only ever take audio away from a working system.
-    if (requirePTPLock_.load(std::memory_order_relaxed) &&
-        ptpEnabled_.load(std::memory_order_relaxed) &&
-        sdp.ptpDomain >= 0) {
-        const auto diag = PTPClockManager::getInstance().getDiagnostics(sdp.ptpDomain);
-        if (!diag.isLocked) {
-            if (errorOut) {
-                *errorOut = "PTP clock for domain " + std::to_string(sdp.ptpDomain) +
-                            " is not locked yet — this installation is set to require lock "
-                            "before carrying audio";
-            }
-            return false;
-        }
-    }
+    // The PTP lock is not asked here. The clock of a domain runs because a
+    // stream needs it, so a stream refused for want of the lock would never
+    // see it come: it is taken, and waits (askForLock).
 
     // Reference clock last: everything above is about whether the stream
     // is well-formed for this profile; this is about whether it can share
@@ -1097,24 +1169,10 @@ void StreamManager::setIOActive(bool active) {
 
     if (active) {
         AES67_LOGF("StreamManager::setIOActive: Starting %zu stream(s)", streams_.size());
-        for (auto& [id, managed] : streams_) {
-            if (managed.receiver) {
-                managed.receiver->start();
-            }
-            if (managed.transmitter) {
-                managed.transmitter->start();
-            }
-        }
+        for (auto& [id, managed] : streams_) startIfDue(managed);
     } else {
         AES67_LOGF("StreamManager::setIOActive: Stopping %zu stream(s)", streams_.size());
-        for (auto& [id, managed] : streams_) {
-            if (managed.receiver) {
-                managed.receiver->stop();
-            }
-            if (managed.transmitter) {
-                managed.transmitter->stop();
-            }
-        }
+        for (auto& [id, managed] : streams_) stop(managed);
     }
 }
 
@@ -1219,8 +1277,10 @@ bool StreamManager::validateNetworkConfig(const SDPSession& sdp, std::string* er
         return false;
     }
 
-    // Check for valid multicast range (239.x.x.x for AES67)
-    if (sdp.connectionAddress.substr(0, 4) != "239.") {
+    // Check for valid multicast range (239.x.x.x for AES67), and that it is an
+    // address: the socket would take 239.1.1.999 for the broadcast one.
+    if (sdp.connectionAddress.substr(0, 4) != "239." ||
+        !SDPFields::isIPv4Literal(sdp.connectionAddress)) {
         if (errorOut) {
             *errorOut = "Invalid multicast IP: " + sdp.connectionAddress +
                        " (AES67 requires 239.x.x.x)";
@@ -1292,172 +1352,97 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     // the moment there is one and it is locked.
     return std::make_unique<RTPTransmitter>(
         sdp, mapping, outputChannels_, networkInterface, sourcePort, effectiveDscp,
-        [domain = sdp.ptpDomain, &clocks = PTPClockManager::getInstance()] {
-            return clocks.getLockedTimeForDomain(domain);
-        });
+        clocks_.referenceFor(sdp.ptpDomain));
 }
 
 //
 // Callback Invocation
 //
 
-void StreamManager::notifyStreamAdded(const StreamInfo& info) {
-    if (streamAddedCallback_) {
-        streamAddedCallback_(info);
+void StreamManager::notify(const StreamCallback& which, const StreamInfo& info) {
+    StreamCallback callback;
+    {
+        const std::lock_guard<std::mutex> lock(callbacksMutex_);
+        callback = which;
     }
+    if (callback) callback(info);
 }
 
+void StreamManager::notifyStreamAdded(const StreamInfo& info) { notify(streamAddedCallback_, info); }
+
 void StreamManager::notifyStreamRemoved(const StreamInfo& info) {
-    if (streamRemovedCallback_) {
-        streamRemovedCallback_(info);
-    }
+    notify(streamRemovedCallback_, info);
 }
 
 void StreamManager::notifyStreamStatusChanged(const StreamInfo& info) {
-    if (streamStatusCallback_) {
-        streamStatusCallback_(info);
-    }
+    notify(streamStatusCallback_, info);
 }
 
 //
 // Configuration Persistence
 //
 
-bool StreamManager::loadSavedStreams() {
+SavedStatus StreamManager::loadSavedStreams() {
     // Every stream restored here is announced after the lock goes, for the
-    // reason addStream records: a callback is somebody else's code.
+    // reason addNew records: a callback is somebody else's code.
     std::vector<StreamInfo> restored;
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
-    // Load configurations from disk
-    auto configs = configManager_->loadConfig();
-    if (!configs) {
-        AES67_LOG("StreamManager: No saved stream configurations found");
-        return false;
+    unloaded_.clear();
+    const SavedStreams saved = configManager_->load();
+    for (const SavedStream& entry : saved.entries) {
+        const std::string why = loadSavedStream(entry);
+        if (why.empty()) {
+            restored.push_back(streams_.at(entry.config->mapping.streamID).info);
+            continue;
+        }
+        // It stays in the file: the next save writes it back.
+        unloaded_.keep(entry.text, why);
+        AES67_LOGF("StreamManager: Saved stream '%s' not loaded, and kept in the file: %s",
+                   unloaded_.all().back().name.c_str(), why.c_str());
     }
-
-    AES67_LOGF("StreamManager: Loading %zu saved stream configurations", configs->size());
-
-    // Add each saved stream
-    int loadedCount = 0;
-    int failedCount = 0;
-
-    for (auto& config : *configs) {
-        // Skip disabled streams
-        if (!config.enabled) {
-            AES67_LOGF("StreamManager: Skipping disabled stream: %s", config.sdp.sessionName.c_str());
-            continue;
-        }
-
-        // Validate config
-        if (!config.isValid()) {
-            AES67_LOGF("StreamManager: Invalid stream config: %s", config.sdp.sessionName.c_str());
-            failedCount++;
-            continue;
-        }
-
-        // Check if stream can be added (validate sample rate, channels, etc.)
-        // loadSavedStreams() only ever restores RX streams.
-        std::string error;
-        if (!canAddStream(config.sdp, /*isTransmit=*/false, &error)) {
-            AES67_LOGF("StreamManager: Cannot add stream '%s': %s",
-                      config.sdp.sessionName.c_str(), error.c_str());
-            failedCount++;
-            continue;
-        }
-
-        // A file from before addStream() named these has the session's "-".
-        if (!config.isTransmit && !config.sdp.isNamed()) {
-            config.sdp.sessionName = nameFor(config.sdp);
-            config.mapping.streamName = config.sdp.sessionName;
-        }
-
-        // Generate new StreamID (use the one from saved mapping)
-        StreamID id = config.mapping.streamID;
-
-        // Check if stream already exists
-        if (streams_.find(id) != streams_.end()) {
-            AES67_LOGF("StreamManager: Stream already exists: %s", config.sdp.sessionName.c_str());
-            failedCount++;
-            continue;
-        }
-
-        // Add mapping to mapper
-        if (!mapper_.addMapping(config.mapping)) {
-            AES67_LOGF("StreamManager: Failed to add mapping for stream: %s",
-                      config.sdp.sessionName.c_str());
-            failedCount++;
-            continue;
-        }
-
-        // Create managed stream
-        ManagedStream managed;
-        managed.sdp = config.sdp;
-        managed.mapping = config.mapping;
-        // What the file says the stream is, not what its announcement says it
-        // looks like from the outside: a sender announces a=recvonly, so the
-        // direction read every transmit stream back as a receiver.
-        managed.isTransmit = config.isTransmit;
-        managed.jitterBufferDepth = config.jitterBufferDepth;
-        managed.networkInterface = config.networkInterface;
-        managed.networkInterfaceSetting = config.networkInterfaceSetting.value_or("");
-
-        // Create RTP receiver or transmitter (only start if IO is active)
-        if (managed.isTransmit) {
-            managed.transmitter = createTransmitter(config.sdp, config.mapping, config.networkInterface);
-            if (ioActive_.load() && !managed.transmitter->start()) {
-                mapper_.removeMapping(id);
-                failedCount++;
-                continue;
-            }
-        } else {
-            managed.receiver = createReceiver(config.sdp, config.mapping, config.jitterBufferDepth, config.networkInterface);
-            if (ioActive_.load() && !managed.receiver->start()) {
-                mapper_.removeMapping(id);
-                failedCount++;
-                continue;
-            }
-        }
-
-        // Build stream info (same as in addStream)
-        managed.info.id = id;
-        describe(managed.info, config.sdp);
-        managed.info.isActive = true;
-        managed.info.isConnected = false;
-        managed.info.startTime = std::chrono::steady_clock::now();
-
-        // Count it toward the direction it actually is. A persisted
-        // sendonly/sendrecv stream is restored as a TX transmitter above,
-        // so it belongs in the TX total; counting every restored stream as
-        // RX (as this once did) meant removeStream() later decremented
-        // txChannelsInUse_ for a stream that was never added to it, wrapping
-        // the unsigned counter and jamming the TX cap.
-        const bool restoredIsTransmit = managed.isTransmit;
-
-        // Store stream
-        streams_[id] = std::move(managed);
-        (restoredIsTransmit ? txChannelsInUse_ : rxChannelsInUse_)
-            .fetch_add(config.sdp.numChannels, std::memory_order_relaxed);
-        adoptGrandmaster(config.sdp.ptpMasterMAC);
-        ensurePTPClockForDomain(config.sdp.ptpDomain);
-
-        restored.push_back(streams_[id].info);
-
-        loadedCount++;
-        AES67_LOGF("StreamManager: Loaded stream: %s (%s)",
-                  config.sdp.sessionName.c_str(),
-                  id.toString().c_str());
-    }
-
-    AES67_LOGF("StreamManager: Loaded %d streams successfully, %d failed",
-              loadedCount, failedCount);
+    AES67_LOGF("StreamManager: Loaded %zu streams, and %zu not",
+              restored.size(), unloaded_.all().size());
 
     lock.unlock();
+    settleClocks();
     for (const StreamInfo& info : restored) {
         notifyStreamAdded(info);
     }
 
-    return loadedCount > 0;
+    return saved.status;
+}
+
+std::string StreamManager::loadSavedStream(const SavedStream& entry) {
+    // Validated as it was read
+    if (!entry.config) return "it cannot be read";
+    const PersistedStreamConfig& config = *entry.config;
+    if (!config.enabled) return "it is disabled";
+
+    std::string error;
+    if (!canAddStream(config.sdp, config.isTransmit, &error)) return error;
+
+    ManagedStream managed;
+    managed.sdp = config.sdp;
+    managed.mapping = config.mapping;
+    // A file from before addStream() named these has the session's "-".
+    if (!config.isTransmit && !config.sdp.isNamed()) {
+        managed.sdp.sessionName = nameFor(config.sdp);
+        managed.mapping.streamName = managed.sdp.sessionName;
+    }
+    // What the file says the stream is, not what its announcement says it
+    // looks like from the outside: a sender announces a=recvonly, so the
+    // direction read every transmit stream back as a receiver.
+    managed.isTransmit = config.isTransmit;
+    managed.jitterBufferDepth = config.jitterBufferDepth;
+    managed.networkInterface = config.networkInterface;
+    managed.networkInterfaceSetting = config.networkInterfaceSetting.value_or("");
+    return insertStream(std::move(managed));
+}
+
+std::vector<UnloadedStream> StreamManager::getUnloadedStreams() const {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    return unloaded_.all();
 }
 
 bool StreamManager::saveAllStreams() {
@@ -1489,8 +1474,13 @@ bool StreamManager::saveAllStreamsInternal() {
         configs.push_back(config);
     }
 
+    // What the file has besides them, as it has it.
+    std::vector<std::string> kept;
+    kept.reserve(unloaded_.all().size());
+    for (const UnloadedStream& stream : unloaded_.all()) kept.push_back(stream.text);
+
     // Save to disk
-    bool success = configManager_->saveConfig(configs);
+    bool success = configManager_->saveConfig(configs, kept);
 
     if (success) {
         AES67_LOGF("StreamManager: Saved %zu stream configurations to disk", configs.size());
@@ -1502,10 +1492,10 @@ bool StreamManager::saveAllStreamsInternal() {
 }
 
 void StreamManager::autoSaveIfEnabled() {
-    // Every real caller (addStream/removeStream/createTxStream/
-    // updateMapping/repointReceiveStream/
+    // Every real caller (addNew/removeStream/
+    // updateMapping/repointReceiveStream/repointTransmitStream/
     // updateReceiveStreamsFromAnnouncement) lets streamsMutex_ go before
-    // reaching this -- "see addStream" at each call site -- specifically so a callback and
+    // reaching this -- "see addNew" at each call site -- specifically so a callback and
     // the disk write happen outside the lock. This used to assume the
     // opposite ("we're already holding streamsMutex_") and called
     // saveAllStreamsInternal(), which iterates streams_ with no lock of its

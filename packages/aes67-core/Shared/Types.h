@@ -209,6 +209,14 @@ struct PTPConfig {
 // Stream Information
 // ============================================================================
 
+/// Whether a stream carries audio, and if not, why.
+enum class StreamState {
+    Idle,            ///< It would, and no application is using the device
+    WaitingForLock,  ///< The PTP clock of its domain has to lock first
+    Running,         ///< It receives or sends
+    Failed           ///< It could not start; tried again when the audio restarts
+};
+
 /// Complete description of an active or configured AES67 stream.
 struct StreamInfo {
     StreamID id;
@@ -242,8 +250,7 @@ struct StreamInfo {
     Statistics stats;
 
     // State
-    bool isActive{false};
-    bool isConnected{false};
+    StreamState state{StreamState::Idle};
     std::chrono::steady_clock::time_point startTime;
 
     bool isValid() const;

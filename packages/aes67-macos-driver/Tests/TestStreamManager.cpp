@@ -19,6 +19,7 @@
 #include "support/PortHolder.h"
 #include "support/SapPacket.h"
 #include "support/SdpFixture.h"
+#include "support/StillClocks.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -484,13 +485,9 @@ TEST_CASE("A Transmit Stream That Cannot Start Leaves No PTP Clock Running") {
 }
 
 TEST_CASE("A Refused Update Leaves The Stored Mapping Untouched") {
-    // updateMapping() used to commit the mapper's own bookkeeping and
-    // it->second.mapping before the receiver or transmitter's own
-    // updateMapping had a chance to refuse the same mapping -- so a refusal
-    // there left StreamManager's records naming a mapping neither RTP object
-    // was actually running under. This is the gate before that one: a
-    // mapping StreamChannelMapper itself refuses (declared with no channels
-    // at all) must not reach either commit.
+    // A mapping that is refused, here by StreamChannelMapper for having no
+    // channels at all, is refused before anything has changed: neither the
+    // mapper nor the stream may name one that nothing runs under.
     std::cout << "Test: a mapping the mapper refuses leaves getMapping() unchanged... ";
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
@@ -519,9 +516,8 @@ TEST_CASE("A Refused Update Leaves The Stored Mapping Untouched") {
 }
 
 TEST_CASE("An Accepted Update Commits To Both The Mapper And The Stream") {
-    // The happy path through the same reordering: mapper_, the receiver or
-    // transmitter, and it->second.mapping all have to agree once
-    // updateMapping() returns true.
+    // The mapper, the receiver or transmitter and the stream all have to
+    // agree once updateMapping() returns true.
     std::cout << "Test: a valid update is visible through getMapping() afterwards... ";
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
@@ -612,28 +608,34 @@ TEST_CASE("A Session Heard Over SAP Is Taken Or Refused By The PTP Domain It Sta
     const SDPSession onNone = listed("");
     const SDPSession onUnsaid = listed(clock + "\r\n");
 
-    TestSupport::ManagerFixture fixture;
+    TestSupport::StillClocks clocks(false);
+    auto in = makeRings(64);
+    auto out = makeRings(64);
+    StreamManager manager(in, out, clocks);
+    manager.setAutoSave(false);
     std::string why;
     SUBCASE("a profile that fixes the domain") {
-        fixture.manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
-        CHECK_FALSE(fixture.manager.canAddStream(onFive, false, &why));
+        manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
+        CHECK_FALSE(manager.canAddStream(onFive, false, &why));
         CHECK(why.find("PTP domain 5 not permitted") != std::string::npos);
         CHECK(why.find("fixed at 0") != std::string::npos);
     }
     SUBCASE("a profile that does not, and an installation that wants a lock") {
-        fixture.manager.setCompatibilityProfile(CompatibilityProfileKind::RAVENNA);
-        CHECK(fixture.manager.canAddStream(onFive, false, &why));
-        fixture.manager.setPTPEnabled(true);
-        fixture.manager.setRequirePTPLock(true);
-        CHECK_FALSE(fixture.manager.canAddStream(onFive, false, &why));
-        CHECK(why.find("PTP clock for domain 5 is not locked") != std::string::npos);
-        // One that states no domain waits for the lock of domain 0, as before.
-        CHECK_FALSE(fixture.manager.canAddStream(onNone, false, &why));
-        CHECK(why.find("PTP clock for domain 0 is not locked") != std::string::npos);
-        fixture.manager.setRequirePTPLock(false);
+        manager.setCompatibilityProfile(CompatibilityProfileKind::RAVENNA);
+        manager.setPTPEnabled(true);
+        manager.setRequirePTPLock(true);
+        // It is taken, and waits for the clock of the domain it states. One
+        // that states none waits for that of domain 0.
+        for (const auto& [session, domain] : {std::pair{onFive, 5}, std::pair{onNone, 0}}) {
+            CAPTURE(domain);
+            const StreamID id = manager.addStream(session, &why);
+            REQUIRE_FALSE(id.isNull());
+            CHECK(manager.getStreamInfo(id)->state == StreamState::WaitingForLock);
+            CHECK(manager.getStreamInfo(id)->ptp.domain == domain);
+        }
     }
-    CHECK(fixture.manager.canAddStream(onNone, false, &why));
-    CHECK(fixture.manager.canAddStream(onUnsaid, false, &why));
+    CHECK(manager.canAddStream(onNone, false, &why));
+    CHECK(manager.canAddStream(onUnsaid, false, &why));
 }
 
 TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {
@@ -744,6 +746,7 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
     StreamID created;
     {
         ManagerFixture fixture;
+        fixture.manager.loadSavedStreams();   // none: what comes next is saved
         ChannelMapping mapping = createTestMapping(2, 0);
         created = fixture.manager.createTxStream("Saved Sender", "239.69.3.3", 5004, 2, mapping);
         if (created.isNull()) {
@@ -757,7 +760,7 @@ TEST_CASE("A Transmit Stream Comes Back From Disk As A Transmitter") {
     {
         ManagerFixture restored;
         restored.manager.setAutoSave(false);
-        REQUIRE(restored.manager.loadSavedStreams());
+        REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
 
         // The whole point: on the transmit side, and only there.
         const std::vector<SDPSession> transmitting = restored.manager.getTransmitSessions();
@@ -875,11 +878,11 @@ TEST_CASE("A Nameless Stream Saved Before It Had A Name Is Given One") {
         mapping.streamName = "-";
         configs.push_back(StreamConfigManager::createConfig(saved, mapping));
     }
-    REQUIRE(StreamConfigManager().saveConfig(configs));
+    file.write(StreamConfigManager::toJSON(configs));
 
     ManagerFixture restored;
     restored.manager.setAutoSave(false);
-    REQUIRE(restored.manager.loadSavedStreams());
+    REQUIRE(restored.manager.loadSavedStreams() == SavedStatus::Read);
 
     // Two were saved at one address, and they are still two.
     std::set<std::string> names;

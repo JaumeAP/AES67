@@ -32,6 +32,7 @@
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/RTP/SenderTimestamp.h"
+#include "support/WaitFor.h"
 
 #include <atomic>
 #include <chrono>
@@ -40,21 +41,12 @@
 #include <thread>
 
 using namespace AES67;
+using AES67::TestSupport::waitFor;
 
 namespace {
 constexpr uint16_t kTestEventPort = 10319;
 constexpr uint16_t kTestGeneralPort = 10320;
 constexpr const char* kInterface = "lo0";
-
-template <typename Predicate>
-bool waitFor(Predicate&& done, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return done();
-}
 } // namespace
 
 TEST_CASE("Master And Slave Complete The Full Exchange Over Loopback") {
