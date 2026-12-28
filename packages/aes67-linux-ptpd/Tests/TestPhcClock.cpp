@@ -5,7 +5,7 @@
 // The ioctls, against a PTP hardware clock of the kernel. Linux only, as root,
 // and only where there is one: AES67_TEST_PHC names an interface that has it,
 // AES67_TEST_OTHER_PHC the device of another. The kernel's netdevsim makes
-// both on any machine, and scripts/network-tests.sh does so. Its clocks have
+// both on any machine, and scripts/network-tests.py does so. Its clocks have
 // no external timestamps, which is how a Raspberry Pi 5 is.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN

@@ -139,6 +139,14 @@ if(BUILD_TESTS)
             set_tests_properties(${suite} PROPERTIES LABELS "unit" TIMEOUT 60)
         endforeach()
 
+        # These two simulate hours, a call at a time, and GCC's ASan spends
+        # them looking for a free frame in its fake stack: minutes instead of
+        # half a second, on arm64. Everything else it checks stays on.
+        if(AES67_SANITIZE)
+            set_tests_properties(ReferenceLoop Grandmaster PROPERTIES
+                ENVIRONMENT "ASAN_OPTIONS=detect_stack_use_after_return=0")
+        endif()
+
         # The daemon's own sockets, which want root: labelled network, like the
         # suite below that starts the daemon.
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
