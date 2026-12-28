@@ -240,23 +240,49 @@ SinkAudio::TimePoint at(int second) {
 
 /// The n-th session called "Mix" of one host, last announced at that second.
 AnnouncedSession mix(int session, int second = 0) {
-    SDPSession made = createTestSDP("Mix", 5004, 2, 48000);
-    made.sessionID = static_cast<uint64_t>(100 + session);
-    made.connectionAddress = "239.69.6." + std::to_string(session);
-    return {made, at(second)};
+    return {TestSupport::mixSession(session), at(second)};
 }
 
+/// The same with an id of 0, as a sender writes that chose none.
+AnnouncedSession unidentified(int session, int second = 0) {
+    AnnouncedSession made = mix(session, second);
+    made.sessionID = 0;
+    return made;
+}
+
+/// The same session, sent somewhere else now.
+AnnouncedSession sentTo(AnnouncedSession session, int group) {
+    session.connectionAddress = "239.69.6." + std::to_string(group);
+    return session;
+}
+
+const SinkAudio kArriving{State::Arriving, {}};
 SinkAudio silentSince(int second) { return {State::Silent, at(second)}; }
+SinkAudio waitingSince(int second) { return {State::Waiting, at(second)}; }
 
-/// Where the sink goes first, "" when it stays.
-std::string goes(SinkFollower& follower, const SDPSession& stored,
-                 const std::vector<AnnouncedSession>& announced, const SinkAudio& audio) {
-    const std::vector<SDPSession> next = follower.next(stored, announced, audio);
-    return next.empty() ? "" : next.front().connectionAddress;
-}
+/// A sink that goes to the first of what its follower gives.
+struct Sink {
+    explicit Sink(const SDPSession& session) : takes(session) {}
 
-const std::vector<State> kStates{State::NotListening, State::Waiting, State::Arriving,
-                                 State::Silent};
+    /// Somebody points it somewhere else, with these announced.
+    void point(const SDPSession& to, const std::vector<AnnouncedSession>& announced) {
+        follower = SinkFollower::pointedByHand(takes, to, announced);
+        takes = to;
+    }
+
+    /// The group it listens to after it was asked at that second.
+    int ask(int second, const std::vector<AnnouncedSession>& announced, const SinkAudio& audio) {
+        const auto next = follower.next(takes, announced, audio, at(second));
+        if (!next.empty()) {
+            follower.moved(takes, next.front(), at(second));
+            takes = next.front();
+        }
+        return TestSupport::groupOf(takes);
+    }
+
+    SDPSession takes;
+    SinkFollower follower;
+};
 
 } // namespace
 
@@ -266,6 +292,7 @@ TEST_CASE("What The Packets Say") {
     // Packets of the last time it listened say nothing about now.
     CHECK(SinkAudio::at(at(100), std::nullopt, at(100)).state == State::NotListening);
     CHECK(SinkAudio::at(at(100), at(99), at(10)).state == State::Waiting);
+    CHECK(SinkAudio::at(at(100), at(99), at(10)).silentSince == at(99));
 
     CHECK(SinkAudio::at(at(limit - 1), at(0), std::nullopt).state == State::Waiting);
     CHECK(SinkAudio::at(at(limit), at(0), std::nullopt).state == State::Silent);
@@ -281,110 +308,231 @@ TEST_CASE("What The Packets Say") {
 TEST_CASE("A Sink That Hears Its Own Session Does Not Go To Another") {
     for (const bool isListed : {true, false}) {
         CAPTURE(isListed);
-        for (const State state : {State::Waiting, State::Arriving}) {
-            SinkFollower follower;
+        for (const SinkAudio& audio : {kArriving, waitingSince(5)}) {
             std::vector<AnnouncedSession> announced{mix(2, 10)};
             if (isListed) announced.push_back(mix(1, 5));
-            CHECK(goes(follower, mix(1), announced, {state, {}}).empty());
+            CHECK(Sink(mix(1)).ask(100, announced, audio) == 1);
         }
     }
 }
 
-TEST_CASE("A Sink Whose Session Is Silent Goes To The Other One At Once") {
-    SinkFollower follower;
-    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 20)}, silentSince(10)) == "239.69.6.2");
+TEST_CASE("A Silent Sink Goes Six Seconds After Its Sender Was Heard Again") {
+    // A sender that restarted: the old session is still listed.
+    const std::vector<AnnouncedSession> announced{mix(1, 0), mix(2, 12)};
+    Sink sink(mix(1));
+    CHECK(sink.ask(12, announced, waitingSince(10)) == 1);
+    CHECK(sink.ask(17, announced, silentSince(10)) == 1);
+    CHECK(sink.ask(18, announced, silentSince(10)) == 2);
+}
+
+TEST_CASE("Any Session Of The Sender Tells That It Is Heard") {
+    AnnouncedSession named = mix(3, 12);
+    named.sessionName = "Other";
+    Sink sink(mix(1));
+    CHECK(sink.ask(17, {mix(1, 0), mix(2, 16), named}, silentSince(10)) == 1);
+    CHECK(sink.ask(18, {mix(1, 0), mix(2, 16), named}, silentSince(10)) == 2);
+    // And one of another host does not.
+    named.originAddress = "192.168.1.66";
+    Sink other(mix(1));
+    CHECK(other.ask(18, {mix(1, 0), mix(2, 16), named}, silentSince(10)) == 1);
+}
+
+TEST_CASE("A Silent Sink Waits A Minute For A Session That Is Still Announced") {
+    // The sender is there, and its audio may be on its way: a device waits for
+    // its PTP lock with that.
+    const std::vector<AnnouncedSession> announced{mix(1, 11), mix(2, 12)};
+    Sink sink(mix(1));
+    CHECK(sink.ask(18, announced, silentSince(10)) == 1);
+    CHECK(sink.ask(70, announced, silentSince(10)) == 1);
+    CHECK(sink.ask(71, announced, silentSince(10)) == 2);
 }
 
 TEST_CASE("Of Several The One Heard Last Is The First To Try") {
     SinkFollower follower;
-    const auto next =
-        follower.next(mix(1), {mix(1, 0), mix(3, 40), mix(4, 20), mix(2, 30)}, silentSince(10));
+    const auto next = follower.next(mix(1), {mix(1, 0), mix(3, 40), mix(4, 20), mix(2, 30)},
+                                    silentSince(10), at(100));
     REQUIRE(next.size() == 3);
     CHECK(next[0].connectionAddress == "239.69.6.3");
     CHECK(next[1].connectionAddress == "239.69.6.2");
     CHECK(next[2].connectionAddress == "239.69.6.4");
 }
 
-TEST_CASE("Nothing Heard Since The Audio Stopped Is This Host's Silence") {
-    // A cable that was pulled out: neither packets nor announcements.
-    SinkFollower follower;
-    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 9)}, silentSince(10)).empty());
-    CHECK(goes(follower, mix(1), {mix(1, 0), mix(2, 11)}, silentSince(10)) == "239.69.6.2");
+TEST_CASE("After An Outage A Sink Gives Its Own Audio Time To Come Back") {
+    // Neither packets nor announcements: this host's cable, or its sleep.
+    Sink sink(mix(1));
+    CHECK(sink.ask(70, {mix(1, 0), mix(2, 9)}, silentSince(10)) == 1);
+    // The other one is the first to be heard again. The group is joined again
+    // within five seconds.
+    const std::vector<AnnouncedSession> back{mix(1, 0), mix(2, 71)};
+    CHECK(sink.ask(71, back, silentSince(10)) == 1);
+    CHECK(sink.ask(76, back, silentSince(10)) == 1);
+    SUBCASE("which it does") { CHECK(sink.ask(77, back, kArriving) == 1); }
+    SUBCASE("and which it does not") { CHECK(sink.ask(77, back, silentSince(10)) == 2); }
+}
+
+TEST_CASE("A Sender That Comes Back Announces Itself Before Its Audio") {
+    const std::vector<AnnouncedSession> back{mix(1, 21), mix(2, 20)};
+    Sink sink(mix(1));
+    CHECK(sink.ask(20, {mix(1, 0), mix(2, 20)}, silentSince(10)) == 1);
+    for (int second = 21; second < 80; ++second) {
+        CAPTURE(second);
+        REQUIRE(sink.ask(second, back, silentSince(10)) == 1);
+    }
+    CHECK(sink.ask(80, back, silentSince(10)) == 2);
 }
 
 TEST_CASE("Two Silent Sessions Do Not Pass A Sink To And Fro") {
-    SinkFollower follower;
-    REQUIRE(goes(follower, mix(1), {mix(1, 11), mix(2, 12)}, silentSince(10)) == "239.69.6.2");
-    CHECK(goes(follower, mix(2), {mix(1, 11), mix(2, 12)}, {State::Waiting, {}}).empty());
-    for (int second = 30; second < 300; second += 30) {
+    Sink sink(mix(1));
+    REQUIRE(sink.ask(71, {mix(1, 11), mix(2, 12)}, silentSince(10)) == 2);
+    CHECK(sink.ask(72, {mix(1, 11), mix(2, 12)}, waitingSince(71)) == 2);
+    for (int second = 90; second < 360; second += 30) {
         CAPTURE(second);
-        CHECK(goes(follower, mix(2), {mix(1, second), mix(2, second)}, silentSince(13)).empty());
+        CHECK(sink.ask(second, {mix(1, second), mix(2, second)}, silentSince(71)) == 2);
     }
     SUBCASE("until another one is announced") {
-        CHECK(goes(follower, mix(2), {mix(1, 300), mix(2, 300), mix(3, 301)}, silentSince(13)) ==
-              "239.69.6.3");
-        CHECK(goes(follower, mix(3), {mix(1, 330), mix(2, 330), mix(3, 330)}, silentSince(302))
-                  .empty());
+        CHECK(sink.ask(361, {mix(1, 360), mix(2, 360), mix(3, 361)}, silentSince(71)) == 3);
+        CHECK(sink.ask(369, {mix(1, 368), mix(2, 368), mix(3, 368)}, silentSince(361)) == 3);
     }
     SUBCASE("until the first one is another now") {
-        AnnouncedSession changed = mix(1, 301);
-        changed.port = 5010;
-        CHECK(goes(follower, mix(2), {changed, mix(2, 300)}, silentSince(13)) == "239.69.6.1");
+        CHECK(sink.ask(361, {sentTo(mix(1, 361), 9), mix(2, 360)}, silentSince(71)) == 9);
     }
     SUBCASE("until the first one ended and is there again") {
-        CHECK(goes(follower, mix(2), {mix(2, 300)}, silentSince(13)).empty());
-        CHECK(goes(follower, mix(2), {mix(1, 330), mix(2, 330)}, silentSince(13)) == "239.69.6.1");
+        CHECK(sink.ask(360, {mix(2, 360)}, silentSince(71)) == 2);
+        CHECK(sink.ask(361, {mix(1, 361), mix(2, 360)}, silentSince(71)) == 1);
     }
     SUBCASE("until packets have come") {
-        CHECK(goes(follower, mix(2), {mix(1, 300), mix(2, 300)}, {State::Arriving, {}}).empty());
-        CHECK(goes(follower, mix(2), {mix(1, 330), mix(2, 330)}, silentSince(320)) ==
-              "239.69.6.1");
+        CHECK(sink.ask(200, {mix(1, 190), mix(2, 190)}, kArriving) == 2);
+        CHECK(sink.ask(280, {mix(1, 211), mix(2, 211)}, silentSince(210)) == 1);
     }
+    SUBCASE("until five minutes have passed, for the audio may be back there") {
+        const std::vector<AnnouncedSession> announced{mix(1, 360), mix(2, 360)};
+        CHECK(sink.ask(370, announced, silentSince(71)) == 2);
+        CHECK(sink.ask(371, announced, silentSince(71)) == 1);
+        for (int second = 372; second < 671; ++second) {
+            REQUIRE(sink.ask(second, {mix(1, second), mix(2, second)}, silentSince(371)) == 1);
+        }
+        CHECK(sink.ask(671, {mix(1, 671), mix(2, 671)}, silentSince(371)) == 2);
+    }
+}
+
+TEST_CASE("Of Several Silent Sessions Each Is Tried") {
+    // Heard at the same second as the ones it has been to, the third one is still
+    // the one to try next.
+    Sink sink(mix(1));
+    const std::vector<AnnouncedSession> first{mix(1, 11), mix(2, 12), mix(3, 11)};
+    REQUIRE(sink.ask(71, first, silentSince(10)) == 2);
+    const std::vector<AnnouncedSession> then{mix(1, 75), mix(2, 74), mix(3, 73)};
+    CHECK(sink.ask(75, then, waitingSince(71)) == 2);
+    CHECK(sink.ask(133, then, silentSince(71)) == 3);
+    const std::vector<AnnouncedSession> later{mix(1, 135), mix(2, 135), mix(3, 135)};
+    CHECK(sink.ask(370, later, silentSince(133)) == 3);
+    // And then again, the one it left first before the others.
+    CHECK(sink.ask(500, later, silentSince(133)) == 1);
+
+    // Also when its own ended and it may go back at once, to one heard later.
+    Sink left(mix(1));
+    REQUIRE(left.ask(71, {mix(1, 11), mix(2, 12)}, silentSince(10)) == 2);
+    CHECK(left.ask(85, {mix(1, 78), mix(3, 75)}, silentSince(71)) == 3);
+}
+
+TEST_CASE("A Session Not Announced Since The Silence Began Is Nowhere To Go") {
+    // The sender is heard, by a session of another name, and that one is not: it
+    // may have ended with the audio.
+    AnnouncedSession named = mix(3, 12);
+    named.sessionName = "Other";
+    Sink sink(mix(1));
+    CHECK(sink.ask(100, {mix(1, 0), mix(2, 9), named}, silentSince(10)) == 1);
+    CHECK(sink.ask(100, {mix(1, 0), mix(2, 11), named}, silentSince(10)) == 2);
 }
 
 TEST_CASE("A Silent Sink Whose Session Is Not Announced Takes What Is") {
-    // Saved before its sender was restarted under another id, which was
-    // announced before the sink began to listen.
-    SinkFollower restored;
-    CHECK(goes(restored, mix(1), {mix(2, 5)}, {State::Waiting, {}}).empty());
-    CHECK(goes(restored, mix(1), {mix(2, 5)}, silentSince(10)) == "239.69.6.2");
+    // Saved before its sender was restarted under another id.
+    Sink restored(mix(1));
+    CHECK(restored.ask(11, {mix(2, 5)}, waitingSince(10)) == 1);
+    CHECK(restored.ask(30, {mix(2, 5)}, silentSince(10)) == 1);
+    CHECK(restored.ask(40, {mix(2, 35)}, silentSince(10)) == 1);
+    CHECK(restored.ask(41, {mix(2, 35)}, silentSince(10)) == 2);
     // Also what it left.
-    SinkFollower follower;
-    REQUIRE(goes(follower, mix(1), {mix(1, 11), mix(2, 12)}, silentSince(10)) == "239.69.6.2");
-    CHECK(goes(follower, mix(2), {mix(1, 11)}, silentSince(20)) == "239.69.6.1");
+    Sink sink(mix(1));
+    REQUIRE(sink.ask(71, {mix(1, 11), mix(2, 12)}, silentSince(10)) == 2);
+    CHECK(sink.ask(81, {mix(1, 75)}, silentSince(71)) == 1);
 }
 
 TEST_CASE("A Sink Without Packets To Judge By Goes By The Announcements") {
-    for (const State state : {State::NotListening, State::Waiting}) {
-        SinkFollower follower;
+    for (const SinkAudio& audio : {SinkAudio{}, waitingSince(0)}) {
+        Sink sink(mix(1));
         // Its own may only not have been heard yet.
-        CHECK(goes(follower, mix(1), {mix(2, 1)}, {state, {}}).empty());
-        CHECK(goes(follower, mix(1), {mix(1, 2), mix(2, 1)}, {state, {}}).empty());
+        CHECK(sink.ask(1, {mix(2, 1)}, audio) == 1);
+        CHECK(sink.ask(2, {mix(1, 2), mix(2, 1)}, audio) == 1);
         // It was, and ended. While its packets arrive that is not the end.
-        CHECK(goes(follower, mix(1), {mix(2, 1)}, {State::Arriving, {}}).empty());
-        CHECK(goes(follower, mix(1), {mix(2, 1)}, {state, {}}) == "239.69.6.2");
+        CHECK(sink.ask(3, {mix(2, 1)}, kArriving) == 1);
+        CHECK(sink.ask(4, {mix(2, 1)}, audio) == 2);
     }
 }
 
 TEST_CASE("A Session That Changed Is Followed Whatever Arrives") {
-    AnnouncedSession changed = mix(1);
-    changed.connectionAddress = "239.69.6.9";
-    for (const State state : kStates) {
+    const std::vector<AnnouncedSession> announced{mix(2, 50), sentTo(mix(1, 40), 9)};
+    for (const SinkAudio& audio : {SinkAudio{}, waitingSince(45), kArriving}) {
         SinkFollower follower;
-        const auto next = follower.next(mix(1), {mix(2, 50), changed}, {state, {}});
-        REQUIRE(next.size() == 1);   // nor another one, when it cannot be
+        const auto next = follower.next(mix(1), announced, audio, at(50));
+        REQUIRE(next.size() == 1);   // and not another one, when it cannot be
         CHECK(next[0].connectionAddress == "239.69.6.9");
+    }
+    // Silent for long enough, another one comes after it.
+    SinkFollower follower;
+    const auto next = follower.next(mix(1), announced, silentSince(30), at(100));
+    REQUIRE(next.size() == 2);
+    CHECK(next[0].connectionAddress == "239.69.6.9");
+    CHECK(next[1].connectionAddress == "239.69.6.2");
+}
+
+TEST_CASE("Of Two Descriptions Of Its Session A Sink Keeps The One It Has") {
+    CHECK(Sink(mix(1)).ask(50, {mix(1, 40), sentTo(mix(1, 45), 9)}, kArriving) == 1);
+}
+
+TEST_CASE("Without A Session Id Only Silence Moves A Sink") {
+    // Two live sessions of one host, neither with an id.
+    const auto one = unidentified(1, 0);
+    const auto two = unidentified(2, 0);
+    for (const auto& announced : {std::vector<AnnouncedSession>{one, two},
+                                  std::vector<AnnouncedSession>{two}}) {
+        CAPTURE(announced.size());
+        Sink sink(one);
+        CHECK(sink.ask(1, {one, two}, kArriving) == 1);
+        for (const SinkAudio& audio : {kArriving, waitingSince(0), SinkAudio{}}) {
+            CHECK(sink.ask(100, announced, audio) == 1);
+        }
+    }
+    Sink sink(one);
+    CHECK(sink.ask(17, {unidentified(2, 12)}, silentSince(10)) == 1);
+    CHECK(sink.ask(18, {unidentified(2, 12)}, silentSince(10)) == 2);
+}
+
+TEST_CASE("Two Silent Sessions Without Ids Or Hashes Do Not Pass A Sink To And Fro") {
+    // Each takes the other's place in the list at every announcement.
+    Sink sink(unidentified(1));
+    REQUIRE(sink.ask(18, {unidentified(2, 12)}, silentSince(10)) == 2);
+    for (int second = 30; second < 318; second += 15) {
+        CAPTURE(second);
+        const int heard = second % 30 == 0 ? 1 : 2;
+        REQUIRE(sink.ask(second, {unidentified(heard, second)}, silentSince(18)) == 2);
+        REQUIRE(sink.ask(second + 10, {unidentified(heard, second)}, silentSince(18)) == 2);
     }
 }
 
 TEST_CASE("Packets For Two Sessions Of One Address Do Not Tell Which Is There") {
-    // Restarted with another id and rate on the group it had.
-    AnnouncedSession faster = mix(2);
-    faster.connectionAddress = mix(1).connectionAddress;
-    faster.sampleRate = 96000;
-    SinkFollower follower;
-    CHECK(follower.next(mix(1), {mix(1), faster}, {State::Arriving, {}}).empty());
-    CHECK(follower.next(mix(1), {faster}, {State::Arriving, {}}).size() == 1);
+    // Restarted with another id and rate on the group it had, or changed so by a
+    // sender that has no id. The packets that arrive are those of what is
+    // announced, and to a receiver they look the same.
+    for (const bool hasId : {true, false}) {
+        CAPTURE(hasId);
+        const AnnouncedSession own = hasId ? mix(1) : unidentified(1);
+        AnnouncedSession faster = hasId ? sentTo(mix(2), 1) : own;
+        faster.sampleRate = 96000;
+        SinkFollower follower;
+        CHECK(follower.next(own, {own, faster}, kArriving, at(50)).empty());
+        CHECK(follower.next(own, {faster}, kArriving, at(50)).size() == 1);
+    }
 }
 
 TEST_CASE("A Unicast Session Is Judged By Its Packets Like Any Other") {
@@ -394,17 +542,109 @@ TEST_CASE("A Unicast Session Is Judged By Its Packets Like Any Other") {
     other.connectionAddress = "192.168.1.20";
     other.port = 5010;
     SinkFollower follower;
-    CHECK(follower.next(own, {own, other}, {State::Arriving, {}}).empty());
-    CHECK(follower.next(own, {other}, {State::Arriving, {}}).empty());
-    CHECK(follower.next(own, {own, other}, silentSince(10)).size() == 1);
+    CHECK(follower.next(own, {own, other}, kArriving, at(50)).empty());
+    CHECK(follower.next(own, {other}, kArriving, at(50)).empty());
+    CHECK(follower.next(own, {own, other}, silentSince(10), at(50)).size() == 1);
 }
 
-TEST_CASE("A Sink Somebody Pointed At A Silent Session Stays There") {
-    SinkFollower follower = SinkFollower::pointedByHand();
-    CHECK(goes(follower, mix(1), {mix(1, 30), mix(2, 30)}, silentSince(10)).empty());
-    CHECK(goes(follower, mix(1), {mix(1, 60), mix(2, 60)}, silentSince(10)).empty());
-    CHECK(goes(follower, mix(1), {mix(1, 60), mix(2, 60), mix(3, 61)}, silentSince(10)) ==
-          "239.69.6.3");
+TEST_CASE("What Was Announced When Somebody Pointed A Sink Does Not Take It Back") {
+    struct Choice {
+        const char* what;
+        SDPSession to;
+        std::vector<AnnouncedSession> announced;
+    };
+    const std::vector<AnnouncedSession> both{mix(1, 0), mix(2, 0)};
+    for (const Choice& choice :
+         {Choice{"a session it had already", mix(1), both},
+          Choice{"another group, for the same session", sentTo(mix(1), 99), both},
+          Choice{"another group, before its own was heard", sentTo(mix(1), 99), {mix(2, 0)}},
+          Choice{"a session nobody announces", mix(7), both}}) {
+        for (const bool isChanged : {false, true}) {
+            CAPTURE(choice.what);
+            CAPTURE(isChanged);
+            const int stays = TestSupport::groupOf(choice.to);
+            Sink sink(mix(1));
+            sink.point(choice.to, choice.announced);
+            for (int second = 1; second < 3600; second += 10) {
+                CAPTURE(second);
+                const std::vector<AnnouncedSession> announced{mix(1, second), mix(2, second)};
+                for (const SinkAudio& audio : {SinkAudio{}, waitingSince(0), silentSince(0),
+                                               kArriving, silentSince(second)}) {
+                    REQUIRE(sink.ask(second + 70, announced, audio) == stays);
+                }
+            }
+            // Ended and there again they are what they were.
+            CHECK(sink.ask(3700, {}, silentSince(3600)) == stays);
+            CHECK(sink.ask(3800, {mix(2, 3790)}, silentSince(3600)) == stays);
+            // What is new since is another matter: one that changed, or started.
+            if (isChanged) {
+                CHECK(sink.ask(3900, {sentTo(mix(2, 3801), 8)}, silentSince(3700)) == 8);
+                continue;
+            }
+            CHECK(sink.ask(3900, {mix(2, 3800), mix(3, 3801)}, silentSince(3700)) == 3);
+            // With that the choice is over.
+            CHECK(sink.ask(4000, {mix(2, 3910)}, silentSince(3900)) == 2);
+        }
+    }
+}
+
+TEST_CASE("A Session Somebody Took A Sink From By Its Address Takes It When It Changes") {
+    Sink sink(mix(1));
+    sink.point(sentTo(mix(1), 99), {mix(1, 0)});
+    CHECK(sink.ask(10, {mix(1, 5)}, kArriving) == 99);
+    CHECK(sink.ask(20, {sentTo(mix(1, 15), 8)}, kArriving) == 8);
+    // And back: that is news too.
+    CHECK(sink.ask(30, {mix(1, 25)}, kArriving) == 1);
+}
+
+TEST_CASE("What Somebody Chose Holds When The Session They Chose Changes") {
+    Sink sink(mix(1));
+    sink.point(mix(5), {mix(1, 0), mix(2, 0), mix(5, 0)});
+    REQUIRE(sink.ask(10, {mix(1, 5), mix(2, 5), sentTo(mix(5, 9), 8)}, kArriving) == 8);
+    CHECK(sink.ask(200, {mix(1, 190), mix(2, 190), sentTo(mix(5, 9), 8)}, silentSince(20)) == 8);
+}
+
+TEST_CASE("A Chosen Session That Was Heard Is Followed Though Its Version Stays") {
+    // As senders do that never count their versions.
+    Sink sink(mix(1));
+    sink.point(mix(5), {});
+    CHECK(sink.ask(10, {mix(5, 9)}, kArriving) == 5);
+    CHECK(sink.ask(20, {sentTo(mix(5, 19), 8)}, kArriving) == 8);
+}
+
+TEST_CASE("The Second Leg Of A Pair That Somebody Chose Is Kept") {
+    // SAP gives the first one, 1, in the same version as the transport file.
+    const AnnouncedSession first = mix(1, 0);
+    const SDPSession second = sentTo(mix(1), 2);
+    SUBCASE("announced already") {
+        Sink sink(mix(5));
+        sink.point(second, {first});
+        CHECK(sink.ask(100, {mix(1, 90)}, kArriving) == 2);
+    }
+    SUBCASE("announced later") {
+        Sink sink(mix(5));
+        sink.point(second, {});
+        CHECK(sink.ask(100, {mix(1, 90)}, kArriving) == 2);
+        CHECK(sink.ask(200, {mix(1, 190)}, kArriving) == 2);
+        AnnouncedSession changed = sentTo(mix(1, 290), 8);
+        ++changed.sessionVersion;
+        CHECK(sink.ask(300, {changed}, kArriving) == 8);
+    }
+    SUBCASE("announced later, in another version") {
+        Sink sink(mix(5));
+        sink.point(second, {});
+        AnnouncedSession changed = first;
+        ++changed.sessionVersion;
+        CHECK(sink.ask(100, {changed}, kArriving) == 1);
+    }
+}
+
+TEST_CASE("A Move That Was Not Made Is Offered Again") {
+    SinkFollower follower;
+    const std::vector<AnnouncedSession> announced{mix(1, 0), mix(2, 12)};
+    for (int second = 18; second < 100; ++second) {
+        REQUIRE(follower.next(mix(1), announced, silentSince(10), at(second)).size() == 1);
+    }
 }
 
 TEST_CASE("The Source A Controller Chose Goes Along To The Other Session") {
@@ -415,7 +655,7 @@ TEST_CASE("The Source A Controller Chose Goes Along To The Other Session") {
     changed.port = 5010;
     for (const AnnouncedSession& other : {mix(2, 20), changed}) {
         SinkFollower follower;
-        const auto next = follower.next(stored, {other}, silentSince(10));
+        const auto next = follower.next(stored, {other}, silentSince(10), at(50));
         REQUIRE(next.size() == 1);
         CHECK(next[0].sourceAddress == "10.0.0.20");
         CHECK(next[0].sourceChosen);
@@ -428,8 +668,8 @@ TEST_CASE("Sessions Of Another Name Or Host Are Nothing To A Silent Sink") {
     AnnouncedSession stranger = mix(3, 20);
     stranger.originAddress = "192.168.1.66";
     SinkFollower follower;
-    CHECK(follower.next(mix(1), {named, stranger}, silentSince(10)).empty());
-    CHECK(follower.next(mix(1), {}, silentSince(10)).empty());
+    CHECK(follower.next(mix(1), {named, stranger}, silentSince(10), at(100)).empty());
+    CHECK(follower.next(mix(1), {}, silentSince(10), at(100)).empty());
 }
 
 TEST_CASE("A Sink Saved From The Second Leg Of A Pair Follows Its Source") {

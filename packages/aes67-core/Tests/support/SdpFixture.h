@@ -36,8 +36,24 @@ inline SDPSession createTestSDP(const std::string& name = "Test Stream",
     sdp.ptimeUs = 1000;
     sdp.framecount = 48;
     sdp.originAddress = "192.168.1.100";
+    sdp.sessionID = 1;  // 0 would name no session
     sdp.ptpDomain = 0;
     return sdp;
+}
+
+/// The n-th of several sessions that one host, 192.168.1.50, calls "Mix", at
+/// 239.69.6.<n>.
+inline SDPSession mixSession(int number, uint16_t port = 5004) {
+    SDPSession sdp = createTestSDP("Mix", port, 2, 48000);
+    sdp.originAddress = "192.168.1.50";
+    sdp.sessionID = static_cast<uint64_t>(100 + number);
+    sdp.connectionAddress = "239.69.6." + std::to_string(number);
+    return sdp;
+}
+
+/// The last number of a session's address: which of the above it is.
+inline int groupOf(const SDPSession& sdp) {
+    return std::stoi(sdp.connectionAddress.substr(sdp.connectionAddress.rfind('.') + 1));
 }
 
 /// The mapping that takes all of that session's channels to consecutive

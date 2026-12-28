@@ -243,6 +243,7 @@ set(AES67_NET_SOURCES
     NetworkEngine/PTP/PTPMaster.cpp
     NetworkEngine/PTP/PTPPeerObserver.cpp
     NetworkEngine/Discovery/SAPListener.cpp
+    NetworkEngine/Discovery/SessionReader.cpp
     NetworkEngine/Discovery/DiscoveryBridge.cpp
     NetworkEngine/Discovery/SessionDirectory.cpp
     NetworkEngine/Discovery/RTSPSessionDiscovery.cpp
@@ -291,6 +292,7 @@ set(AES67_NET_PORTABLE_SOURCES
     NetworkEngine/PTP/PTPPeerObserver.cpp
     NetworkEngine/Discovery/RTCPMonitor.cpp
     NetworkEngine/Discovery/SAPListener.cpp
+    NetworkEngine/Discovery/SessionReader.cpp
     NetworkEngine/Discovery/SessionDirectory.cpp
     NetworkEngine/Discovery/RTSPServer.cpp
     NetworkEngine/Discovery/SAPAnnouncer.cpp

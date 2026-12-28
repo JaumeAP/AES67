@@ -258,18 +258,16 @@ int64_t RTPReceiver::getTimeSinceLastPacket() const {
 
     int64_t lastNs = lastPacketTimeNs_.load(std::memory_order_acquire);
     if (lastNs == 0) return -1;
-    auto now = std::chrono::steady_clock::now();
-    int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count();
-
-    return (nowNs - lastNs) / 1000000; // ns to ms
+    return (nowInNs() - lastNs) / 1000000; // ns to ms
 }
 
 SinkAudio RTPReceiver::audio() const {
     if (!running_) return {};
-    const auto at = [](const std::atomic<int64_t>& ns) {
-        return SinkAudio::TimePoint(std::chrono::duration_cast<SinkAudio::TimePoint::duration>(
-            std::chrono::nanoseconds(ns.load())));
+    const auto at = [](const std::atomic<int64_t>& stored) -> std::optional<SinkAudio::TimePoint> {
+        const std::chrono::nanoseconds ns(stored.load());
+        if (ns.count() == 0) return std::nullopt;   // never
+        return SinkAudio::TimePoint(
+            std::chrono::duration_cast<SinkAudio::TimePoint::duration>(ns));
     };
     // Before the clock is read: neither is later than now then.
     const auto lastPacket = at(lastPacketTimeNs_);
@@ -470,8 +468,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet) {
         return;
     }
 
-    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t nowNs = nowInNs();
 
     // Where this packet goes on the time line, if anywhere
     const uint64_t playing = playingPosition_.load(std::memory_order_acquire);

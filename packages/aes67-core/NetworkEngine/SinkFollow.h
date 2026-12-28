@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Driver/SDPParser.h"
+#include "NetworkEngine/SinkAudio.h"
 
 #include <algorithm>
 #include <chrono>
@@ -152,144 +153,273 @@ inline bool isAmong(const SDPSession& stored, const std::vector<AnnouncedSession
     });
 }
 
-/// How long after a packet a stream still counts as receiving.
-inline constexpr std::chrono::seconds kSinkHeardFor{1};
+/// Whether `one` says of a session what `known` said: whose it is and how to
+/// receive it, whatever its version. Next to a source that a controller chose
+/// for `known` the sender's own is not looked at.
+inline bool isSameDescription(const SDPSession& known, const SDPSession& one) {
+    return sameOrigin(known, one) && known.numChannels == one.numChannels &&
+           (known.sourceChosen ? sameTransport(known, asFollowedBy(known, one))
+                               : sameTransport(known, one));
+}
 
-/// How long a stream that listens gets no packets before its sender counts as
-/// silent. Longer than the 5 s after which RTPReceiver joins its group again:
-/// a membership this host lost is mended by then, and is not the sender's
-/// silence.
-inline constexpr std::chrono::seconds kSinkSilentAfter{6};
+/// How long a silent stream waits for its own session when that has been
+/// announced since the silence began: the sender is alive and the audio may be
+/// on its way. A device that starts announces itself first and sends once its
+/// PTP clock has locked, which takes tens of seconds, and most repeat their
+/// announcements every 30 s: a minute covers either, and a longer one would
+/// only be more silence next to a session that has audio.
+inline constexpr std::chrono::seconds kSinkWaitsForItsOwn{60};
 
-/// What the packets say about the session a stream takes.
-struct SinkAudio {
-    using TimePoint = std::chrono::steady_clock::time_point;
-    enum class State {
-        NotListening,  ///< so there is nothing to judge by
-        Waiting,       ///< none now, and not for long enough to say more
-        Arriving,
-        Silent,
-    };
-    State state{State::NotListening};
-    /// When Silent: the last packet, or when it began to listen.
-    TimePoint silentSince{};
+/// How long until a session that was left for its silence may be tried again
+/// though nothing new is known of it. Whether there is audio again in a group
+/// can only be known by joining it. The least interval RFC 2974 sec 3.1 has
+/// between two announcements.
+inline constexpr std::chrono::seconds kSinkTriesAgainAfter{300};
 
-    /// From when it began to listen and when the last packet came, if either did.
-    static SinkAudio at(TimePoint now, std::optional<TimePoint> listeningSince,
-                        std::optional<TimePoint> lastPacket) {
-        if (!listeningSince) return {};
-        const bool isHeard = lastPacket && *lastPacket >= *listeningSince;
-        const TimePoint since = isHeard ? *lastPacket : *listeningSince;
-        if (now - since >= kSinkSilentAfter) return {State::Silent, since};
-        return {isHeard && now - since < kSinkHeardFor ? State::Arriving : State::Waiting, {}};
-    }
-};
-
-/// Whether a stream follows its sender to another session, one for each stream.
-/// A host may announce several of one name, and one that restarts may announce
-/// the same under another id, beside the old one, which nobody withdrew.
+/// Whether a stream follows its sender, and where to: one for each stream. A
+/// host may announce several sessions of one name, and one that restarts may
+/// announce the same under another id, beside the old one, which nobody
+/// withdrew.
 ///
-///   - Its own session, changed, is followed at once.
-///   - While its packets arrive it stays, announced or not.
+///   - Its own session, which is the one of its o= line, is followed at once
+///     when its description changes. An id of 0 names no session, so such a
+///     stream has none of its own and goes by its packets.
+///   - While packets arrive it goes to no other address, announced or not.
 ///   - When its own was announced and is not any more, it goes to another one as
 ///     soon as no packets arrive. So does a stream that does not listen, which
 ///     has none to judge by.
-///   - When its own is announced, or was not yet, it goes once it listens and
-///     has been silent for kSinkSilentAfter: to one announced since then, if
-///     its own is announced. A host that hears neither the packets nor any
-///     announcement has lost its network and not its sender.
+///   - Otherwise it goes once it has listened in vain for kSinkSilentAfter, to
+///     what was announced since. That counts from when the sender was heard
+///     again after the last packet: a host that hears neither packets nor
+///     announcements has lost its network and not its sender. When its own
+///     session has been announced since too, it is kSinkWaitsForItsOwn.
+///   - What was announced when somebody pointed the stream elsewhere does not
+///     take it back until it says something else.
+///   - A session it left silent is not gone back to until something is new:
+///     packets came, or that session changed, or ended and is there again, or
+///     its own ended, or kSinkTriesAgainAfter has passed.
 ///
-/// Between sessions that are all silent it moves once. What was there then is
-/// left alone until packets have arrived.
+/// What is given is for the caller to try, and moved() for it to call when that
+/// worked.
 class SinkFollower {
 public:
-    /// The follower of a stream that somebody pointed at its session: what is
-    /// announced beside it now is not what was wanted.
-    static SinkFollower pointedByHand() {
+    using TimePoint = SinkAudio::TimePoint;
+
+    /// The follower of a stream that somebody pointed at `stored`, from
+    /// `before`, with these announced: none of them is what was wanted.
+    static SinkFollower pointedByHand(const SDPSession& before, const SDPSession& stored,
+                                      const std::vector<AnnouncedSession>& announced) {
         SinkFollower follower;
-        follower.isPointed_ = true;
+        if (!isSameDescription(stored, before)) follower.setAside_.push_back(before);
+        follower.isOwnUnheard_ = !sameOrigin(before, stored);
+        const Heard heard = sort(stored, announced);
+        for (const auto* part : {&heard.own, &heard.others}) {
+            for (const AnnouncedSession* one : *part) follower.setAside_.push_back(*one);
+        }
+        if (!heard.own.empty() || isTaken(stored, heard)) follower.isOwnUnheard_ = false;
         return follower;
     }
 
     /// What to go to, the best first, and nothing to stay. `announced` is all
-    /// that is announced under the name now; what is of others does no harm.
+    /// that is announced now; what is of others does no harm.
     std::vector<SDPSession> next(const SDPSession& stored,
                                  const std::vector<AnnouncedSession>& announced,
-                                 const SinkAudio& audio) {
-        std::vector<AnnouncedSession> others;
-        for (const AnnouncedSession& one : announced) {
-            if (evaluateSinkFollow(stored, one) == SinkFollowDecision::Follow) {
+                                 const SinkAudio& audio, TimePoint now) {
+        const Heard heard = sort(stored, announced);
+        const bool hasOwn = stored.sessionID != 0;
+        const bool isThere = !heard.own.empty() || !heard.taken.empty();
+        forgetWhatChanged(heard);
+        if (isOwnUnheard_ && isThere) {
+            // What it was pointed with may be the second leg of a pair, of which
+            // SAP gives the first, in the same version: nothing has changed.
+            for (const AnnouncedSession* one : heard.own) {
+                if (one->sessionVersion == stored.sessionVersion) setAside_.push_back(*one);
+            }
+            isOwnUnheard_ = false;
+        }
+        wasThere_ = wasThere_ || (hasOwn && isThere);
+        if (audio.state == SinkAudio::State::Arriving) left_.clear();
+        noteSender(stored, announced, audio);
+
+        // Its own first. With two descriptions of it announced, one of them the
+        // one it takes, nothing tells which is the later.
+        std::vector<const AnnouncedSession*> wanted;
+        if (!isTaken(stored, heard)) {
+            for (const AnnouncedSession* one : heard.own) {
+                if (!isSetAside(*one)) wanted.push_back(one);
+            }
+            std::stable_sort(wanted.begin(), wanted.end(), isLater);
+        }
+
+        std::vector<const AnnouncedSession*> others;
+        for (const AnnouncedSession* one : heard.others) {
+            // The packets for one address are those of what is announced there.
+            const bool isInPlace = !isThere &&
+                                   one->connectionAddress == stored.connectionAddress &&
+                                   one->port == stored.port;
+            if (!isSetAside(*one) &&
+                (isInPlace || mayGoTo(*one, heard, audio, now, hasOwn && !isThere))) {
                 others.push_back(one);
             }
         }
-        const bool isThere = isAmong(stored, announced);
-        if (others.empty() && !isThere) return {};
-        wasThere_ = wasThere_ || isThere;
-
-        if (audio.state == SinkAudio::State::Arriving) {
-            leftAlone_.clear();
-        } else if (isPointed_) {
-            leftAlone_ = announced;
-        } else {
-            leftAlone_.erase(std::remove_if(leftAlone_.begin(), leftAlone_.end(),
-                                            [&](const SDPSession& one) {
-                                                return !isIn(announced, one);
-                                            }),
-                             leftAlone_.end());
-        }
-        isPointed_ = false;
-
-        others.erase(std::remove_if(others.begin(), others.end(),
-                                    [&](const AnnouncedSession& other) {
-                                        return isThere ? !isBetter(other, audio)
-                                                       : !isInstead(stored, other, audio);
-                                    }),
-                     others.end());
-        if (others.empty()) return {};
-        leftAlone_ = announced;
-
         std::stable_sort(others.begin(), others.end(),
-                         [&](const AnnouncedSession& a, const AnnouncedSession& b) {
-                             const bool isItself = sameOrigin(stored, a);
-                             if (isItself != sameOrigin(stored, b)) return isItself;
-                             return a.lastHeard > b.lastHeard;
+                         [&](const AnnouncedSession* a, const AnnouncedSession* b) {
+                             const TimePoint leftA = whenLeft(*a);
+                             const TimePoint leftB = whenLeft(*b);
+                             return leftA != leftB ? leftA < leftB : isLater(a, b);
                          });
-        // A change of its own that it cannot follow does not send it elsewhere.
-        if (sameOrigin(stored, others.front())) return {asFollowedBy(stored, others.front())};
-        std::vector<SDPSession> wanted;
-        for (const AnnouncedSession& other : others) wanted.push_back(asFollowedBy(stored, other));
-        return wanted;
+        wanted.insert(wanted.end(), others.begin(), others.end());
+
+        std::vector<SDPSession> given;
+        for (const AnnouncedSession* one : wanted) given.push_back(asFollowedBy(stored, *one));
+        return given;
+    }
+
+    /// The stream takes `taken` now, which next() gave, and `before` no more.
+    void moved(const SDPSession& before, const SDPSession& taken, TimePoint now) {
+        // What somebody chose ends with the session it was.
+        if (before.sessionID == 0 || !sameOrigin(before, taken)) setAside_.clear();
+        left_.erase(std::remove_if(left_.begin(), left_.end(),
+                                   [&](const Left& one) {
+                                       return isSameDescription(one.session, before) ||
+                                              isSameDescription(one.session, taken);
+                                   }),
+                    left_.end());
+        left_.push_back({before, now});
     }
 
 private:
-    static bool isIn(const std::vector<AnnouncedSession>& sessions, const SDPSession& one) {
-        return std::any_of(sessions.begin(), sessions.end(), [&](const SDPSession& other) {
-            return sameOrigin(one, other) && sameTransport(one, other) &&
-                   one.numChannels == other.numChannels;
+    /// What is announced under the name of a stream by its host.
+    struct Heard {
+        std::vector<const AnnouncedSession*> taken;  ///< what the stream takes as it is
+        std::vector<const AnnouncedSession*> own;    ///< its own session, otherwise described
+        std::vector<const AnnouncedSession*> others;
+    };
+
+    struct Left {
+        SDPSession session;
+        TimePoint at;
+    };
+
+    static Heard sort(const SDPSession& stored, const std::vector<AnnouncedSession>& announced) {
+        Heard heard;
+        for (const AnnouncedSession& one : announced) {
+            const SinkFollowDecision is = evaluateSinkFollow(stored, one);
+            if (is == SinkFollowDecision::Unchanged) {
+                heard.taken.push_back(&one);
+            } else if (is == SinkFollowDecision::Follow) {
+                const bool isOwn = stored.sessionID != 0 && sameOrigin(stored, one);
+                (isOwn ? heard.own : heard.others).push_back(&one);
+            }
+        }
+        return heard;
+    }
+
+    /// Whether its own session is announced as the stream takes it.
+    static bool isTaken(const SDPSession& stored, const Heard& heard) {
+        return std::any_of(heard.taken.begin(), heard.taken.end(),
+                           [&](const AnnouncedSession* one) { return sameOrigin(stored, *one); });
+    }
+
+    static bool isLater(const AnnouncedSession* a, const AnnouncedSession* b) {
+        return a->lastHeard > b->lastHeard;
+    }
+
+    template <typename Predicate>
+    static bool isAny(const Heard& heard, Predicate isWanted) {
+        for (const auto* part : {&heard.taken, &heard.own, &heard.others}) {
+            for (const AnnouncedSession* one : *part) {
+                if (isWanted(*one)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// Lets go of what says something else now, and of what was left and is not
+    /// announced any more. With an id of 0 nothing tells a session that changed
+    /// from another one, so what has that stays.
+    void forgetWhatChanged(const Heard& heard) {
+        const auto isSaid = [&](const SDPSession& known) {
+            return isAny(heard, [&](const SDPSession& one) { return isSameDescription(known, one); });
+        };
+        const auto isAnnounced = [&](const SDPSession& known) {
+            return isAny(heard, [&](const SDPSession& one) { return sameOrigin(known, one); });
+        };
+        setAside_.erase(std::remove_if(setAside_.begin(), setAside_.end(),
+                                       [&](const SDPSession& known) {
+                                           return known.sessionID != 0 && isAnnounced(known) &&
+                                                  !isSaid(known);
+                                       }),
+                        setAside_.end());
+        left_.erase(std::remove_if(left_.begin(), left_.end(),
+                                   [&](const Left& one) {
+                                       return one.session.sessionID != 0 && !isSaid(one.session);
+                                   }),
+                    left_.end());
+    }
+
+    /// Keeps when the sender was first heard after the last packet, whatever it
+    /// announced.
+    void noteSender(const SDPSession& stored, const std::vector<AnnouncedSession>& announced,
+                    const SinkAudio& audio) {
+        if (audio.state != SinkAudio::State::Waiting && audio.state != SinkAudio::State::Silent) {
+            return;
+        }
+        if (silentSince_ != audio.silentSince) {
+            silentSince_ = audio.silentSince;
+            senderHeard_.reset();
+        }
+        if (senderHeard_) return;
+        for (const AnnouncedSession& one : announced) {
+            if (one.originAddress == stored.originAddress && one.lastHeard > audio.silentSince) {
+                senderHeard_ = std::min(senderHeard_.value_or(one.lastHeard), one.lastHeard);
+            }
+        }
+    }
+
+    /// Whether to leave for `other`. `isGone`: the stream has a session of its
+    /// own, and it is not announced.
+    bool mayGoTo(const AnnouncedSession& other, const Heard& heard, const SinkAudio& audio,
+                 TimePoint now, bool isGone) const {
+        if (audio.state == SinkAudio::State::Arriving) return false;
+        if (audio.state != SinkAudio::State::Silent) return isGone && wasThere_;
+        if (!senderHeard_ || other.lastHeard <= audio.silentSince) return false;
+        const auto isSince = [&](const AnnouncedSession* one) {
+            return one->lastHeard > audio.silentSince;
+        };
+        const bool isAlive = std::any_of(heard.taken.begin(), heard.taken.end(), isSince) ||
+                             std::any_of(heard.own.begin(), heard.own.end(), isSince);
+        if (now - *senderHeard_ < (isAlive ? kSinkWaitsForItsOwn : kSinkSilentAfter)) return false;
+        const Left* before = leftAs(other);
+        return isGone || before == nullptr || now - before->at >= kSinkTriesAgainAfter;
+    }
+
+    bool isSetAside(const SDPSession& one) const {
+        return std::any_of(setAside_.begin(), setAside_.end(), [&](const SDPSession& known) {
+            return isSameDescription(known, one);
         });
     }
 
-    /// Than its own, which is announced too.
-    bool isBetter(const AnnouncedSession& other, const SinkAudio& audio) const {
-        return audio.state == SinkAudio::State::Silent && other.lastHeard >= audio.silentSince &&
-               !isIn(leftAlone_, other);
+    const Left* leftAs(const SDPSession& one) const {
+        for (const Left& known : left_) {
+            if (isSameDescription(known.session, one)) return &known;
+        }
+        return nullptr;
     }
 
-    /// Whether to go to `other` when its own is not announced.
-    bool isInstead(const SDPSession& stored, const SDPSession& other,
-                   const SinkAudio& audio) const {
-        if (sameOrigin(stored, other)) return true;
-        if (audio.state == SinkAudio::State::Silent) return true;
-        if (audio.state != SinkAudio::State::Arriving) return wasThere_;
-        // Packets that arrive are its own session's, unless the other one is
-        // sent to the same place.
-        return stored.connectionAddress == other.connectionAddress && stored.port == other.port;
+    TimePoint whenLeft(const SDPSession& one) const {
+        const Left* known = leftAs(one);
+        return known == nullptr ? TimePoint::min() : known->at;
     }
 
     /// Its own session has been announced.
     bool wasThere_{false};
-    bool isPointed_{false};
-    std::vector<AnnouncedSession> leftAlone_;
+    /// Somebody pointed it, and its own session has not been announced yet.
+    bool isOwnUnheard_{false};
+    std::vector<SDPSession> setAside_;  ///< announced when somebody pointed it
+    std::vector<Left> left_;            ///< silent, and left for another
+    std::optional<TimePoint> silentSince_;
+    std::optional<TimePoint> senderHeard_;  ///< first since silentSince_
 };
 
 } // namespace AES67

@@ -13,6 +13,7 @@
 #include "Settings.h"
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <optional>
 #include <string>
@@ -30,19 +31,25 @@ public:
     /// up in it: for a file or a URL it may be null.
     DescriptionSource(DescribedBy kind, std::string source, const SessionBook* book);
 
+    /// Why a description cannot be played, or nothing when it can.
+    using WhyNot = std::function<std::optional<std::string>(const SDPSession&)>;
+
     /// A description to change to, or nothing while the one in use stands.
     /// `inUse` is that one, if there is one, and `audio` what its packets say: a
     /// file or a URL is only read again while none arrive, and a session's name
-    /// may be that of several (SinkFollower).
+    /// may be that of several (SinkFollower). Of those the first that can be
+    /// played is taken. With none, and none in use, it is one that cannot, for
+    /// whoever asks to say why.
     std::optional<SDPSession> poll(const std::optional<SDPSession>& inUse, const SinkAudio& audio,
-                                   Clock::time_point now);
+                                   Clock::time_point now, const WhyNot& whyNot);
 
     /// Why there is nothing, or nothing new.
     const std::string& note() const { return note_; }
 
 private:
     std::optional<SDPSession> fromAnnounced(const std::optional<SDPSession>& inUse,
-                                            const SinkAudio& audio);
+                                            const SinkAudio& audio, Clock::time_point now,
+                                            const WhyNot& whyNot);
     std::optional<SDPSession> fromFetch(const std::optional<SDPSession>& inUse, bool heard,
                                         Clock::time_point now);
 

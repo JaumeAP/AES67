@@ -13,9 +13,8 @@
 #include "NetworkEngine/AmplifierUnitSettings.h"
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
-#include "NetworkEngine/SinkFollow.h"
-#include "NetworkEngine/Discovery/FollowAnnounced.h"
 #include "NetworkEngine/Discovery/SAPToDirectory.h"
+#include "NetworkEngine/Discovery/SessionReader.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Ravenna/NetworkInterfaces.h"
@@ -281,26 +280,21 @@ void AES67Device::Initialize() {
 
     if (runSap) {
         sapListener_ = std::make_unique<SAPListener>();
-        // Auto sink-follow (RAVENNA auto_sinks_update): when a discovered
-        // source re-announces with changed transport, re-point any receive
-        // stream bound to it. Parsing happens here, off the audio path; the
-        // match/re-subscribe is StreamManager's job.
+        // Every announcement reaches the one directory, whether or not there
+        // is a receive stream to re-point: that list is what the Manager app
+        // offers to subscribe to.
         sapListener_->registerAnnouncementCallback(
-            [this, listener = sapListener_.get()](const SAPAnnouncement& a) {
-                // Every announcement reaches the one directory, whether or
-                // not there is a receive stream to re-point: that list is
-                // what the Manager app offers to subscribe to.
-                offerAnnouncement(sessionDirectory_, a);
-
-                if (streamManager_) {
-                    followAnnouncement(*streamManager_, a, listener->getDiscoveredStreams());
-                }
+            [this](const SAPAnnouncement& a) { offerAnnouncement(sessionDirectory_, a); });
+        // Auto sink-follow (RAVENNA auto_sinks_update): a source that announces
+        // itself with changed transport takes the receive streams bound to it
+        // along, within a second. Reading happens here, off the audio path; the
+        // match/re-subscribe is StreamManager's job.
+        sapListener_->registerPeriodicCallback(
+            [this, listener = sapListener_.get(), reader = std::make_shared<SessionReader>()] {
+                if (!streamManager_ || !streamManager_->isAutoSinkFollow()) return;
+                reader->read(listener->getDiscoveredStreams());
+                streamManager_->followAnnounced(reader->sessions());
             });
-        sapListener_->registerPeriodicCallback([this, listener = sapListener_.get()] {
-            if (streamManager_) {
-                followForSilentStreams(*streamManager_, listener->getDiscoveredStreams());
-            }
-        });
 
         // Joined on the interface the audio is on, the way RTPSocket joins:
         // INADDR_ANY leaves the choice to the routing table, which on a

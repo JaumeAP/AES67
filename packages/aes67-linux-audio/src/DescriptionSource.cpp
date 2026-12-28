@@ -10,25 +10,54 @@ DescriptionSource::DescriptionSource(DescribedBy kind, std::string source, const
     : kind_(kind), source_(std::move(source)), book_(book) {}
 
 std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession>& inUse,
-                                                  const SinkAudio& audio, Clock::time_point now) {
-    if (kind_ == DescribedBy::Session) return fromAnnounced(inUse, audio);
+                                                  const SinkAudio& audio, Clock::time_point now,
+                                                  const WhyNot& whyNot) {
+    if (kind_ == DescribedBy::Session) return fromAnnounced(inUse, audio, now, whyNot);
     return fromFetch(inUse, audio.state == SinkAudio::State::Arriving, now);
 }
 
 std::optional<SDPSession> DescriptionSource::fromAnnounced(const std::optional<SDPSession>& inUse,
-                                                           const SinkAudio& audio) {
+                                                           const SinkAudio& audio,
+                                                           Clock::time_point now,
+                                                           const WhyNot& whyNot) {
     note_.clear();
-    if (!inUse) {
+    const bool isPlayed = inUse && !whyNot(*inUse);
+    if (!isPlayed) {
+        // With nothing that plays there is nothing to stay with, but for whose
+        // session it is.
+        const SDPSession* first = nullptr;
         for (const SDPSession& session : book_->sessions()) {
-            if (session.sessionName == source_) return session;
+            if (session.sessionName != source_ ||
+                (inUse && session.originAddress != inUse->originAddress)) {
+                continue;
+            }
+            if (!whyNot(session)) {
+                follower_ = {};
+                return session;
+            }
+            if (first == nullptr) first = &session;
         }
-        note_ = book_->whyMissing(source_);
-        return std::nullopt;
+        if (!inUse) {
+            if (first != nullptr) return *first;
+            note_ = book_->whyMissing(source_);
+            return std::nullopt;
+        }
     }
     // The rules the driver's own receive streams follow by.
-    const std::vector<SDPSession> next = follower_.next(*inUse, book_->sessions(), audio);
-    if (!next.empty()) return next.front();
-    if (isAmong(*inUse, book_->sessions())) return std::nullopt;
+    for (const SDPSession& next : follower_.next(*inUse, book_->sessions(), audio, now)) {
+        const auto why = whyNot(next);
+        // When the one in use is not played either, the reason that is given
+        // has to be that of what is announced now.
+        if (!why || !isPlayed) {
+            follower_.moved(*inUse, next, now);
+            return next;
+        }
+        if (note_.empty()) {
+            note_ = "\"" + next.sessionName + "\" at " + next.connectionAddress + ":" +
+                    std::to_string(next.port) + " is not followed: " + *why;
+        }
+    }
+    if (!note_.empty() || isAmong(*inUse, book_->sessions())) return std::nullopt;
     for (const SDPSession& session : book_->sessions()) {
         if (evaluateSinkFollow(*inUse, session) == SinkFollowDecision::OtherOrigin) {
             note_ = "a session of this name is announced by " + session.originAddress +

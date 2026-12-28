@@ -2,20 +2,16 @@
 // SessionBook.h
 // AES67 Linux audio
 //
-// The sessions heard over SAP (RFC 2974), read. SAPListener keeps the text of
-// each and gives it on asking; reading all of it again four times a second for
-// every receiver would be work for nothing, so what was read is kept by its
-// text.
+// The sessions heard over SAP (RFC 2974) on one interface, for all the
+// receivers: a listener, opened again when it has to be, and what SessionReader
+// makes of what it hears.
 //
 #pragma once
 
-#include "Driver/SDPParser.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
-#include "NetworkEngine/SinkFollow.h"
+#include "NetworkEngine/Discovery/SessionReader.h"
 
 #include <chrono>
-#include <map>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,11 +37,10 @@ public:
     /// MulticastRejoiner.h for why the old socket does not do.
     void reopen();
 
-    /// Takes these for all that is announced now. An announcement counts only
-    /// when it came from the host it names as its origin.
-    void read(const std::vector<SAPAnnouncement>& heard);
+    /// Takes these for all that is announced now: see SessionReader.
+    void read(const std::vector<SAPAnnouncement>& heard) { reader_.read(heard); }
 
-    const std::vector<AnnouncedSession>& sessions() const { return sessions_; }
+    const std::vector<AnnouncedSession>& sessions() const { return reader_.sessions(); }
 
     /// Why there is no session of this name.
     std::string whyMissing(const std::string& name) const;
@@ -56,21 +51,7 @@ private:
     SAPListener listener_;
     bool listening_{false};
     Clock::time_point nextTry_{};
-
-    /// What the parser made of a description.
-    struct Reading {
-        std::optional<SDPSession> session;
-        std::string refusal;  ///< why there is none
-    };
-    std::map<std::string, Reading> read_;
-    std::vector<AnnouncedSession> sessions_;
-
-    /// Announced, and not taken.
-    struct Refused {
-        std::string name;
-        std::string why;
-    };
-    std::vector<Refused> refused_;
+    SessionReader reader_;
 };
 
 }  // namespace AES67::LinuxAudio

@@ -15,12 +15,16 @@
 #include "RTP/RTPReceiver.h"
 #include "RTP/RTPTransmitter.h"
 #include "PTP/PTPClock.h"
+#include <chrono>
 #include <map>
 #include <memory>
 #include <atomic>
 #include <mutex>
 #include <functional>
+#include <optional>
+#include <set>
 #include <utility>
+#include <vector>
 
 namespace AES67 {
 
@@ -134,6 +138,7 @@ public:
     /// setPTPEnabled(true).
     void setRequirePTPLock(bool require) {
         requirePTPLock_.store(require, std::memory_order_relaxed);
+        ++localChanges_;
     }
     bool getRequirePTPLock() const { return requirePTPLock_.load(std::memory_order_relaxed); }
 
@@ -149,6 +154,7 @@ public:
     /// ground — silence isn't disagreement.
     void setIgnoreRefClockMismatch(bool ignore) {
         ignoreRefClockMismatch_.store(ignore, std::memory_order_relaxed);
+        ++localChanges_;
     }
     bool getIgnoreRefClockMismatch() const {
         return ignoreRefClockMismatch_.load(std::memory_order_relaxed);
@@ -292,10 +298,10 @@ public:
     /// streams can have one name.
     std::vector<std::pair<StreamID, SDPSession>> getReceiveStreams() const;
 
-    // Auto sink-follow (RAVENNA auto_sinks_update): given a freshly parsed SAP
-    // announcement, re-point any RECEIVE stream bound to that source onto the
+    // Auto sink-follow (RAVENNA auto_sinks_update): given all that is announced
+    // now, re-point any RECEIVE stream whose source moved onto the
     // source's new transport (multicast address, port, sample rate, encoding,
-    // ptime, payload type, source filter) when it has changed, preserving the
+    // ptime, payload type, source filter), preserving the
     // sink's device-channel mapping, and its source filter too when a
     // controller chose it. Streams are matched by the sender's session name
     // AND SDP origin address, both of which have to be known, plus the unicast
@@ -303,21 +309,20 @@ public:
     // session with no name is matched by its whole o= identity instead. A
     // change in channel count is deliberately NOT followed (it would force a
     // device-channel re-map that could collide with neighbouring streams) —
-    // refused and logged instead. The decision is evaluateSinkFollow()
+    // refused and logged instead. The decision is SinkFollower's
     // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
     // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
     //
-    // `beside` is what else the host announces under that name now
-    // (announcedBeside()). Whether a stream leaves its session for another one
-    // of these is decided by SinkFollower, from the packets it gets: for that
-    // this is called at every announcement, repeats included.
-    size_t updateReceiveStreamsFromAnnouncement(const AnnouncedSession& announced,
-                                                std::vector<AnnouncedSession> beside = {});
+    // For a call about once a second, whether anything new was heard or not:
+    // what the packets say changes without that. `announced` holds only what
+    // came from the host it names as its origin, as SessionReader gives it.
+    size_t followAnnounced(std::vector<AnnouncedSession> announced,
+                           SinkFollower::TimePoint now = std::chrono::steady_clock::now());
 
-    /// The origin addresses of the receive streams that listen and get nothing
-    /// now. Without those that could not be moved: that is tried again at the
-    /// next announcement, and not every time somebody asks here.
-    std::vector<std::string> hostsOfSilentStreams() const;
+    /// How long a description that could not be followed is left alone, unless
+    /// something on this side changes before. A try costs a run of `netstat`,
+    /// and when the new receiver does not start, a gap in the old one.
+    static constexpr std::chrono::seconds kRefusedFor{60};
 
     /// Points one receive stream at what `wanted` describes. It stays the same
     /// stream: its id, its name, its whole channel mapping, the interface it
@@ -350,6 +355,9 @@ public:
     // Enable/disable auto sink-follow. On by default; a source that never
     // changes its SDP is unaffected either way.
     void setAutoSinkFollow(bool enabled);
+    bool isAutoSinkFollow() const {
+        return autoSinkFollowEnabled_.load(std::memory_order_relaxed);
+    }
 
     /// What finds the address of an interface when a sink is re-pointed, given
     /// its name, or nothing for the one this host would choose. Set before
@@ -452,23 +460,36 @@ private:
         size_t jitterBufferDepth{0};
         std::string networkInterface;
         std::string networkInterfaceSetting;
-        /// The origin of the last announcement refused for having this sink's
-        /// name and not its source. SAP repeats itself for as long as the
-        /// session lasts, so each is logged once.
-        std::string refusedOrigin;
-        /// Why it was last not moved, logged once for the same reason. For the
-        /// log only: the move is tried again at the next announcement.
-        std::string refusedMove;
+        /// The origins now announced that have this sink's name and not its
+        /// source. SAP repeats itself for as long as the session lasts, so each
+        /// is logged once.
+        std::set<std::string> strangers;
+        /// What it could not follow, and is not tried again for a time.
+        struct Refused {
+            SDPSession session;
+            std::string why;
+            SinkFollower::TimePoint at;
+            uint64_t localChanges;  ///< how many there had been then
+        };
+        std::vector<Refused> refused;
         SinkFollower follower;
-        /// At the last announcement there was one to go to, and it was refused.
-        bool couldNotFollow{false};
         SinkAudio audio() const { return receiver ? receiver->audio() : SinkAudio{}; }
     };
 
+    /// Tells of who else announces the name of this sink, once.
+    static void logStrangers(ManagedStream& managed,
+                             const std::vector<AnnouncedSession>& announced);
+
+    /// Moves the sink to the first of what its follower gives that can be
+    /// played. False when it stays. Called with streamsMutex_ held.
+    bool followSender(const StreamID& id, ManagedStream& managed, SinkFollower::TimePoint now);
+
     /// Points `managed` at what `sdp` describes, as repointReceiveStream()
-    /// says. False with the stream as it was. Called with streamsMutex_ held;
-    /// who calls it reports the change and saves once it is let go.
-    bool moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
+    /// says. Gives why not, with the stream as it was, and nothing when it was
+    /// done. Called with streamsMutex_ held; who calls it reports the change
+    /// and saves once it is let go.
+    std::optional<std::string> moveReceiver(const StreamID& id, ManagedStream& managed,
+                                            SDPSession sdp);
 
     // Validation helpers
     /// canAddStream(), or with `inPlaceOf` whether that stream could be
@@ -568,10 +589,16 @@ private:
     // the selector existed.
     std::atomic<uint32_t> txFlowPortOffset_{0};
 
-    // Auto sink-follow toggle (see updateReceiveStreamsFromAnnouncement). On
+    // Auto sink-follow toggle (see followAnnounced). On
     // by default. Atomic: read on the SAP listener's callback thread, set
     // from control paths.
     std::atomic<bool> autoSinkFollowEnabled_{true};
+    /// What followAnnounced() was last given, for a sink that is pointed
+    /// somewhere by hand.
+    std::vector<AnnouncedSession> announced_;
+    /// Counts what may let a refused move work: a setting of this device, or
+    /// a stream that went.
+    std::atomic<uint64_t> localChanges_{0};
     std::function<std::string(const std::string&)> resolveInterface_{
         NetworkUtils::resolveInterfaceToIP};
 

@@ -8,7 +8,7 @@
 #include "Driver/SDPParser.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
-#include "NetworkEngine/SinkFollow.h"
+#include "NetworkEngine/SinkAudio.h"
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
 #include "NetworkEngine/RTP/PlayoutSchedule.h"

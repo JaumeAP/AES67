@@ -10,8 +10,8 @@
 #include "doctest.h"
 
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
-#include "NetworkEngine/Discovery/FollowAnnounced.h"
 #include "NetworkEngine/Discovery/SAPSessionList.h"
+#include "NetworkEngine/Discovery/SessionReader.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/StreamManager.h"
 #include "support/ConfigFile.h"
@@ -29,6 +29,16 @@ using AES67::TestSupport::ConfigFile;
 using AES67::TestSupport::createTestMapping;
 using AES67::TestSupport::createTestSDP;
 using AES67::TestSupport::ManagerFixture;
+using AES67::TestSupport::mixSession;
+
+namespace {
+
+/// How many sinks follow this, announced on its own.
+size_t follow(ManagerFixture& fixture, const SDPSession& announced) {
+    return fixture.manager.followAnnounced({announced});
+}
+
+} // namespace
 
 TEST_CASE("A Followed Sink Keeps Its Routes, Interface And Buffer Depth") {
     const ConfigFile file("routed");
@@ -59,7 +69,7 @@ TEST_CASE("A Followed Sink Keeps Its Routes, Interface And Buffer Depth") {
     // Nothing moved: the source only says now what its filter is.
     SDPSession announced = saved;
     announced.hearOnly("192.168.1.50");
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 1);
+    CHECK(follow(restored,announced) == 1);
 
     CHECK(file.text().find("\"networkInterface\": \"lo0\"") != std::string::npos);
     const auto written = StreamConfigManager().loadConfig();
@@ -140,7 +150,7 @@ TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched O
     SDPSession moved = original;
     moved.connectionAddress = "239.69.9.9";
     fixture.manager.setAutoSinkFollow(false);
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    CHECK(follow(fixture,moved) == 0);
 
     // The same move, asked for by a controller: applied, because the switch
     // is about following announcements and not about obeying IS-05.
@@ -155,7 +165,7 @@ TEST_CASE("A Controller's Patch Is Not The Automatic Follow It Can Be Switched O
     other.hearOnly("192.168.1.60");
     CHECK(fixture.manager.repointReceiveStream(id, other));
     fixture.manager.setAutoSinkFollow(true);
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    CHECK(follow(fixture,moved) == 0);
 }
 
 TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
@@ -181,14 +191,14 @@ TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
 
     // Again as it was, then moved, then moved again: known each time, under
     // the name it was first given.
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
+    CHECK(follow(fixture,session) == 0);
     SDPSession moved = session;
     moved.setDestination("239.69.7.2");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(follow(fixture,moved) == 1);
     CHECK(listensAt() == "239.69.7.2");
     moved.sessionName = " ";   // the other way to write no name
     moved.setDestination("239.69.7.3");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 1);
+    CHECK(follow(fixture,moved) == 1);
     CHECK(listensAt() == "239.69.7.3");
 
     // Another nameless session, by any part of what identifies one.
@@ -199,7 +209,7 @@ TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
         if (part == 1) other.originUsername = "studio";
         if (part == 2) other.originAddress = "192.168.1.101";
         CAPTURE(part);
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(other) == 0);
+        CHECK(follow(fixture,other) == 0);
     }
 
     // A controller names the sink. Its transport file is another sender's,
@@ -212,10 +222,11 @@ TEST_CASE("A Nameless Stream Follows Its Own Session And A Controller") {
     CHECK(fixture.manager.repointReceiveStream(id, patched));
     CHECK(listensAt() == "239.69.7.5");
     moved.setDestination("239.69.7.6");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(moved) == 0);
+    CHECK(follow(fixture,moved) == 0);
     patched.sessionName = "-";
     patched.setDestination("239.69.7.7");
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(patched) == 1);
+    ++patched.sessionVersion;  // RFC 4566 sec 5.2: or it would be what the file said
+    CHECK(follow(fixture,patched) == 1);
     CHECK(listensAt() == "239.69.7.7");
 }
 
@@ -235,9 +246,10 @@ TEST_CASE("A Sink Patched Where It Already Listens Is The New Sender's") {
     CHECK(fixture.manager.repointReceiveStream(id, spare));
 
     main.connectionAddress = "239.69.6.2";
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(main) == 0);
+    CHECK(follow(fixture,main) == 0);
     spare.connectionAddress = "239.69.6.3";
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(spare) == 1);
+    ++spare.sessionVersion;
+    CHECK(follow(fixture,spare) == 1);
 }
 
 TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
@@ -255,9 +267,9 @@ TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
         const StreamID id = fixture.manager.addStream(first);
         REQUIRE_FALSE(id.isNull());
         REQUIRE(fixture.manager.repointReceiveStream(id, second));
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(first) == 0);
+        CHECK(follow(fixture,first) == 0);
         second.connectionAddress = "239.69.6.3";
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(second) == 1);
+        CHECK(follow(fixture,second) == 1);
         CHECK(fixture.manager.getStreamInfo(id)->multicast.ip == "239.69.6.3");
         CHECK(fixture.manager.getStreamInfo(id)->name == "Stream 1");
     }
@@ -265,16 +277,16 @@ TEST_CASE("A Sink Pointed At A Stream Of Another Name Follows That One") {
     // And after a restart.
     ManagerFixture restored;
     REQUIRE(restored.manager.loadSavedStreams());
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(first) == 0);
+    CHECK(follow(restored,first) == 0);
     second.connectionAddress = "239.69.6.4";
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(second) == 1);
+    CHECK(follow(restored,second) == 1);
 
     // Pointed back at the one it is called after, it is that one's again.
     const StreamID id = restored.manager.getActiveStreams().front().id;
     REQUIRE(restored.manager.repointReceiveStream(id, first));
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(second) == 0);
+    CHECK(follow(restored,second) == 0);
     first.connectionAddress = "239.69.6.5";
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(first) == 1);
+    CHECK(follow(restored,first) == 1);
 }
 
 TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Restart") {
@@ -295,14 +307,14 @@ TEST_CASE("A Source A Controller Chose Is Kept Through Announcements And A Resta
         patch.sourceAddress = "192.168.1.61";
         patchAddresses(wanted, patch);
         REQUIRE(fixture.manager.repointReceiveStream(id, wanted));
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(announced) == 0);
+        CHECK(follow(fixture,announced) == 0);
         CHECK(source(fixture) == "192.168.1.61");
     }
     ManagerFixture restored;
     REQUIRE(restored.manager.loadSavedStreams());
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 0);
+    CHECK(follow(restored,announced) == 0);
     announced.setDestination("239.69.6.2");
-    CHECK(restored.manager.updateReceiveStreamsFromAnnouncement(announced) == 1);
+    CHECK(follow(restored,announced) == 1);
     CHECK(source(restored) == "192.168.1.61");
     CHECK(restored.manager.getReceiveSessions().front().sourceFilters.front().destination ==
           "239.69.6.2");
@@ -325,7 +337,7 @@ TEST_CASE("Sinks Of One Source Have All Moved When The First Is Reported") {
         moved.push_back(there);
     });
     session.connectionAddress = "239.69.6.2";
-    CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 2);
+    CHECK(follow(fixture,session) == 2);
     CHECK(moved == std::vector<int>{2, 2});
 }
 
@@ -340,7 +352,7 @@ public:
     MixPlant() { fixture_.manager.setAutoSave(false); }
 
     void addSink(int session) {
-        sinks_.push_back(fixture_.manager.addStream(describe(session)));
+        sinks_.push_back(fixture_.manager.addStream(mixSession(session)));
         REQUIRE_FALSE(sinks_.back().isNull());
     }
 
@@ -355,44 +367,39 @@ public:
     }
 
     void announce(int session, int second) {
-        SAPAnnouncement heard = packet(session, second, false);
-        heard.isRepeat = !list_.take(heard);
-        act(heard);
+        list_.take(packet(session, second, false));
+        follow(second);
     }
 
     void withdraw(int session, int second) {
-        for (const SAPAnnouncement& told : list_.withdraw(packet(session, second, true))) act(told);
+        list_.withdraw(packet(session, second, true));
+        follow(second);
     }
 
 private:
-    static SDPSession describe(int session) {
-        SDPSession described = createTestSDP("Mix", 5004, 2, 48000);
-        described.originAddress = "192.168.1.50";
-        described.sessionID = static_cast<uint64_t>(100 + session);
-        described.connectionAddress = "239.69.6." + std::to_string(session);
-        return described;
+    static std::chrono::steady_clock::time_point at(int second) {
+        return std::chrono::steady_clock::time_point{} + std::chrono::seconds(second);
     }
 
-    static SAPAnnouncement packet(int session, int second, bool isDeletion) {
-        const std::string text = isDeletion ? "" : SDPParser::generate(describe(session));
+    SAPAnnouncement packet(int session, int second, bool isDeletion) const {
+        const std::string text = isDeletion ? "" : SDPParser::generate(mixSession(session));
         const std::string bytes =
             TestSupport::sapPacket(static_cast<uint8_t>(session), text, isDeletion);
         SAPAnnouncement heard =
             SAPListener::parseAnnouncement(bytes.data(), bytes.size(), "192.168.1.50");
-        heard.lastSeen = std::chrono::steady_clock::time_point{} + std::chrono::seconds(second);
-        now_ = heard.lastSeen;
+        heard.lastSeen = at(second);
         return heard;
     }
 
-    void act(const SAPAnnouncement& told) {
-        followAnnouncement(fixture_.manager, told, list_.current(now_));
-        CHECK(followForSilentStreams(fixture_.manager, list_.current(now_)) == 0);
+    void follow(int second) {
+        reader_.read(list_.current(at(second)));
+        fixture_.manager.followAnnounced(reader_.sessions(), at(second));
     }
 
     ManagerFixture fixture_;
     SAPSessionList list_;
+    SessionReader reader_;
     std::vector<StreamID> sinks_;
-    static inline std::chrono::steady_clock::time_point now_{};
 };
 
 using Sinks = std::vector<int>;
@@ -446,18 +453,52 @@ TEST_CASE("Sinks That Do Not Listen Yet Are Not Taken By The First Session Heard
 TEST_CASE("Only The Host A Session Names As Its Origin Moves A Sink") {
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);
-    SDPSession session = createTestSDP("Mix", 5004, 2, 48000);
-    session.originAddress = "192.168.1.50";
-    session.sessionID = 7;
-    REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
-    session.connectionAddress = "239.69.6.9";
-    SAPAnnouncement heard;
-    heard.sessionDescription = SDPParser::generate(session);
-    heard.sessionName = "Mix";
-    heard.sourceAddress = "192.168.1.66";
-    CHECK(followAnnouncement(fixture.manager, heard, {heard}) == 0);
-    heard.sourceAddress = "192.168.1.50";
-    CHECK(followAnnouncement(fixture.manager, heard, {heard}) == 1);
+    REQUIRE_FALSE(fixture.manager.addStream(mixSession(1)).isNull());
+    const auto announcedBy = [](const std::string& host, const SDPSession& session) {
+        SAPAnnouncement heard;
+        heard.sessionDescription = SDPParser::generate(session);
+        heard.sessionName = session.sessionName;
+        heard.sourceAddress = host;
+        return heard;
+    };
+    SessionReader reader;
+    const auto follow = [&](const std::vector<SAPAnnouncement>& heard) {
+        reader.read(heard);
+        return fixture.manager.followAnnounced(reader.sessions());
+    };
+    SDPSession moved = mixSession(1);
+    moved.connectionAddress = "239.69.6.9";
+    SDPSession honest = mixSession(6);
+    honest.originAddress = "192.168.1.66";
+
+    const SAPAnnouncement forged = announcedBy("192.168.1.66", moved);
+    CHECK(follow({forged}) == 0);
+    // Nor in the company of one that is that host's own, whichever comes first.
+    CHECK(follow({forged, announcedBy("192.168.1.66", honest)}) == 0);
+    CHECK(follow({announcedBy("192.168.1.66", honest), forged}) == 0);
+    CHECK(follow({announcedBy("192.168.1.50", moved)}) == 1);
+}
+
+TEST_CASE("A Sink Pointed At An Address Alone Stays There While Its Old Sender Repeats Itself") {
+    // An IS-05 patch without a transport file: the sink keeps the sender's name
+    // and origin.
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    const StreamID id = fixture.manager.addStream(mixSession(1));
+    SUBCASE("which was heard before") { CHECK(follow(fixture, mixSession(1)) == 0); }
+    SUBCASE("which was not") {}
+    SDPSession wanted = mixSession(1);
+    ConnectionPatch patch;
+    patch.multicastAddress ="239.69.6.99";
+    patchAddresses(wanted, patch);
+    REQUIRE(fixture.manager.repointReceiveStream(id, wanted));
+    for (int second = 0; second < 3; ++second) CHECK(follow(fixture, mixSession(1)) == 0);
+    CHECK(fixture.manager.getStreamInfo(id)->multicast.ip == "239.69.6.99");
+
+    // Until it says something else.
+    SDPSession moved = mixSession(1);
+    moved.connectionAddress = "239.69.6.9";
+    CHECK(follow(fixture, moved) == 1);
 }
 
 TEST_CASE("A Gap In What This Host Hears Moves No Sink") {
@@ -540,7 +581,7 @@ TEST_CASE("A Source That Changes Its Channel Count Leaves The Sink As It Is") {
     REQUIRE_FALSE(fixture.manager.addStream(session).isNull());
     session.numChannels = 4;
     for (int announcement = 0; announcement < 2; ++announcement) {
-        CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 0);
+        CHECK(follow(fixture,session) == 0);
         CHECK(fixture.manager.getReceiveSessions().front().numChannels == 2);
     }
 }

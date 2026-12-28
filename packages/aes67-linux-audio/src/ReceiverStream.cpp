@@ -125,7 +125,8 @@ void ReceiverStream::start(Clock::time_point now) {
 
 void ReceiverStream::tick(Clock::time_point now) {
     const SinkAudio audio = receiver_ ? receiver_->audio() : SinkAudio{};
-    if (auto session = source_.poll(session_, audio, now)) {
+    const auto why = [this](const SDPSession& session) { return whyNot(session); };
+    if (auto session = source_.poll(session_, audio, now, why)) {
         stop();
         session_ = std::move(session);
         nextStart_ = now;

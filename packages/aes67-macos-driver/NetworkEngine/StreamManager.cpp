@@ -10,6 +10,7 @@
 #include "NetworkEngine/SinkFollow.h"
 #include "NetworkEngine/TxSession.h"
 #include "NetworkEngine/Discovery/SDPFetcher.h"
+#include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "Driver/DebugLog.h"
 #include <algorithm>
 #include <fstream>
@@ -319,6 +320,7 @@ bool StreamManager::removeStream(const StreamID& id) {
 
     // Remove from map
     streams_.erase(it);
+    ++localChanges_;
 
     // With nothing running there's no clock to agree with any more, so the
     // next stream — whatever grandmaster it names — sets the new one.
@@ -758,50 +760,20 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
     autoSinkFollowEnabled_.store(enabled, std::memory_order_relaxed);
 }
 
-
-std::vector<std::string> StreamManager::hostsOfSilentStreams() const {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-    std::vector<std::string> hosts;
-    for (const auto& [id, s] : streams_) {
-        const SinkAudio::State state = s.audio().state;
-        if (!s.isTransmit && !s.couldNotFollow &&
-            (state == SinkAudio::State::Silent || state == SinkAudio::State::Waiting)) {
-            hosts.push_back(s.sdp.originAddress);
-        }
-    }
-    return hosts;
-}
-
-size_t StreamManager::updateReceiveStreamsFromAnnouncement(const AnnouncedSession& announced,
-                                                           std::vector<AnnouncedSession> beside) {
-    if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
-    beside.push_back(announced);
+size_t StreamManager::followAnnounced(std::vector<AnnouncedSession> announced,
+                                      SinkFollower::TimePoint now) {
+    if (!isAutoSinkFollow()) return 0;
 
     // Matched and moved under one lock: a controller's patch in between would
     // be undone by what was decided before it.
     std::vector<StreamInfo> moved;
     {
         std::lock_guard<std::mutex> lock(streamsMutex_);
-        for (auto& pair : streams_) {
-            ManagedStream& s = pair.second;
+        announced_ = std::move(announced);
+        for (auto& [id, s] : streams_) {
             if (s.isTransmit) continue; // only receive sinks follow
-
-            const SinkFollowDecision d = evaluateSinkFollow(s.sdp, announced);
-            if (d == SinkFollowDecision::OtherOrigin &&
-                s.refusedOrigin != announced.originAddress) {
-                s.refusedOrigin = announced.originAddress;
-                AES67_LOGF("StreamManager: '%s' is announced by %s and sink '%s' "
-                           "follows the one of %s; not re-pointed",
-                           announced.sessionName.c_str(), announced.originAddress.c_str(),
-                           s.sdp.sessionName.c_str(), s.sdp.originAddress.c_str());
-            }
-            s.couldNotFollow = false;
-            for (const SDPSession& next : s.follower.next(s.sdp, beside, s.audio())) {
-                s.couldNotFollow = !moveReceiver(pair.first, s, next);
-                if (s.couldNotFollow) continue;
-                moved.push_back(s.info);
-                break;
-            }
+            logStrangers(s, announced_);
+            if (followSender(id, s, now)) moved.push_back(s.info);
         }
     }
 
@@ -810,15 +782,72 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const AnnouncedSessio
     return moved.size();
 }
 
+void StreamManager::logStrangers(ManagedStream& managed,
+                                 const std::vector<AnnouncedSession>& announced) {
+    std::set<std::string> now;
+    for (const AnnouncedSession& one : announced) {
+        if (evaluateSinkFollow(managed.sdp, one) != SinkFollowDecision::OtherOrigin) continue;
+        if (now.insert(one.originAddress).second &&
+            managed.strangers.count(one.originAddress) == 0) {
+            AES67_LOGF("StreamManager: '%s' is announced by %s and sink '%s' "
+                       "follows the one of %s; not re-pointed",
+                       one.sessionName.c_str(), one.originAddress.c_str(),
+                       managed.sdp.sessionName.c_str(), managed.sdp.originAddress.c_str());
+        }
+    }
+    managed.strangers = std::move(now);
+}
+
+bool StreamManager::followSender(const StreamID& id, ManagedStream& managed,
+                                 SinkFollower::TimePoint now) {
+    const uint64_t localChanges = localChanges_.load();
+    for (const SDPSession& next :
+         managed.follower.next(managed.sdp, announced_, managed.audio(), now)) {
+        const auto refused = std::find_if(
+            managed.refused.begin(), managed.refused.end(),
+            [&](const ManagedStream::Refused& one) { return isSameDescription(one.session, next); });
+        const bool isKnown = refused != managed.refused.end();
+        if (isKnown && now - refused->at < kRefusedFor && refused->localChanges == localChanges) {
+            continue;
+        }
+
+        const SDPSession before = managed.sdp;
+        const std::optional<std::string> why = moveReceiver(id, managed, next);
+        if (!why) {
+            managed.follower.moved(before, managed.sdp, now);
+            managed.refused.clear();
+            return true;
+        }
+        if (!isKnown || refused->why != *why) {
+            AES67_LOGF("StreamManager: '%s' not re-pointed: %s",
+                       managed.sdp.sessionName.c_str(), why->c_str());
+        }
+        if (isKnown) managed.refused.erase(refused);
+        managed.refused.push_back({next, *why, now, localChanges});
+        // A sender that goes on changing leaves no more than this behind.
+        if (managed.refused.size() > SessionDirectory::kMost) {
+            managed.refused.erase(managed.refused.begin());
+        }
+    }
+    return false;
+}
+
 bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& wanted) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
     const auto it = streams_.find(id);
     if (it == streams_.end() || it->second.isTransmit) return false;
-    if (!moveReceiver(id, it->second, wanted)) return false;
-    it->second.follower = SinkFollower::pointedByHand();
+    ManagedStream& managed = it->second;
+    const SDPSession before = managed.sdp;
+    if (const auto why = moveReceiver(id, managed, wanted)) {
+        AES67_LOGF("StreamManager: '%s' not re-pointed: %s", before.sessionName.c_str(),
+                   why->c_str());
+        return false;
+    }
+    managed.follower = SinkFollower::pointedByHand(before, managed.sdp, announced_);
+    managed.refused.clear();
 
-    const StreamInfo changed = it->second.info;
+    const StreamInfo changed = managed.info;
     lock.unlock();   // see addStream
 
     notifyStreamStatusChanged(changed);
@@ -826,16 +855,8 @@ bool StreamManager::repointReceiveStream(const StreamID& id, const SDPSession& w
     return true;
 }
 
-bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp) {
-    const auto refuse = [&managed](const std::string& why) {
-        if (managed.refusedMove != why) {
-            AES67_LOGF("StreamManager: '%s' not re-pointed: %s",
-                       managed.sdp.sessionName.c_str(), why.c_str());
-        }
-        managed.refusedMove = why;
-        return false;
-    };
-
+std::optional<std::string> StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed,
+                                                       SDPSession sdp) {
     // The sink keeps its name, whoever sends, and remembers the sender's to
     // follow it by.
     if (!sdp.senderName && sdp.sessionName != managed.sdp.sessionName) {
@@ -844,14 +865,14 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
     sdp.sessionName = managed.sdp.sessionName;
 
     if (sdp.numChannels != managed.sdp.numChannels) {
-        return refuse("it has " + std::to_string(managed.sdp.numChannels) +
-                      " channels and what it was pointed at has " +
-                      std::to_string(sdp.numChannels) + " (needs manual re-map)");
+        return "it has " + std::to_string(managed.sdp.numChannels) +
+               " channels and what it was pointed at has " + std::to_string(sdp.numChannels) +
+               " (needs manual re-map)";
     }
 
     if (!sameTransport(managed.sdp, sdp)) {
         std::string error;
-        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) return refuse(error);
+        if (!canCarry(sdp, /*isTransmit=*/false, &error, &id)) return error;
 
         // The address of the interface, again: it may have another one by now.
         // Only what a file asked for; a stream added here listens on them all.
@@ -869,11 +890,11 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
             managed.receiver->stop();
             if (!receiver->start()) {
                 const bool back = managed.receiver->start();
-                return refuse("could not listen at " + sdp.connectionAddress + ":" +
-                              std::to_string(sdp.port) +
-                              (back ? "; it stays where it was"
-                                    : ", nor again where it was, so it is silent until "
-                                      "audio restarts"));
+                return "could not listen at " + sdp.connectionAddress + ":" +
+                       std::to_string(sdp.port) +
+                       (back ? "; it stays where it was"
+                             : ", nor again where it was, so it is silent until "
+                               "audio restarts");
             }
         }
         managed.receiver = std::move(receiver);
@@ -886,12 +907,11 @@ bool StreamManager::moveReceiver(const StreamID& id, ManagedStream& managed, SDP
     // Also when it already listened there: whose stream it is may have changed,
     // and that is who it follows from here on.
     managed.sdp = sdp;
-    managed.refusedOrigin.clear();
-    managed.refusedMove.clear();
+    managed.strangers.clear();
     describe(managed.info, sdp);
     recomputeActiveGrandmaster();
     ensurePTPClockForDomain(sdp.ptpDomain);
-    return true;
+    return std::nullopt;
 }
 
 std::optional<uint16_t> StreamManager::getSourcePort(const StreamID& id) const {
@@ -932,6 +952,7 @@ void StreamManager::setCompatibilityProfile(CompatibilityProfileKind kind) {
     // without it (from getAddStreamError) — so it can neither take the lock
     // itself nor rely on callers having taken it.
     profileKind_.store(kind, std::memory_order_relaxed);
+    ++localChanges_;
     AES67_LOGF("StreamManager: compatibility profile set to '%s'",
                CompatibilityProfile::forKind(kind).displayName.c_str());
     // Deliberately does NOT re-validate streams already added: tightening
@@ -1113,6 +1134,7 @@ void StreamManager::setIOActive(bool active) {
     if (wasActive == active) {
         return; // No state change
     }
+    ++localChanges_;
 
     if (active) {
         AES67_LOGF("StreamManager::setIOActive: Starting %zu stream(s)", streams_.size());
@@ -1151,6 +1173,7 @@ bool StreamManager::setDeviceSampleRate(double sampleRate) {
     if (!allCompatible) return false;
 
     currentDeviceSampleRate_.store(sampleRate);
+    ++localChanges_;
     return true;
 }
 
@@ -1523,13 +1546,13 @@ bool StreamManager::saveAllStreamsInternal() {
 void StreamManager::autoSaveIfEnabled() {
     // Every real caller (addStream/removeStream/createTxStream/
     // updateMapping/repointReceiveStream/
-    // updateReceiveStreamsFromAnnouncement) lets streamsMutex_ go before
+    // followAnnounced) lets streamsMutex_ go before
     // reaching this -- "see addStream" at each call site -- specifically so a callback and
     // the disk write happen outside the lock. This used to assume the
     // opposite ("we're already holding streamsMutex_") and called
     // saveAllStreamsInternal(), which iterates streams_ with no lock of its
     // own: a second thread (e.g. the SAP listener's
-    // updateReceiveStreamsFromAnnouncement()) could be changing the same
+    // followAnnounced()) could be changing the same
     // std::map at the same time. Locking here, once, is what
     // saveAllStreams() already does for the same internal helper.
     if (autoSaveEnabled_) {
