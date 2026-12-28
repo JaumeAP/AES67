@@ -1,53 +1,58 @@
 # aes67-linux-ptpd
 
-A PTP grandmaster for Linux, written for a Raspberry Pi 5.
+A PTP grandmaster for Linux, written to be the clock of a word clock box on a
+Raspberry Pi Compute Module 5.
 
-The Pi 5's ethernet controller keeps a PTP hardware clock. That is the whole
-reason this package exists: the kernel exposes it as `/dev/ptpN`, the NIC
-stamps packets against it, and a master that announces that clock is
-announcing the same time its timestamps are taken from. A daemon reading
-`CLOCK_REALTIME` instead would be announcing one clock and stamping with
-another.
+The CM5's ethernet keeps a PTP hardware clock, and that clock has an input for
+a pulse. That is the whole reason this package exists: the kernel exposes it as
+`/dev/ptpN`, the NIC stamps packets against it, and a master that announces
+that clock is announcing the same time its timestamps are taken from. A daemon
+reading `CLOCK_REALTIME` instead would be announcing one clock and stamping
+with another. Any other machine whose NIC has such a clock will do too; without
+an input for the pulse, as on a Pi 5, it can only run free.
 
-It announces itself and nothing else. There is no BMCA here and no slave side:
-this is the clock at the top, and a second master on the segment is reported
-rather than negotiated with. What is not implemented is not half implemented.
+It is a master and never a slave. It listens before it says anything, gives way
+to a better master, and comes back when that one is gone.
 
 ## What it sends
 
-- **Announce**, at the profile's rate, carrying the dataset a BMCA elsewhere
+- **Announce**, at the profile's rate, carrying the dataset the election
   compares: priority1, priority2, the clock class and accuracy, and this
-  clock's identity, built from the interface's MAC.
+  clock's identity, built from the interface's MAC. Its originTimestamp is
+  zero, as IEEE 1588-2008 13.5.2.1 allows: see "The Compute Module 5" for why
+  the clock is not read.
 - **Sync** and **Follow_Up**, two-step. The Sync goes out and the NIC reports
-  when it left; that number is what the Follow_Up carries. When no transmit
-  timestamp comes back, no Follow_Up is sent at all -- a Follow_Up carrying a
-  time nobody measured is worse than a missing one.
+  when it left; that number is what the Follow_Up carries. The next Sync waits
+  for it, `--tx-timeout-ms` at most. When no transmit timestamp comes back, no
+  Follow_Up is sent at all -- a Follow_Up carrying a time nobody measured is
+  worse than a missing one.
 - **Delay_Resp**, to each Delay_Req, carrying the hardware receive timestamp
   and the requester's port identity.
 
-## Against a real slave
+All of it is PTP 2.0 (minorVersionPTP 0), over UDP and IPv4. The delay
+mechanism is the end-to-end one. Peer delay is not answered, so the `gptp`
+profile is refused.
 
-`Tests/TestRavennaSlaveInterop.cpp` holds what this daemon sends against the
-rules of the slave it will actually face: the RAVENNA ALSA kernel module,
-which arrives inside this repository's `external/aes67-linux-daemon`
-submodule, at `3rdparty/ravenna-alsa-lkm`.
-`Tests/support/RavennaSlave` mirrors `process_PTP_packet` from that module's
-own `driver/PTP.c`, which cannot be called from here -- kernel C, reading whole
-frames out of a netfilter hook.
+## Who is the master
 
-That slave is stricter than IEEE 1588 in three ways worth knowing:
+The election is the one of IEEE 1588-2008 9.3, with the comparison and the
+table of masters that the macOS driver of this repository uses.
 
-- It elects one master and drops every Sync that does not carry that clock's
-  identity.
-- It reads an Announce on another domain and puts it down: the domain has to
-  be the one it was configured with.
-- It drops its lock when Sync sequence numbers arrive more than four apart,
-  and it expects a Sync at least every two seconds and an Announce from its
-  master at least every five.
+- It listens for three announce intervals before its first message.
+- Another master counts from its second Announce, and until it has been silent
+  for three of its own intervals.
+- While a better one is there it is passive: no Announce, no Sync, no
+  Delay_Resp. It goes on following its own reference, so that it is ready.
 
-The suite feeds it the bytes `PtpWire` really builds, at the profile rates,
-and checks all of that -- including that our Sync sets the two-step flag,
-which is the bit the module reads to decide whether to wait for the Follow_Up.
+For two boxes, run one of them with `--preset standby`. Priority1 is compared
+before the clock class: the standby takes over when the first box is silent,
+not when it has only lost its reference. Both boxes put their pulse on the
+second, but neither knows which second it is. When the standby takes over the
+slaves jump by whole seconds, unless somebody has set both clocks.
+
+A slave must not think itself better than the standby. `ptp4l` compares its own
+priority1 even when it is slave only: with the 128 it starts with it follows the
+first box and not the standby, which is at 200. Set `priority1 255` in it.
 
 ## Locking it to a reference
 
@@ -55,18 +60,18 @@ A NIC clock left alone free-runs on its crystal. Every device on the network
 then agrees with it to the nanosecond and the whole network drifts together,
 away from the studio. `--reference` is what fixes that:
 
-    sudo ./build/aes67-ptpd --interface eth0 --profile aes67 --reference
+    sudo ./build/aes67-ptpd --interface eth0 --reference
 
 It asks the PHC for external timestamps (`PTP_EXTTS_REQUEST2`) and steers the
 clock to the edges it gets, through `clock_adjtime`. The servo is not a new
 one: it is `packages/t41-ptp`'s `ptp-servo`, the same loop the Teensy box runs
-against its word clock, with the same gains and the same 100 ppm bound.
+against its word clock, with the same 100 ppm bound.
 
 The edge has to be stamped by the PHC, not by the kernel. That is a separate
 capability from stamping packets -- a NIC can do one and not the other -- so
 check before wiring anything:
 
-    cat /sys/class/ptp/ptp0/n_ext_ts
+    cat /sys/class/ptp/ptp0/n_external_timestamps
 
 Zero means this path does not exist on that board, and the daemon says so and
 stops rather than falling back to `/dev/pps`, which stamps against
@@ -74,14 +79,74 @@ stops rather than falling back to `/dev/pps`, which stamps against
 the whole design is trying to avoid.
 
 What it wants on that pin is one pulse per second. A word clock is 48 kHz and
-has to be divided down first, in hardware -- on a Pi 5 the RP1's PIO can do it
-with no CPU and no interrupts.
+has to be divided down first, in hardware.
+
+- The pulse is found wherever in the second it is: the clock is stepped, and
+  then slewed. It is locked after ten edges in a row inside the lock window.
+- An edge is believed when it is a whole number of seconds from the last one.
+  One that is lost, doubled or out of place moves nothing.
+- After 3.5 seconds without an edge in the window it no longer calls itself
+  locked, and holds the frequency it had.
+- A pulse every two or three seconds looks like one with edges lost, and is
+  not told apart from it.
 
 While it is locked the daemon announces clockClass 13, "synchronised to an
 application-specific source", and timeSource OTHER. Not clockClass 6: that
 means a primary reference such as GPS, and a word clock gives frequency and a
-boundary, never traceable absolute time. Unlocked it goes back to 248, which
-is what the log line says when it changes.
+boundary, never traceable absolute time. Unlocked it goes back to 248, also
+while it holds the frequency it had: class 14 promises a holdover within a
+specification, and the crystal of a NIC has none.
+
+The flag ptpTimescale is always clear, as class 13 wants it (1588-2008
+7.6.2.4): the time sent is a time of its own, not TAI. A slave follows it all
+the same, and must not work out the time of day from it. The offset to UTC is
+sent, not as valid.
+
+## The Compute Module 5
+
+What follows was read in the driver of the Raspberry Pi kernel
+(`drivers/net/phy/bcm-phy-ptp.c`, 6.12 and 6.18) and in the register notes of
+<https://github.com/jclark/bcm54210pe-ptp-re>. The daemon is written around it.
+
+- There are two PTP clocks, the MAC's and the PHY's. The PHY's is the one that
+  stamps the packets and has the input. The daemon opens the one that the
+  kernel says stamps the packets, refuses another, and compares the first
+  timestamp with it.
+- The clock is behind a slow bus: a reading takes 2 ms, and a reading or a step
+  can lose the edge that is waiting. The daemon reads it once, for its first
+  timestamp, and otherwise touches it only right after an edge.
+- A step lands up to 4.7 ms short. The daemon measures by how much, and allows
+  for it the second time.
+- The driver looks for an edge every quarter of a second. Edges come late, and
+  some do not come.
+- Turning the input on or off while edges arrive can hang the driver. If the
+  pin already has the function the daemon only listens, and asks for edges if
+  none has come in three seconds. It never turns the input off, not even when
+  it ends.
+- Without a carrier the clock stands still. Loss of carrier is loss of lock,
+  nothing is sent, and when it returns the pulse is looked for from the start.
+- The clock belongs to the interface only once it is up. Started earlier, the
+  daemon ends with an error, and the unit starts it again.
+
+**Slaves that send PTP 2.1 do not work with it.** The PHY recognises only PTP
+2.0. Of any other version 2 event the driver removes eight octets as if they
+were a timestamp, and the kernel drops what is left before any program can see
+it. Such a slave gets the Sync, never an answer to its Delay_Req, and so never
+the path delay. linuxptp 4 sends 2.1 unless it is told not to:
+
+    ptp_minor_version 0
+
+The daemon cannot tell who such a slave is. It counts the packets that this
+machine has dropped for being cut short (`truncatedPackets` in the status
+file), and warns once. Peer delay did not work with that driver until a fix of
+December 2026, nor does PTP over IPv6; this daemon has neither.
+
+A message is stamped some way from the connector, more on the way in than on
+the way out. `--ingress-latency` and `--egress-latency` take that out as IEEE
+1588-2008 7.3.4.2 says. The register notes measured 265 ns of ingress latency
+that the driver does not compensate; the value has to be confirmed on the board
+it is used on. The delay of the pulse input itself, some tens of nanoseconds,
+is not compensated.
 
 ## What it says while it runs
 
@@ -89,9 +154,10 @@ One line a second, on stdout, which is the journal under systemd. A daemon
 that only speaks when something is wrong cannot be told apart from a stopped
 one.
 
-    [ptpd] external  clockClass 13  announce 42  sync 336  delay_resp 12  no-followup 0  hw  offset +37 ns  drift -1240.5 ns/s  edges 42 (0 dropped, last 0.3 s ago)
+    [ptpd] master     external  clockClass 13  announce 42  sync 336  delay_resp 12  no-followup 0  hw  offset +37 ns  drift -1240.5 ns/s  edges 42 (0 dropped, last 0.3 s ago)
 
-The first word is where the time is coming from, and there are three:
+The first word is what the port is doing: `nolink`, `listening`, `master` or
+`passive`. The second is where the time is coming from:
 
 - `internal` -- the NIC's own crystal, free-running. No reference configured.
 - `waiting` -- a reference is configured and the clock is not following it:
@@ -103,29 +169,87 @@ were never followed up. It should stay at zero; a number that climbs means the
 NIC is not returning stamps and the slaves are getting nothing to correct
 against.
 
-After three seconds with no edge a locked clock stops calling itself locked
-and goes back to announcing 248, while holding the frequency the servo last
-set. One missed edge is a glitch, three is a cable.
+### The status file
+
+`--status-file PATH` writes the same as JSON, for a program that watches it.
+The file is written beside and renamed, so it is always whole, once a second
+and at every change of state. Put it in `/run`, which is memory: on a disk the
+daemon waits for each write, and sends nothing meanwhile.
+
+```json
+{
+  "version": 1,
+  "pid": 812,
+  "counter": 4711,
+  "monotonicMs": 123456789,
+  "role": "master",
+  "interface": "eth0",
+  "link": true,
+  "preset": "default",
+  "profile": "aes67",
+  "domain": 0,
+  "priority1": 128,
+  "clockClass": 13,
+  "clock": "PHC /dev/ptp0",
+  "timestamps": "hardware",
+  "clockIdentity": "b8:27:eb:ff:fe:01:02:03",
+  "grandmaster": {"identity": "b8:27:eb:ff:fe:01:02:03", "self": true, "priority1": 128, "clockClass": 13},
+  "reference": {"state": "external", "locked": true, "offsetNs": 12, "driftNsps": -18000.1, "edges": 4711, "dropped": 0, "lastEdgeAgeMs": 412},
+  "messages": {"announce": 4711, "sync": 37688, "delayResp": 9000, "syncWithoutFollowUp": 0, "malformed": 0, "requestsWithoutTimestamp": 0, "peerDelayRequests": 0, "truncatedPackets": 0}
+}
+```
+
+- `counter` goes up with every write and `monotonicMs` is `CLOCK_MONOTONIC` at
+  that moment. Older than three seconds means stopped or stuck.
+- `role` is the first word of the log line, or `stopped`.
+- `clockClass` is what an Announce says, or would say.
+- `grandmaster` is who is in charge, and null while there is no telling.
+- `lastEdgeAgeMs` is null until the first edge.
+- `requestsWithoutTimestamp` and `truncatedPackets` going up mean slaves that
+  send PTP 2.1. The second counts for the whole machine.
+
+It ends with 0 when it is told to stop, 1 when it cannot run, and 2 for a
+command line it does not understand. The reason is the last line on stderr.
 
 ## The numbers come from the shared table
 
 The domain, the sdoId and the three intervals are not in this package. They are
 `packages/aes67-profiles`, which the Teensy firmware and the macOS driver read
-too, so what this announces and what they expect cannot drift apart.
+too, so what this announces and what they expect cannot drift apart. A preset
+is one of those profiles and two numbers of this package:
 
-    --profile aes67         8 Sync/s, 1 Announce/s, 8 Delay_Req/s
-    --profile aes67-tight   16 Sync/s, 1 Announce/s, 16 Delay_Req/s
-    --profile default1588   1 Sync/s, 1 Announce every 2 s
-    --profile gptp          802.1AS's numbers, majorSdoId 1
+| `--preset` | `--profile` | Sync | Announce | `--priority1` | `--lock-window` |
+| --- | --- | --- | --- | --- | --- |
+| `default` | `aes67` | 8 a second | 1 a second | 128 | 100 ns |
+| `conservative` | `default1588` | 1 a second | every 2 s | 128 | 100 ns |
+| `tight` | `aes67-tight` | 16 a second | 1 a second | 128 | 50 ns |
+| `standby` | `aes67` | 8 a second | 1 a second | 200 | 100 ns |
 
-What this package decides for itself is what describes the clock rather than
-the ecosystem: `--priority1`, `--priority2` and the announced quality.
+`--profile`, `--priority1` and `--lock-window` win over the preset.
+
+To change it while it runs, write one of the names into the file given with
+`--preset-file` and send SIGHUP (`systemctl reload aes67-ptpd`). The lock and
+the sequence numbers are kept. A name there is not is refused in the log and
+changes nothing; an empty file, or none, means `--preset`.
+
+## The other options
+
+| Option | Meaning |
+| --- | --- |
+| `--interface NAME` | `eth0` unless given |
+| `--priority2 N`, `--utc-offset N` | 128 and 37 unless given |
+| `--reference`, `--reference-channel N`, `--reference-pin N` | 0 and 0 on the CM5 |
+| `--phc /dev/ptpN` | only checked: it fails if that clock does not stamp the packets |
+| `--tx-timeout-ms N` | 200 unless given |
+| `--ingress-latency NS`, `--egress-latency NS` | 0 unless given |
+| `--allow-software-timestamps` | runs without a hardware clock, for seeing traffic; not a way to run a grandmaster |
+| `--verbose` | says each malformed message and each Sync without a stamp |
 
 ## Getting it onto the Pi without building it
 
-Every push builds it on a native arm64 runner -- the Pi 5's own architecture,
-no cross toolchain and no emulation -- inside Debian 12, so the binary starts
-on both Raspberry Pi OS Bookworm and Trixie. Open the `linux-ptpd` workflow on
+Every push builds it on a native arm64 runner -- the Pi's own architecture, no
+cross toolchain and no emulation -- inside Debian 12, so the binary starts on
+both Raspberry Pi OS Bookworm and Trixie. Open the `linux-ptpd` workflow on
 GitHub, take the newest green run, download the `aes67-ptpd-arm64` artifact,
 and on the Pi:
 
@@ -149,7 +273,7 @@ do if you are changing anything.
     sudo cmake --install build
 
 `cmake --install` puts the binary in `/usr/local/bin` and the unit in
-`/lib/systemd/system`.
+`/usr/local/lib/systemd/system`.
 
 ## Running it
 
@@ -157,30 +281,51 @@ do if you are changing anything.
 
 Or by hand, which is what to do the first time:
 
-    sudo ./build/aes67-ptpd --interface eth0 --profile aes67 --verbose
+    sudo ./build/aes67-ptpd --interface eth0 --verbose
 
 Two privileges are needed and no others: `CAP_NET_ADMIN` to turn the NIC's
 timestamping on through `SIOCSHWTSTAMP`, and `CAP_NET_BIND_SERVICE` for UDP 319
-and 320. The unit in `systemd/` grants exactly those.
+and 320. The unit in `systemd/` grants exactly those. It does not pass
+`--reference`: add it, with the latencies, in a drop-in
+(`systemctl edit aes67-ptpd`).
 
 If the interface has no PTP hardware clock, or the kernel refuses to enable
-stamping, the daemon stops and says so. `--allow-software-timestamps` runs it
-anyway on kernel timestamps, which is useful for seeing traffic on a laptop and
-is not a way to run a grandmaster.
-
-Check what the interface offers before blaming the daemon:
+stamping, the daemon stops and says so. Check what the interface offers before
+blaming the daemon:
 
     ethtool -T eth0
 
 ## What is checked, and where
 
-`scripts/gate.sh` builds the package and runs `Tests/TestPtpWire.cpp`, which
-checks the byte layout of all four messages offset by offset against IEEE
-1588-2008 section 13. That suite builds anywhere, which is the reason
-`src/PtpWire.cpp` knows nothing about sockets: a wrong offset is invisible on
-the wire -- a slave does not complain about a Follow_Up whose timestamp sits
-two octets late, it is simply wrong about the time.
+`scripts/gate.sh` builds the package and runs the suites that need no network,
+on macOS and on Linux:
 
-The Linux half -- `PtpSockets.cpp`, `PhcClock.cpp` -- is compiled by CI on
-Linux (`.github/workflows/linux-ptpd.yml`). It has never been run against real
-PTP slaves on real hardware, and this README will say so until it has.
+- `TestPtpWire`: the layout of the messages, offset by offset, against IEEE
+  1588-2008 section 13. A wrong offset is invisible on the wire: a slave does
+  not complain about a Follow_Up whose timestamp sits two octets late, it is
+  simply wrong about the time.
+- `TestReferenceLoop`: the clock against its pulse, with a simulated clock as
+  slow and inexact as the CM5's (`Tests/support/SimulatedPhc.h`): lost, late,
+  double and misplaced edges, wrong rates, steps, a carrier that goes.
+- `TestGrandmaster`: what is sent, when and what is answered, on a simulated
+  network (`Tests/support/FakeTransport.h`): late and missing timestamps, the
+  election, the link, a change of preset.
+- `TestStatusFile`, `TestOptions`, `TestReferenceMath`.
+- `TestRavennaSlaveInterop`: the messages against the slave this daemon will
+  often face, the RAVENNA ALSA kernel module, whose own `driver/PTP.c` is
+  compiled into the test. It comes with `external/aes67-linux-daemon`. That
+  slave drops every Sync that is not of the master it elected, ignores another
+  domain, and loses its lock when Sync numbers arrive more than four apart.
+
+`sudo scripts/network-tests.py BUILD_FOLDER` runs the daemon itself on Linux,
+in network namespaces with software timestamps: linuxptp's `ptp4l` as its
+slave and as a better and a worse master, a network that loses, delays and
+reorders, the interface and the cable down and up, a standby that takes over
+and gives back, the presets, and with `--soak SECONDS` a long run that watches
+the memory and every Announce.
+
+What no test here shows, because it takes the board: hardware timestamps, the
+real shortfall of a step, that the input does not hang, what the clock does
+when the carrier goes, that PTP 2.1 requests are lost as described, and the
+latencies. It has not run on a Compute Module 5 yet, and this README will say
+so until it has.
