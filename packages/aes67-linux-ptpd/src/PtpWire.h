@@ -44,7 +44,6 @@ inline constexpr size_t kMaxMessageSize = 1500;
 /// byte is octet 6.
 inline constexpr uint16_t kFlagTwoStep = 0x0200;
 inline constexpr uint16_t kFlagUnicast = 0x0400;
-inline constexpr uint16_t kFlagPtpTimescale = 0x0008;
 inline constexpr uint16_t kFlagCurrentUtcOffsetValid = 0x0004;
 inline constexpr uint16_t kFlagTimeTraceable = 0x0010;
 inline constexpr uint16_t kFlagFrequencyTraceable = 0x0020;
@@ -86,13 +85,24 @@ struct PortContext {
 /// is a fixed offset.
 bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out);
 
+/// Whether a message is for this port to read: of its domain, of its profile
+/// (ptpIsForMasterOf) and not of its own clock.
+bool isForPort(const PTPHeader& header, const PortContext& port);
+
+/// What this port announces, and what another one did, as the dataset that the
+/// shared comparison reads (NetworkEngine/PTP/PTPForeignMasterTable.h). The
+/// message must have passed ptpCheckMessage(), and when it was received is for
+/// the caller to fill in.
+PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& dataset);
+PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header);
+
 /// The requesting port identity of a Delay_Req is its source port identity,
 /// so parseHeader is all a Delay_Resp needs. These four return the number of
 /// bytes written, which is the message's own size, and write nothing if the
 /// buffer is smaller than that.
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      const AnnounceDataset& dataset, uint16_t sequenceId,
-                     int8_t logAnnounceInterval, uint64_t originTimeNs);
+                     int8_t logAnnounceInterval);
 
 size_t buildSync(uint8_t* out, size_t capacity, const PortContext& port,
                  uint16_t sequenceId, int8_t logSyncInterval);

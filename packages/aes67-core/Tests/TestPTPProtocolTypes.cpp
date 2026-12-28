@@ -68,6 +68,19 @@ TEST_CASE("Another version or a type nobody reads is not a malformed message") {
     CHECK(ptpCheckMessage(nullptr, 44) == PTPMessageCheck::Malformed);
 }
 
+TEST_CASE("A master hears its own profile, and a Delay_Req of version 1 hardware") {
+    for (const PTPMessageType type :
+         {PTPMessageType::Sync, PTPMessageType::Delay_Req, PTPMessageType::Announce}) {
+        CAPTURE(static_cast<int>(type));
+        CHECK(ptpIsForMasterOf(0, type, 0));
+        CHECK(ptpIsForMasterOf(1, type, 1));
+        CHECK_FALSE(ptpIsForMasterOf(1, type, 0));
+        CHECK_FALSE(ptpIsForMasterOf(0, type, 2));
+        CHECK_FALSE(ptpIsForMasterOf(0, type, 3));
+        CHECK(ptpIsForMasterOf(0, type, 1) == (type == PTPMessageType::Delay_Req));
+    }
+}
+
 TEST_CASE("Corrections add up without overflowing and keep their sign") {
     CHECK(ptpCorrectionToNanoseconds(65536) == 1);
     CHECK(ptpCorrectionToNanoseconds(-65536) == -1);

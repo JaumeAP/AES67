@@ -1,11 +1,11 @@
 #!/bin/bash
 # The gate for this package.
 #
-# On Linux it builds everything, the daemon included, and runs the wire suites.
-# On anything else it builds the wire library and its tests and says what it
-# skipped: the daemon is Linux by construction, and pretending otherwise would
-# mean a gate that passes without having compiled the half that talks to the
-# kernel.
+# On Linux it builds everything, the daemon included, and runs the suites that
+# need no network. On anything else it builds and tests the half that is not
+# Linux's, which is everything but the sockets and the clock, and says what it
+# skipped: a gate that passed without a word would seem to have compiled the
+# half that talks to the kernel.
 set -uo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +18,7 @@ echo "==> Build"
 cmake --build build -j > /dev/null || { echo "FAIL: build" >&2; exit 1; }
 
 echo "==> Tests"
-ctest --test-dir build --output-on-failure -R "PtpWire|ReferenceMath|RavennaSlaveInterop" || {
+ctest --test-dir build --output-on-failure -LE network || {
     echo "FAIL: tests" >&2; exit 1; }
 
 if [[ "$(uname -s)" == "Linux" ]]; then

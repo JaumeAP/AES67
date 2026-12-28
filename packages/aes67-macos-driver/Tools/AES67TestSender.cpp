@@ -124,8 +124,8 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
         return;
     }
 
-    // Set multicast TTL
-    uint8_t ttl = 32;
+    // Set multicast TTL (RFC 2974 sec 3)
+    uint8_t ttl = 255;
     setsockopt(sockfd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
     // Announce on the same interface the audio goes out on, or the kernel
@@ -196,9 +196,9 @@ static void sapAnnounceLoop(const std::string& multicastIP, uint16_t port,
     }
 
     // The deletion this announcer owes whoever heard it. Without it the
-    // session sits in a receiver's list until the timeout runs out -- 300 s in
-    // this driver's own SAPListener, which is most of an afternoon's worth of
-    // stale entries after a few runs of a tool whose default duration is 60 s.
+    // session sits in a receiver's list until the timeout runs out -- an hour
+    // at the least (RFC 2974 sec 4), an afternoon's worth of stale entries
+    // after a few runs of a tool whose default duration is 60 s.
     // Same message id hash: RFC 2974 SS 6 identifies the session by it, so the
     // withdrawal has to carry the value the announcement went out with, which
     // is what building it from the same SDP gives.

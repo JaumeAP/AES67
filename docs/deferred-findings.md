@@ -315,33 +315,29 @@ fixes it.
   can be set in three ways that mean something and one that does not. One
   atomic enumeration (running, failed, stuck) says it.
 
-## A SAP deletion without a hash removes nothing
+## A sender that restarts may be followed only when its old session expires
 
-**Where:** `SAPListener::parseAnnouncement`, which returns before it reads the
-payload of a deletion.
+**Where:** `isOutdated` in `packages/aes67-linux-audio/src/SessionBook.cpp`, and
+`SAPSessionList::isBackAgain` for a session id of 0.
 
-**What happens:** a deletion whose message id hash is 0 matches no session, and
-the session stays listed until its timeout of 300 seconds.
+**What happens:** a device that begins its session versions again after a
+restart, without a deletion for the last one, is taken for an older description
+as long as the last one is listed. That is an hour or more now that sessions
+expire as RFC 2974 sec 4 has it.
 
-**Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
-and compare it as an announcement's.
+**Suggested fix:** a description that is announced again and again while the
+newer one is silent for some announcements is the one that counts, as
+`SessionDirectory::kHostTimeout` does for the hosts.
 
-## A session withdrawn over SAP stays in the directory
+## Two parts of the standards that are not implemented
 
-**Where:** `SAPListener`, which takes a session off its own list on a deletion
-and calls no callback, though `offerAnnouncement` in `SAPToDirectory.h`, which
-those of `AES67Device` and `DiscoveryBridge` use, has a branch for it. The
-branch could not find the entry either: it asks for the identity of a
-description that a deletion does not carry.
-
-**What happens:** `SessionDirectory` lists the session for up to 300 seconds
-more.
-
-**Suggested fix:** let the list tell the directory what has left it, withdrawn
-or expired, and the directory check that it was that host's. The callbacks then
-get the announcement that was withdrawn, marked as a deletion. What stands in
-for it in the list goes with that: `SAPAnnouncement::isReplaced` and
-`SAPSessionList::haveOneEntry`.
+- **mDNS conflict defence (RFC 6762 sec 9).** `MdnsResponder`
+  (`packages/aes67-ravenna/Ravenna/`) neither probes for its names nor answers
+  a conflict, by choice (see `MdnsResponder.h`). Two devices with one name
+  both answer for it, and a browser may show either.
+- **Redundant legs (SMPTE ST 2022-7).** A stream is sent on one network, and of
+  a description with two legs (`a=group:DUP`) the first one is received. When
+  that network fails the audio stops, though the other leg goes on.
 
 ## An HTTP import writes the path of its URL as it came
 
@@ -553,15 +549,12 @@ the line in a local stream and write it in one go.
 **Suggested fix:** export the count, and fill it, the class and the accuracy
 from the master in that role. Call `clearLock` wherever the state starts anew.
 
-### The master hears messages that the slave refuses
+### The peer observer lists stations of version 1
 
-**Where:** `PTPMaster::receiveThread`, against the majorSdoId check of
-`PTPSlave::dispatchMessage`; and `PTPPeerObserver::deliverMessage`.
+**Where:** `PTPPeerObserver::deliverMessage`.
 
-**What happens:** the master does not read the top half of octet 0, so better
-Announces of another profile in the same domain, over UDP, make it passive while
-the slave ignores them: the Mac neither serves nor locks. The peer observer does
-not check the version, so a version 1 station is listed as a master in domain 95.
+**What happens:** the peer observer does not check the version, so a version 1
+station is listed as a master in domain 95.
 
 **Suggested fix:** one check for all the receivers, `ptpCheckMessage` with the
 domain as a parameter, which answers `NotOurs` for another domain, profile or
@@ -581,23 +574,6 @@ carries over from a master to the next, which is a fault this class has had.
 **Suggested fix:** hold them as values that are replaced whole, in a class of
 `aes67-core` with no sockets or threads. The slave keeps the sockets, and the
 arithmetic is tested without one.
-
-### The slave accepts an Announce of its own port
-
-**Where:** `PTPSlave::handleAnnounce`, against `PTPMaster::handleForeignAnnounce`,
-which drops its own.
-
-**What happens:** the driver's master and its slave build their identity from the
-same interface. When the host hands the segment over from one to the other, an
-Announce the master sent just before is still to be read, and the slave takes it
-for a foreign master's.
-
-**To decide first:** `aes67ptpd` and the driver's master have the same identity
-when they run on one Mac. A slave that refuses its own identity would then refuse
-the daemon, so they need different port numbers, or another way to be told apart.
-
-**Suggested fix:** once that is settled, drop an Announce whose source port is
-this one.
 
 ### A lock outlives the Syncs it came from
 
@@ -670,8 +646,74 @@ yet leaves the one before running, with two descriptors and four threads.
 **Suggested fix:** after a while without a stream, stop a clock that is not
 master capable. One that is may have other devices following it.
 
+### The election and the parsing of an Announce are written per port
+
+**Where:** `Grandmaster::elect` and `parseAnnounce`
+(`packages/aes67-linux-ptpd/src`), `PTPMaster::evaluateBMCA` and
+`PTPMaster::handleForeignAnnounce`, and `PTPSlave::handleAnnounce`
+(`packages/aes67-macos-driver/NetworkEngine/PTP`).
+
+**What happens:** the table of foreign masters and the comparison are shared,
+and what is done with them is not. Both masters listen, wait a little for a
+better one's second Announce and take over by the same rules, with the same
+constants, written twice. Three functions fill the same struct from the octets
+of an Announce. They agree today, and a change to one leaves the other behind.
+They are not quite alike: the Linux port also gives way to any master while its
+Syncs are not sent or not stamped.
+
+**Suggested fix:** a `ptpParseAnnounce` in `aes67-core`, beside
+`ptpCheckMessage`, and one pure function beside the table, given the role, how
+long the port has listened, its dataset and whether it can be followed, that
+answers what it should be.
+
+### The Linux grandmaster port does five things in one class
+
+**Where:** `Grandmaster` (`packages/aes67-linux-ptpd/src/Grandmaster.cpp`).
+
+**What happens:** the election, the return of the link, the two-step sending
+with its time limit, the requests and the log line share one set of members. The
+role changes in five places, and each clears its own part of `better_`,
+`pendingSync_`, `masters_` and `lostSyncs_`. Nothing
+behaves wrongly, but a new member has to be remembered in all of them. Whether
+there is a reference is asked in every method that touches it.
+
+**Suggested fix:** the election as in the entry above, the Sync that waits for
+its timestamp in a class of its own, one function through which the role
+changes, and a reference that does nothing in place of a null pointer.
+
 ### Smaller ones in PTP
 
+- In `packages/aes67-linux-ptpd/src/ReferenceLoop.cpp`, ten bad edges in a row
+  reset the servo and command 0 ns/s also after a lock, so the learned frequency
+  is lost and the clock runs at the crystal's own rate. It is announced as not
+  locked meanwhile. Keep the last locked frequency and reset to that.
+- `packages/aes67-linux-ptpd/src/ReferenceLoop.cpp` sets the servo's gains in
+  three places, and `unlock` ignores the longest gap: one `retune()`.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: `followUpPendingSync` logs
+  `syncsWithoutFollowUp + 1` before it is counted; keep the sequence id in a
+  local and log after the call.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: the wait after lost Syncs
+  also doubles while the box is alone, so a standby switched on later may leave
+  it passive for up to an hour. Double only if it gave way since the last stop.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: the count of lost Syncs
+  survives a passive spell; clear `lostSyncs_.inARow` in `giveWayTo`.
+- `packages/aes67-linux-ptpd/src/Grandmaster.cpp`: a Sync that fails to send
+  counts at once, so ten take about 1 s and not the 2 s the README gives. Ask
+  also that the run lasts that long, or document it.
+- `packages/aes67-linux-ptpd/src/Grandmaster.h`: the comment of `worksSince`
+  says "when one last did", but it is set at the first stamp after failing.
+- `packages/aes67-linux-ptpd/Tests/TestGrandmaster.cpp` is at 1000 lines: move
+  `CapturedStderr` to `Tests/support/`, and let `now()` count from `upFor`.
+- The status file of `packages/aes67-linux-ptpd` finds out whether the state has
+  changed by writing it as JSON on every turn of the loop, two thousand times a
+  second, and comparing the text (`StatusFile::update`). What counts as state is
+  where one string ends. A struct for the state with a defaulted `operator==`,
+  and one for what is measured, would be compared without text.
+- In `packages/aes67-linux-ptpd/src/main.cpp`, how often the packets cut short
+  are counted, that they are warned of once, and that the count goes into the
+  status at two places, is in the only file that no unit test reaches. A
+  `TruncationWatch::poll(now)` that says when to warn, and one function that
+  makes the status, would do.
 - In `PTPDInterface`, a slave that cannot start while a daemon with no lock is the
   source clears what the diagnostics say of that daemon until its next status,
   every five seconds. `startSlave()` should not clear while the daemon is the

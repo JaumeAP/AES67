@@ -743,6 +743,11 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     BuildPeerHeader(followUp, PTPMessageType::Pdelay_Resp_FU, sizeof(followUp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
                     request.sequenceId, false);
+    // The request's correctionField comes back (sec 11.4.3): it is what the
+    // transparent clocks on its way here measured, and the requester has no
+    // other way to learn it. In this one of the two answers only, because the
+    // requester takes the sum of both.
+    ptpWriteCorrectionField(followUp, request.correctionField);
     WriteTimestamp(followUp, kTimestampOffset, t3);
     WritePortIdentity(followUp, kRequestingPortOffset,
                       request.sourcePortIdentity);
@@ -762,8 +767,6 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
 void PTPSlave::handlePdelayReq(const PTPHeader& header, uint64_t receiveTimeNs) {
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
     if (!config_.respondToPdelayReq) return;
-    // Our own request coming back through multicast loopback is not a peer.
-    if (header.sourcePortIdentity == selfPortId_) return;
     sendPdelayResp(header, receiveTimeNs);
 }
 
@@ -785,6 +788,7 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
         if (!parseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
         t4_pdelayRespReceiveTimeNs_ = receiveTimeNs;
         pdelayRespCorrectionField_ = header.correctionField;
+        pdelayResponder_ = header.sourcePortIdentity;
         waitingForPdelayResp_ = false;
         waitingForPdelayFollowUp_ = isTwoStep;
         complete = !isTwoStep;
@@ -808,6 +812,9 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* 
         std::lock_guard<std::mutex> lock(pdelayMutex_);
         if (!waitingForPdelayFollowUp_) return;
         if (header.sequenceId != pdelayReqSequenceId_) return;
+        // Its t3 is by the clock that gave t2. Where two ports answer the same
+        // request, that of the other one is another clock's.
+        if (!(header.sourcePortIdentity == pdelayResponder_)) return;
 
         PTPTimestamp t3;
         if (!parseTimestamp(data, kTimestampOffset, t3)) return;
@@ -952,6 +959,15 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
         malformedCount_.fetch_add(1, std::memory_order_relaxed);
     }
     if (check != PTPMessageCheck::Ok) return;
+
+    // Our own request coming back through multicast loopback is not a peer,
+    // and an Announce or a Sync of this port is no master to follow (sec
+    // 9.3.2.5): the driver's master, which has this identity, sent it before
+    // it gave the segment up. The port and not only the clock, because every
+    // program of this machine takes its identity from the interface, and each
+    // has a port number of its own: 1 is the driver's master and its slave
+    // beside it, 2 its slave alone (PTPDInterface) and 3 that of aes67ptpd.
+    if (header.sourcePortIdentity == selfPortId_) return;
 
     // Which socket a message is allowed on is IEEE 1588-2008 Table 15: event
     // messages carry a timestamp and belong on 319, general ones on 320.

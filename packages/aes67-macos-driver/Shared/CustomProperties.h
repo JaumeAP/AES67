@@ -53,7 +53,7 @@ inline constexpr const char* kPTPDiagKeyAnnounceMessagesReceived = "announceMess
 // CFDictionaries, one per session currently on the network, so ManagerApp
 // can offer them instead of making the user type a multicast address by
 // hand. Sessions that stop being refreshed drop out of the array on their
-// own (SessionDirectory::kSessionTimeout).
+// own (SAPSessionTimeout, and SessionDirectory::kSessionTimeout for RTSP).
 //
 // Every discoverer feeds one list: SAP announcements and sessions found as
 // `_rtsp._tcp` services and described over RTSP. A session heard both ways

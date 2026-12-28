@@ -6,9 +6,11 @@
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include "Driver/SDPFields.h"
+#include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 #include <tuple>
 
@@ -77,7 +79,9 @@ SessionOrigin SessionDirectory::originOf(const std::string& sdp) {
     const std::vector<std::string> origin = originFields(sdp);
     // <user> <sess-id> <sess-version> <nettype> <addrtype> <unicast-address>
     if (origin.size() < 6) return {};
-    return {origin[0], origin[1], origin[5]};
+    uint64_t version = 0;
+    std::from_chars(origin[2].data(), origin[2].data() + origin[2].size(), version);
+    return {origin[0], origin[1], origin[5], version};
 }
 
 std::string SessionDirectory::identityOf(const std::string& sdp,
@@ -157,9 +161,16 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
 }
 
 void SessionDirectory::dropExpired(std::chrono::steady_clock::time_point now) const {
+    SAPSessionTimeout announced;
+    for (const DiscoveredSessionEntry& entry : entries_) {
+        if (entry.heardBy(DiscoverySource::SAP)) announced.add(entry.sessionDescription);
+    }
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [now](const DiscoveredSessionEntry& entry) {
-                                      return now - entry.lastSeen > kSessionTimeout;
+                                  [&](const DiscoveredSessionEntry& entry) {
+                                      return now - entry.lastSeen >
+                                             (entry.heardBy(DiscoverySource::SAP)
+                                                  ? announced.value()
+                                                  : kSessionTimeout);
                                   }),
                    entries_.end());
 }
@@ -181,12 +192,16 @@ std::vector<DiscoveredSessionEntry> SessionDirectory::sessions(
     return listed;
 }
 
-bool SessionDirectory::forget(const std::string& identity) {
+bool SessionDirectory::forget(const std::string& identity, const std::string& sourceAddress) {
     std::lock_guard<std::mutex> lock(mutex_);
     const size_t before = entries_.size();
     entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [&identity](const DiscoveredSessionEntry& entry) {
-                                      return entry.identity == identity;
+                                  [&](const DiscoveredSessionEntry& entry) {
+                                      return entry.identity == identity &&
+                                             (entry.sourceAddress == sourceAddress ||
+                                              isFromItsOrigin(
+                                                  originOf(entry.sessionDescription).address,
+                                                  sourceAddress));
                                   }),
                    entries_.end());
     return entries_.size() != before;

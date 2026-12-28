@@ -73,8 +73,8 @@ TEST_CASE("A Sync says two-step and carries no time") {
     uint8_t message[kSyncSize];
     REQUIRE(buildSync(message, sizeof(message), testPort(), 1, 0) == kSyncSize);
 
-    CHECK((read16(message + 6) & kFlagTwoStep) == kFlagTwoStep);
-    CHECK((read16(message + 6) & kFlagPtpTimescale) == kFlagPtpTimescale);
+    // And no other flag: ptpTimescale is of the Announce only (Table 20).
+    CHECK(read16(message + 6) == kFlagTwoStep);
     // The origin timestamp of a two-step Sync is meaningless and is sent as
     // zero: the Follow_Up is what carries the time.
     for (size_t i = 34; i < kSyncSize; ++i) CHECK(message[i] == 0);
@@ -89,7 +89,7 @@ TEST_CASE("The Follow_Up carries the transmit time and the Sync's sequence") {
 
     CHECK(read16(message + 30) == 42);
     CHECK(message[32] == kControlFollowUp);
-    CHECK((read16(message + 6) & kFlagTwoStep) == 0);
+    CHECK(read16(message + 6) == 0);
     CHECK(readTimestamp(message + 34) == transmitNs);
 }
 
@@ -106,6 +106,7 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     CHECK(read16(message + 2) == kDelayRespSize);
     CHECK(read16(message + 30) == 77);
     CHECK(message[32] == kControlDelayResp);
+    CHECK(read16(message + 6) == 0);
     CHECK(readTimestamp(message + 34) == receiveNs);
     CHECK(std::memcmp(message + 44, requester.clockIdentity.id.data(), 8) == 0);
     CHECK(read16(message + 52) == 9);
@@ -152,11 +153,12 @@ TEST_CASE("The Announce carries the dataset a BMCA compares") {
     dataset.currentUtcOffset = 37;
 
     uint8_t message[kAnnounceSize];
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 5, 0,
-                          1000000000ULL) == kAnnounceSize);
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 5, 0) ==
+            kAnnounceSize);
 
     CHECK(read16(message + 2) == kAnnounceSize);
     CHECK(message[32] == kControlOther);
+    for (size_t i = 34; i < 44; ++i) CHECK(message[i] == 0);
     CHECK(static_cast<int16_t>(read16(message + 44)) == 37);
     CHECK(message[47] == 200);
     CHECK(message[48] == 248);
@@ -173,12 +175,12 @@ TEST_CASE("An unset UTC offset is announced as not valid") {
     dataset.currentUtcOffsetValid = false;
 
     uint8_t message[kAnnounceSize];
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0) ==
             kAnnounceSize);
     CHECK((read16(message + 6) & kFlagCurrentUtcOffsetValid) == 0);
 
     dataset.currentUtcOffsetValid = true;
-    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), testPort(), dataset, 0, 0) ==
             kAnnounceSize);
     CHECK((read16(message + 6) & kFlagCurrentUtcOffsetValid) == kFlagCurrentUtcOffsetValid);
 }
@@ -198,7 +200,7 @@ TEST_CASE("parseHeader reads back what the builders wrote") {
     AnnounceDataset dataset;
     dataset.clockIdentity = port.clockIdentity;
 
-    REQUIRE(buildAnnounce(message, sizeof(message), port, dataset, 9, 1, 0) ==
+    REQUIRE(buildAnnounce(message, sizeof(message), port, dataset, 9, 1) ==
             kAnnounceSize);
 
     PTPHeader header{};
@@ -209,6 +211,35 @@ TEST_CASE("parseHeader reads back what the builders wrote") {
     CHECK(header.logMessageInterval == 1);
     CHECK(header.sourcePortIdentity.portNumber == 1);
     CHECK(header.sourcePortIdentity.clockIdentity == port.clockIdentity);
+}
+
+TEST_CASE("A port reads its own domain and profile, and not its own clock") {
+    // The messages of another clock of the domain, as they arrive.
+    const auto isRead = [](uint8_t messageType, uint8_t majorSdoId, uint8_t domain,
+                           const PTPClockIdentity& from) {
+        uint8_t message[kAnnounceSize] = {};
+        message[0] = static_cast<uint8_t>((majorSdoId << 4) | messageType);
+        message[1] = 2;
+        message[4] = domain;
+        std::memcpy(message + 20, from.id.data(), 8);
+        PTPHeader header{};
+        REQUIRE(parseHeader(message, sizeof(message), header));
+        return isForPort(header, testPort());
+    };
+    PTPClockIdentity other;
+    other.id = {1, 2, 3, 4, 5, 6, 7, 8};
+    constexpr uint8_t kDelayReq = 0x1;
+    constexpr uint8_t kAnnounce = 0xB;
+
+    for (const uint8_t type : {kDelayReq, kAnnounce}) {
+        CHECK(isRead(type, 0, 0, other));
+        CHECK_FALSE(isRead(type, 0, 1, other));
+        CHECK_FALSE(isRead(type, 2, 0, other));
+        CHECK_FALSE(isRead(type, 0, 0, testPort().clockIdentity));
+    }
+    // 802.1AS, and a slave whose hardware also serves version 1.
+    CHECK_FALSE(isRead(kAnnounce, 1, 0, other));
+    CHECK(isRead(kDelayReq, 1, 0, other));
 }
 
 TEST_CASE("A datagram shorter than a header is refused") {

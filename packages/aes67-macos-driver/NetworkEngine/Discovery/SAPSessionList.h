@@ -8,6 +8,7 @@
 #pragma once
 
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SAPSessionTimeout.h"
 #include "NetworkEngine/Discovery/SessionDirectory.h"
 
 #include <algorithm>
@@ -36,6 +37,10 @@ public:
     ///
     /// Every case is in the table of TestSAPSessionList.cpp.
     bool take(const SAPAnnouncement& heard) {
+        if (heard.isDeletion) {
+            withdraw(heard);
+            return false;
+        }
         // Here too and not only on reading: the driver never reads the list.
         dropExpired(heard.lastSeen);
 
@@ -44,11 +49,6 @@ public:
                 return SAPListener::sameSession(known, heard);
             });
 
-        if (heard.isDeletion) {
-            // An explicit goodbye: gone now, and not after kSessionTimeout.
-            if (existing != sessions_.end()) sessions_.erase(existing);
-            return false;
-        }
         if (existing != sessions_.end()) {
             const bool isNews = existing->sessionDescription != heard.sessionDescription ||
                                 isBackAgain(*existing);
@@ -79,6 +79,29 @@ public:
         return true;
     }
 
+    /// An explicit goodbye: what it names is gone now, and not after its
+    /// timeout. Gives what ended with that, as it was announced and marked as a
+    /// deletion, for whoever keeps a list by SessionDirectory::identityOf(). An
+    /// announcement that leaves while its host says something newer of the same
+    /// session is not in it.
+    std::vector<SAPAnnouncement> withdraw(const SAPAnnouncement& deletion) {
+        dropExpired(deletion.lastSeen);
+        const auto gone = std::stable_partition(
+            sessions_.begin(), sessions_.end(),
+            [&](const SAPAnnouncement& known) { return !isWithdrawnBy(known, deletion); });
+        std::vector<SAPAnnouncement> withdrawn(gone, sessions_.end());
+        sessions_.erase(gone, sessions_.end());
+
+        withdrawn.erase(std::remove_if(withdrawn.begin(), withdrawn.end(),
+                                       [&](const SAPAnnouncement& one) { return isStillSaid(one); }),
+                        withdrawn.end());
+        for (SAPAnnouncement& one : withdrawn) {
+            one.isDeletion = true;
+            one.isRepeat = false;
+        }
+        return withdrawn;
+    }
+
     /// What is still announced. Swept here as well as in take(), so that a
     /// caller is never handed a session that has already timed out, also when
     /// nothing has been heard since.
@@ -89,12 +112,42 @@ public:
 
 private:
     void dropExpired(std::chrono::steady_clock::time_point now) {
+        SAPSessionTimeout timeout;
+        for (const SAPAnnouncement& session : sessions_) timeout.add(session.sessionDescription);
         sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                        [&](const SAPAnnouncement& session) {
-                                           return now - session.lastSeen >
-                                                  SAPListener::kSessionTimeout;
+                                           return now - session.lastSeen > timeout.value();
                                        }),
                         sessions_.end());
+    }
+
+    /// Whether the deletion is about this one. By the hash when both have one: it
+    /// names one version (RFC 2974 sec 3), and one that is not listed is an
+    /// older one, or the second copy of a deletion that went out on two groups.
+    /// Otherwise by the `o=` line that a deletion carries (sec 6), which names
+    /// its own version and those before it, and nothing with an id of 0.
+    static bool isWithdrawnBy(const SAPAnnouncement& known, const SAPAnnouncement& deletion) {
+        if (known.msgIdHash != 0 && deletion.msgIdHash != 0) {
+            return SAPListener::sameSession(known, deletion);
+        }
+        return known.sourceAddress == deletion.sourceAddress && known.origin.hasSessionId() &&
+               known.origin == deletion.origin && known.origin.version <= deletion.origin.version;
+    }
+
+    /// Whether the host of one that has left the list still announces what is
+    /// one entry of the directory with it. One that was overtaken, or replaced
+    /// where the entry goes by the place, is not what the entry shows.
+    bool isStillSaid(const SAPAnnouncement& left) const {
+        const auto identityOf = [](const SAPAnnouncement& one) {
+            return SessionDirectory::identityOf(one.sessionDescription, one.multicastAddress,
+                                                one.port);
+        };
+        const std::string identity = identityOf(left);
+        return std::any_of(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& known) {
+            return known.sourceAddress == left.sourceAddress &&
+                   !(known.origin.hasSessionId() ? known.isOvertaken : known.isReplaced) &&
+                   identityOf(known) == identity;
+        });
     }
 
     /// Whether the two are two descriptions of one host with one `o=` line, or

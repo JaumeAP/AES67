@@ -10,6 +10,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/Discovery/SAPListener.h"
+#include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "support/LoopbackMulticast.h"
 #include "support/OpenDescriptors.h"
 #include "support/SapPacket.h"
@@ -34,34 +35,45 @@ const std::string kSDP =
 
 } // namespace
 
-TEST_CASE("Callbacks hear of a repeat, and that it is one") {
+TEST_CASE("Callbacks hear of a repeat and of a withdrawal, and which it is") {
     // Whoever keeps a list of its own has to know that a session is still
-    // there, and whoever follows changes has to know that there is none.
+    // there or that it ended, and whoever follows changes has to know that
+    // there is none.
     if (TestSupport::noMulticast()) return;
+    uint8_t hash = 0;
+    std::string goodbye;
+    SUBCASE("by its hash") { hash = 0x34; }
+    SUBCASE("without one, by the o= line") { goodbye = "o=- 1 1 IN IP4 127.0.0.1\r\n"; }
     std::mutex mutex;
-    std::vector<bool> repeats;
+    std::vector<std::string> told;
+    SessionDirectory directory;
+    std::vector<size_t> listed;
     SAPListener listener;
     listener.registerAnnouncementCallback([&](const SAPAnnouncement& heard) {
         const std::lock_guard<std::mutex> lock(mutex);
-        if (heard.sessionDescription == kSDP) repeats.push_back(heard.isRepeat);
+        if (heard.sessionDescription != kSDP) return;
+        told.push_back(heard.isDeletion ? "withdrawn" : heard.isRepeat ? "repeat" : "news");
+        offerAnnouncement(directory, heard);
+        listed.push_back(directory.size());
     });
     REQUIRE(listener.initialize("127.0.0.1"));
     REQUIRE(listener.start());
     const auto count = [&] {
         const std::lock_guard<std::mutex> lock(mutex);
-        return repeats.size();
+        return told.size();
     };
 
     for (const bool deletion : {false, false, true, false}) {
         const size_t before = count();
         TestSupport::sendToGroup(0xEFFFFFFF, 9875,
-                                 TestSupport::sapPacket(0x34, deletion ? "" : kSDP, deletion));
-        for (int i = 0; !deletion && count() == before && i < 300; ++i) {
+                                 TestSupport::sapPacket(hash, deletion ? goodbye : kSDP, deletion));
+        for (int i = 0; count() == before && i < 300; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     }
     listener.stop();
-    CHECK(repeats == std::vector<bool>{false, true, false});
+    CHECK(told == std::vector<std::string>{"news", "repeat", "withdrawn", "news"});
+    CHECK(listed == std::vector<size_t>{1, 1, 0, 1});
 }
 
 TEST_CASE("A listener that could not listen leaves nothing open and can be asked again") {

@@ -100,7 +100,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
     PTPMasterConfig unusedMasterConfig;
     applyPTPSettings(settings_, config, unusedMasterConfig);
     // The daemon's slave has the same clock identity, from the same interface,
-    // and port 1. A Delay_Resp is for one of the two.
+    // and port 3. A Delay_Resp is for one of the two.
     config.portNumber = 2;
     if (loopbackPorts_) {
         config.eventPort = loopbackPorts_->first;

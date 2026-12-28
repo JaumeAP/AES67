@@ -88,6 +88,11 @@ PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
     return nanoseconds < 1000000000U ? PTPMessageCheck::Ok : PTPMessageCheck::Malformed;
 }
 
+bool ptpIsForMasterOf(uint8_t ourMajorSdoId, PTPMessageType type, uint8_t majorSdoId) {
+    return majorSdoId == ourMajorSdoId ||
+           (ourMajorSdoId == 0 && majorSdoId == 1 && type == PTPMessageType::Delay_Req);
+}
+
 // Through uint64_t in both directions: shifting a negative int64_t left is
 // undefined before C++20, and half of all corrections are negative.
 int64_t ptpReadCorrectionField(const uint8_t* message) {

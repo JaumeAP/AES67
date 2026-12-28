@@ -1,0 +1,45 @@
+//
+// SAPSessionTimeout.h
+// AES67 macOS Driver
+//
+// How long a session announced over SAP is kept without being announced again.
+// The one rule for the listener's list and for the directory.
+//
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <string>
+
+namespace AES67 {
+
+/// RFC 2974 sec 4: a session goes when it has not been announced for ten times
+/// the announcement period or for one hour, whichever is the greater.
+///
+/// The period is predicted from all that is being announced, as sec 3.1 has the
+/// announcers work it out: max(300 s, 8 * no_of_ads * ad_size / limit), with
+/// 4000 bit/s for a limit. Add every session, and then ask. Most equipment
+/// repeats far more often than that, every 30 s.
+class SAPSessionTimeout {
+public:
+    static constexpr std::chrono::seconds kLeast{3600};
+
+    void add(const std::string& description) { bytes_ += kPacketOverhead + description.size(); }
+
+    std::chrono::seconds value() const {
+        const auto period = std::max(
+            kLeastPeriod, std::chrono::seconds(8 * bytes_ / kBandwidthLimit));
+        return std::max(kLeast, 10 * period);
+    }
+
+private:
+    static constexpr std::chrono::seconds kLeastPeriod{300};
+    static constexpr size_t kBandwidthLimit = 4000;  // bit/s
+    /// The header with an IPv4 source, and "application/sdp" with its NUL.
+    static constexpr size_t kPacketOverhead = 8 + 16;
+
+    size_t bytes_{0};
+};
+
+} // namespace AES67

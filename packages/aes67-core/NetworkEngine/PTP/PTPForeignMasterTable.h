@@ -161,7 +161,7 @@ private:
             if (&*it == keep) continue;
             if (victim == records_.end() || goesBefore(*it, *victim, now)) victim = it;
         }
-        records_.erase(victim);
+        if (victim != records_.end()) records_.erase(victim);
     }
 
     static bool goesBefore(const Record& a, const Record& b, TimePoint now) {

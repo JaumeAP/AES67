@@ -107,8 +107,13 @@ uint64_t untilFirstDelayReq(PTPSlave& slave) {
 /// A station of the segment that is neither our master nor our slave.
 class Station {
 public:
-    explicit Station(uint16_t eventPort)
-        : eventPort_(eventPort), socket_(::socket(AF_INET, SOCK_DGRAM, 0)) {
+    enum class Hears { General, Event };
+
+    explicit Station(uint16_t eventPort, const char* group = "224.0.1.129",
+                     Hears hears = Hears::General)
+        : eventPort_(eventPort),
+          group_(::inet_addr(group)),
+          socket_(::socket(AF_INET, SOCK_DGRAM, 0)) {
         REQUIRE(socket_ >= 0);
         const int on = 1;
         ::setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
@@ -116,15 +121,16 @@ public:
         struct timeval wait {0, 100000};
         ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 
-        // Bound to the general port: what it listens for is there.
+        // Bound to one of the two ports: what it listens for is there.
         struct sockaddr_in local {};
         local.sin_family = AF_INET;
         local.sin_addr.s_addr = htonl(INADDR_ANY);
-        local.sin_port = htons(static_cast<uint16_t>(eventPort + 1));
+        local.sin_port =
+            htons(static_cast<uint16_t>(hears == Hears::Event ? eventPort : eventPort + 1));
         REQUIRE(::bind(socket_, reinterpret_cast<struct sockaddr*>(&local), sizeof(local)) == 0);
 
         struct ip_mreq join {};
-        join.imr_multiaddr.s_addr = ::inet_addr("224.0.1.129");
+        join.imr_multiaddr.s_addr = group_;
         join.imr_interface.s_addr = ::inet_addr("127.0.0.1");
         REQUIRE(::setsockopt(socket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0);
         ::setsockopt(socket_, IPPROTO_IP, IP_MULTICAST_IF, &join.imr_interface,
@@ -137,15 +143,15 @@ public:
     void send(const Message& m, bool event) {
         struct sockaddr_in to {};
         to.sin_family = AF_INET;
-        to.sin_addr.s_addr = ::inet_addr("224.0.1.129");
+        to.sin_addr.s_addr = group_;
         to.sin_port = htons(static_cast<uint16_t>(event ? eventPort_ : eventPort_ + 1));
         REQUIRE(::sendto(socket_, m.data(), m.size(), 0,
                          reinterpret_cast<struct sockaddr*>(&to), sizeof(to)) ==
                 static_cast<ssize_t>(m.size()));
     }
 
-    /// The next general message of that type on the segment, or nothing within
-    /// the time given.
+    /// The next message of that type on the port it hears, or nothing within the
+    /// time given.
     Message next(PTPMessageType type, int milliseconds) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
@@ -161,6 +167,7 @@ public:
 
 private:
     uint16_t eventPort_;
+    in_addr_t group_;
     int socket_;
 };
 
@@ -367,6 +374,74 @@ TEST_CASE("The master returns the request's correctionField") {
     CHECK(response[51] == kStranger[7]);
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
+    master.stop();
+}
+
+TEST_CASE("The answer to a Pdelay_Req returns its correctionField once") {
+    // sec 11.4.3. The requester takes the corrections of both answers off, so
+    // it is in the Follow_Up and the Pdelay_Resp has none.
+    PTPSlaveConfig config = slaveOn(10479);
+    config.delayMechanism = DelayMechanism::PeerToPeer;
+    config.multicastLoopback = true;
+    PTPSlave slave(config);
+    Station event(config.eventPort, "224.0.0.107", Station::Hears::Event);
+    Station general(config.eventPort, "224.0.0.107");
+    REQUIRE(slave.start());
+
+    // -2.5 ns, to see the sign and the fraction travel.
+    Message request = commonHeader(2, 54, 5, 41, kStranger);
+    for (size_t i = 8; i < 13; ++i) request[i] = 0xFF;
+    request[13] = 0xFD;
+    request[14] = 0x80;
+    event.send(request, true);
+
+    const Message response = event.next(PTPMessageType::Pdelay_Resp, 5000);
+    REQUIRE(response.size() == 54);
+    CHECK(response[31] == 41);
+    CHECK(Message(response.begin() + 8, response.begin() + 16) == Message(8, 0));
+    const Message followUp = general.next(PTPMessageType::Pdelay_Resp_FU, 5000);
+    REQUIRE(followUp.size() == 54);
+    CHECK(followUp[31] == 41);
+    CHECK(followUp[51] == kStranger[7]);
+    CHECK(Message(followUp.begin() + 8, followUp.begin() + 16) ==
+          Message(request.begin() + 8, request.begin() + 16));
+    slave.stop();
+}
+
+TEST_CASE("The master neither defers to another profile nor answers it") {
+    // majorSdoId 1 is 802.1AS, which has no Delay_Req. One with a 1 there is
+    // from version 1 hardware (IEEE 1588-2008 Annex D) and is answered.
+    const auto ofProfile = [](Message message, uint8_t majorSdoId) {
+        message[0] = static_cast<uint8_t>((message[0] & 0x0F) | (majorSdoId << 4));
+        return message;
+    };
+    const uint16_t port = 10481;
+    InternalClockSource clock;
+    PTPMaster master(masterOn(port), clock);
+    Station station(port);
+    REQUIRE(master.start());
+    REQUIRE(waitFor([&] { return master.isActive(); }, 5000));
+
+    const Message better = announce(kParent, 6, 1);
+    for (int i = 0; i < 3; ++i) station.send(ofProfile(better, 1), false);
+    // Nor is what is wrong in it anything of ours to count.
+    station.send(ofProfile(withLength(better, 63), 1), false);
+    CHECK_FALSE(waitFor([&] { return !master.isActive(); }, 700));
+    CHECK(master.foreignAnnounceCount() == 0);
+    CHECK(master.malformedCount() == 0);
+
+    station.send(ofProfile(delayReq(kStranger, 50), 2), true);
+    station.send(ofProfile(delayReq(kStranger, 51), 1), true);
+    station.send(delayReq(kStranger, 52), true);
+    for (const uint8_t answered : {51, 52}) {
+        const Message response = station.next(PTPMessageType::Delay_Resp, 5000);
+        REQUIRE(response.size() == 54);
+        CHECK(response[31] == answered);
+    }
+
+    // And one of our own profile it defers to.
+    for (int i = 0; i < 2; ++i) station.send(better, false);
+    CHECK(waitFor([&] { return !master.isActive(); }, 5000));
     master.stop();
 }
 

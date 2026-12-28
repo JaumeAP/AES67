@@ -72,22 +72,67 @@ bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
     return true;
 }
 
+bool isForPort(const PTPHeader& header, const PortContext& port) {
+    return header.domainNumber == port.domainNumber &&
+           ptpIsForMasterOf(port.majorSdoId, header.getMessageType(), header.getMajorSdoId()) &&
+           header.sourcePortIdentity.clockIdentity != port.clockIdentity;
+}
+
+PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& dataset) {
+    PTPAnnounceData data{};
+    PTPPortIdentity self;
+    self.clockIdentity = port.clockIdentity;
+    self.portNumber = port.portNumber;
+    data.setSourcePort(self);
+    data.setGrandmasterId(dataset.clockIdentity);
+    data.dataset.priority1 = dataset.priority1;
+    data.dataset.clockClass = dataset.clockClass;
+    data.dataset.clockAccuracy = dataset.clockAccuracy;
+    data.dataset.offsetScaledLogVariance = dataset.offsetScaledLogVariance;
+    data.dataset.priority2 = dataset.priority2;
+    data.dataset.stepsRemoved = dataset.stepsRemoved;
+    data.timeSource = dataset.timeSource;
+    return data;
+}
+
+PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header) {
+    PTPAnnounceData announce{};
+    announce.setSourcePort(header.sourcePortIdentity);
+    announce.dataset.priority1 = data[47];
+    announce.dataset.clockClass = data[48];
+    announce.dataset.clockAccuracy = data[49];
+    announce.dataset.offsetScaledLogVariance = get16(data + 50);
+    announce.dataset.priority2 = data[52];
+    PTPClockIdentity grandmaster;
+    std::memcpy(grandmaster.id.data(), data + 53, 8);
+    announce.setGrandmasterId(grandmaster);
+    announce.dataset.stepsRemoved = get16(data + 61);
+    announce.timeSource = data[63];
+    announce.logAnnounceInterval = header.logMessageInterval;
+    return announce;
+}
+
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      const AnnounceDataset& dataset, uint16_t sequenceId,
-                     int8_t logAnnounceInterval, uint64_t originTimeNs) {
+                     int8_t logAnnounceInterval) {
     if (out == nullptr || capacity < kAnnounceSize) return 0;
 
-    uint16_t flags = kFlagPtpTimescale;
-    if (dataset.currentUtcOffsetValid) flags |= kFlagCurrentUtcOffsetValid;
+    // ptpTimescale stays clear. It says that the time sent is TAI, and this
+    // daemon never knows that: a pulse says where a second begins and not which
+    // one it is, and a system clock is UTC. Class 13 goes with an arbitrary
+    // timescale anyway (sec 7.6.2.4, Table 5), and the timescale is the same
+    // one before the lock and after it.
+    const uint16_t flags = dataset.currentUtcOffsetValid ? kFlagCurrentUtcOffsetValid : 0;
 
     putHeader(out, port, PTPMessageType::Announce,
               static_cast<uint16_t>(kAnnounceSize), flags, sequenceId,
               kControlOther, logAnnounceInterval);
 
-    // sec 13.5. The originTimestamp of an Announce is not used for
-    // synchronisation and is sent as the current time rather than as zero,
-    // which is what every implementation on the wire does.
-    putTimestamp(out + 34, originTimeNs);
+    // sec 13.5.2.1. The originTimestamp of an Announce is not used for
+    // synchronisation: zero, or the current time to within a second. The time
+    // is read from the clock, and on a Compute Module 5 that takes 2 ms and
+    // can lose the reference edge that is waiting there.
+    putTimestamp(out + 34, 0);
     put16(out + 44, static_cast<uint16_t>(dataset.currentUtcOffset));
     out[46] = 0;  // reserved
     out[47] = dataset.priority1;
@@ -110,7 +155,7 @@ size_t buildSync(uint8_t* out, size_t capacity, const PortContext& port,
     // write the timestamp into this packet as it leaves, which is a different
     // capability and not one this daemon claims.
     putHeader(out, port, PTPMessageType::Sync,
-              static_cast<uint16_t>(kSyncSize), kFlagTwoStep | kFlagPtpTimescale,
+              static_cast<uint16_t>(kSyncSize), kFlagTwoStep,
               sequenceId, kControlSync, logSyncInterval);
     std::memset(out + 34, 0, 10);
     return kSyncSize;
@@ -122,7 +167,7 @@ size_t buildFollowUp(uint8_t* out, size_t capacity, const PortContext& port,
     if (out == nullptr || capacity < kFollowUpSize) return 0;
 
     putHeader(out, port, PTPMessageType::Follow_Up,
-              static_cast<uint16_t>(kFollowUpSize), kFlagPtpTimescale,
+              static_cast<uint16_t>(kFollowUpSize), 0,
               sequenceId, kControlFollowUp, logSyncInterval);
     putTimestamp(out + 34, preciseOriginTimeNs);
     return kFollowUpSize;
@@ -138,7 +183,7 @@ size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
     // the requesting port identity is what tells one slave's response from
     // another's on a group every one of them is listening to.
     putHeader(out, port, PTPMessageType::Delay_Resp,
-              static_cast<uint16_t>(kDelayRespSize), kFlagPtpTimescale,
+              static_cast<uint16_t>(kDelayRespSize), 0,
               sequenceId, kControlDelayResp, logMinDelayReqInterval);
     // sec 11.3.2: the request's correctionField comes back in the answer. It
     // is what the transparent clocks on the way here measured, the slave has

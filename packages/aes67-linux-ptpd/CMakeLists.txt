@@ -30,12 +30,12 @@ endif()
 # A PTP grandmaster for Linux, and specifically for a board whose NIC keeps a
 # PTP hardware clock -- a Raspberry Pi 5 is the one this was written for.
 #
-# Two halves, and the split is the point. PtpWire.cpp is the byte layout of the
-# four messages and builds anywhere, which is what makes it testable on the
-# machine the code is written on. Everything else is Linux: SO_TIMESTAMPING,
-# SIOCSHWTSTAMP, /dev/ptpN. Configuring this package on a Mac gives you the
-# wire library and its tests and no daemon, on purpose, rather than a
-# configure error.
+# Two halves, and the split is the point. What the messages look like and what
+# the port decides build anywhere, which is what makes them testable on the
+# machine the code is written on. The sockets and the clock are Linux:
+# SO_TIMESTAMPING, SIOCSHWTSTAMP, /dev/ptpN. Configuring this package on a Mac
+# gives you the first half with its tests and no daemon, on purpose, rather
+# than a configure error.
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -55,6 +55,23 @@ target_include_directories(aes67_ptp_wire PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(aes67_ptp_wire PUBLIC aes67_core)
 target_compile_options(aes67_ptp_wire PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 
+# What the daemon decides, apart from the sockets and the clock it decides
+# about: platform-free too, so that it can be tested against simulated ones.
+#
+# ptp-servo.cpp is the Teensy library's servo, compiled in rather than
+# rewritten: it is platform-free on purpose, and a second PI loop against a
+# one-per-second reference is a second thing to get wrong.
+add_library(aes67_ptpd_port STATIC
+    src/Grandmaster.cpp
+    src/Options.cpp
+    src/ReferenceLoop.cpp
+    src/StatusFile.cpp
+    src/TruncationWatch.cpp
+    ${AES67_T41_PTP_DIR}/ptp/ptp-servo.cpp
+)
+target_link_libraries(aes67_ptpd_port PUBLIC aes67_ptp_wire)
+target_compile_options(aes67_ptpd_port PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The NIC's hardware clock on its own, so that a program which sends audio
     # on this machine reads the same clock through the same code.
@@ -63,18 +80,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(aes67_phc_clock PUBLIC aes67_core)
     target_compile_options(aes67_phc_clock PRIVATE -Wall -Wextra -Wpedantic)
 
-    # ptp-servo.cpp is the Teensy library's servo, compiled in rather than
-    # rewritten: it is platform-free on purpose, and a second PI loop against
-    # a one-per-second reference is a second thing to get wrong.
     add_executable(aes67-ptpd
         src/main.cpp
-        src/Options.cpp
         src/ExternalReference.cpp
-        src/Grandmaster.cpp
         src/PtpSockets.cpp
-        ${AES67_T41_PTP_DIR}/ptp/ptp-servo.cpp
     )
-    target_link_libraries(aes67-ptpd PRIVATE aes67_ptp_wire aes67_phc_clock)
+    target_link_libraries(aes67-ptpd PRIVATE aes67_ptpd_port aes67_phc_clock)
     target_compile_options(aes67-ptpd PRIVATE -Wall -Wextra -Wpedantic)
 
     install(TARGETS aes67-ptpd RUNTIME DESTINATION bin)
@@ -99,7 +110,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(CPack)
 else()
     message(STATUS
-        "aes67-linux-ptpd: not Linux, building the wire library and its tests only")
+        "aes67-linux-ptpd: not Linux, building the platform-free half and its tests only")
 endif()
 
 option(BUILD_TESTS "Build the tests" ON)
@@ -116,17 +127,21 @@ if(BUILD_TESTS)
         endif()
 
         enable_testing()
-        # Options is in the list although the daemon it configures is
-        # Linux-only: src/Options.cpp was split out of main.cpp precisely so
-        # that the half which is only numbers builds and runs anywhere, the
-        # same reason PtpWire.cpp is its own library.
-        foreach(suite PtpWire ReferenceMath Options)
+        foreach(suite PtpWire ReferenceMath Options ReferenceLoop Grandmaster StatusFile)
             add_executable(Test${suite} Tests/Test${suite}.cpp)
-            target_link_libraries(Test${suite} PRIVATE aes67_ptp_wire doctest_headers)
+            target_link_libraries(Test${suite} PRIVATE aes67_ptpd_port doctest_headers)
+            target_include_directories(Test${suite} PRIVATE Tests)
             add_test(NAME ${suite} COMMAND Test${suite})
             set_tests_properties(${suite} PROPERTIES LABELS "unit" TIMEOUT 60)
         endforeach()
-        target_sources(TestOptions PRIVATE src/Options.cpp)
+
+        # These two simulate hours, a call at a time, and GCC's ASan spends
+        # them looking for a free frame in its fake stack: minutes instead of
+        # half a second, on arm64. Everything else it checks stays on.
+        if(AES67_SANITIZE)
+            set_tests_properties(ReferenceLoop Grandmaster PROPERTIES
+                ENVIRONMENT "ASAN_OPTIONS=detect_stack_use_after_return=0")
+        endif()
 
         # The daemon's own sockets, which want root: labelled network, like the
         # suite below that starts the daemon.
@@ -135,6 +150,13 @@ if(BUILD_TESTS)
             target_link_libraries(TestPtpSockets PRIVATE aes67_ptp_wire doctest_headers)
             add_test(NAME PtpSockets COMMAND TestPtpSockets)
             set_tests_properties(PtpSockets PROPERTIES LABELS "network" TIMEOUT 60)
+
+            add_executable(TestPhcClock Tests/TestPhcClock.cpp src/ExternalReference.cpp)
+            target_link_libraries(TestPhcClock PRIVATE
+                aes67_ptpd_port aes67_phc_clock doctest_headers)
+            add_test(NAME PhcClock COMMAND TestPhcClock)
+            set_tests_properties(PhcClock PROPERTIES
+                LABELS "network" TIMEOUT 60 SKIP_RETURN_CODE 77)
         endif()
 
         # What this daemon sends, against the rules of a real slave: the

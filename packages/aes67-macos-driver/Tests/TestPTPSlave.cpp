@@ -707,6 +707,60 @@ TEST_CASE("A Pdelay_Req is whole before it leaves, and each answer has its own t
     CHECK(slave.getPdelayRespCount() == 2);
 }
 
+TEST_CASE("The Pdelay_Resp_Follow_Up is taken from whoever sent the Pdelay_Resp") {
+    PTPSlaveConfig config = slaveConfig();
+    config.delayMechanism = DelayMechanism::PeerToPeer;
+    PTPSlave slave(config);
+    constexpr uint64_t kT1 = 5000000000ULL;
+    const auto request = slave.beginPdelayReq([] { return kT1; });
+    const auto sequence = static_cast<uint16_t>((request[30] << 8) | request[31]);
+
+    // The two answers to it, from one clock, with the time of each: the
+    // neighbour's receipt of the request and its sending of the answer.
+    const auto answer = [&](uint8_t type, const ClockId& from, uint64_t time) {
+        Message message = commonHeader(type, 54, 5, sequence, from);
+        if (type == 3) message[6] = 2;  // two-step
+        writeTimestamp(message, time);
+        const PTPPortIdentity self = slave.getPortIdentity();
+        for (size_t i = 0; i < 8; ++i) message[44 + i] = self.clockIdentity.id[i];
+        message[53] = static_cast<uint8_t>(self.portNumber);
+        return message;
+    };
+    // A link of 700 ns and a turnaround of 1000.
+    deliverEvent(slave, answer(3, kOtherClockId, 9000000000ULL), kT1 + 2400);
+    deliverGeneral(slave, answer(10, kMasterClockId, 9000000400ULL));
+    CHECK(slave.getMeanPathDelayNs() == 0);
+    deliverGeneral(slave, fromPort(answer(10, kOtherClockId, 9000000400ULL), 2));
+    CHECK(slave.getMeanPathDelayNs() == 0);
+    // Neither used up the wait for the right one.
+    deliverGeneral(slave, answer(10, kOtherClockId, 9000001000ULL));
+    CHECK(slave.getMeanPathDelayNs() == 700);
+}
+
+TEST_CASE("What this port sent itself is not a master's") {
+    // sec 9.3.2.5. The driver's own master stops when it gives the segment up,
+    // and what it sent just before is still to be read.
+    PTPSlave slave(slaveConfig());
+    const PTPPortIdentity self = slave.getPortIdentity();
+    const auto itsPort = static_cast<uint8_t>(self.portNumber);
+    ClockId own{};
+    for (size_t i = 0; i < own.size(); ++i) own[i] = self.clockIdentity.id[i];
+
+    deliverMaster(slave, fromPort(announce(own, 6), itsPort));
+    CHECK_FALSE(diagnosticsOf(slave).isConnected);
+    CHECK(diagnosticsOf(slave).announceMessagesReceived == 0);
+    deliverSyncPair(slave, own, 1, 1000000000ULL, 1000005000ULL, itsPort);
+    CHECK(diagnosticsOf(slave).syncMessagesReceived == 0);
+
+    // Another port of the same clock is another sender: two programs of one
+    // machine take their identity from the same interface.
+    const auto another = static_cast<uint8_t>(itsPort + 1);
+    deliverMaster(slave, fromPort(announce(own, 6), another));
+    CHECK(diagnosticsOf(slave).isConnected);
+    deliverSyncPair(slave, own, 1, 1000000000ULL, 1000005000ULL, another);
+    CHECK(slave.getOffsetNs() == 5000);
+}
+
 TEST_CASE("A message that is wrong about its length or its time is dropped") {
     const Message goodAnnounce = announce(kMasterClockId, kClockClassLocked);
     const Message goodSync = sync(kMasterClockId, 7);

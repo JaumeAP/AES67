@@ -129,6 +129,23 @@ TEST_CASE("A deletion is identified without an SDP body") {
     CHECK(deletion.sessionDescription.empty());
 }
 
+TEST_CASE("The o= line that a deletion carries is read") {
+    // RFC 2974 sec 6: "a single line of SDP consisting of the origin field".
+    const std::string line = "o=- 7 2 IN IP4 192.168.1.50\r\n";
+    for (const std::string& body :
+         {line, line + '\0', "application/sdp" + std::string(1, '\0') + line}) {
+        for (const uint8_t authWords : {uint8_t{0}, uint8_t{3}}) {
+            const SAPAnnouncement deletion = parse(buildSAP(body, authWords, /*deletion=*/true));
+            CHECK(deletion.isDeletion);
+            CHECK(deletion.origin == SessionOrigin{"-", "7", "192.168.1.50"});
+            CHECK(deletion.origin.version == 2);
+            CHECK(deletion.sessionDescription.empty());
+        }
+    }
+    // An announcement of nothing but that line is still none.
+    CHECK(parse(buildSAP(line)).origin.isEmpty());
+}
+
 TEST_CASE("Authentication data is skipped, not decoded") {
     // The auth block sits between the header and the payload. Its length is
     // the sender's to choose, so the payload offset moves with it.
@@ -432,7 +449,7 @@ TEST_CASE("Copies from many hosts do not grow the list, nor push a live session 
         }));
     }
     // And all of them go when nobody repeats them.
-    CHECK(list.current(begun + SAPListener::kSessionTimeout + std::chrono::seconds(3)).empty());
+    CHECK(list.current(begun + SAPSessionTimeout::kLeast +std::chrono::seconds(3)).empty());
 }
 
 TEST_CASE("Without a hash, having no name is not a name in common") {

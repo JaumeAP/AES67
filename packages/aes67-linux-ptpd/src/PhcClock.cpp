@@ -5,6 +5,8 @@
 #include <net/if.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -48,7 +50,8 @@ int phcIndexFor(const std::string& interfaceName, std::string& error) {
         return -1;
     }
     if (info.phc_index < 0) {
-        error = interfaceName + " reports no PTP hardware clock";
+        // The clock in a PHY is attached when the interface is brought up.
+        error = interfaceName + " reports no PTP hardware clock (is the interface up?)";
         return -1;
     }
     return info.phc_index;
@@ -56,22 +59,36 @@ int phcIndexFor(const std::string& interfaceName, std::string& error) {
 
 }  // namespace
 
-PhcClock::~PhcClock() {
+PhcClock::~PhcClock() { close(); }
+
+void PhcClock::close() {
     if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
+    devicePath_.clear();
 }
 
 bool PhcClock::open(const std::string& interfaceName, const std::string& device,
                     std::string& error) {
-    std::string path = device;
-    if (path.empty()) {
-        const int index = phcIndexFor(interfaceName, error);
-        if (index < 0) return false;
-        path = "/dev/ptp" + std::to_string(index);
-    }
+    const int index = phcIndexFor(interfaceName, error);
+    if (index < 0) return false;
+    const std::string stampingPath = "/dev/ptp" + std::to_string(index);
+    const std::string path = device.empty() ? stampingPath : device;
 
     const int fd = ::open(path.c_str(), O_RDWR);
     if (fd < 0) {
         error = "open " + path + ": " + std::strerror(errno);
+        return false;
+    }
+
+    // By number and not by name: /dev/ptp-something may be a link. The minor
+    // of a PTP clock is its index.
+    struct stat found {};
+    if (::fstat(fd, &found) != 0 || !S_ISCHR(found.st_mode) ||
+        ::minor(found.st_rdev) != static_cast<unsigned int>(index)) {
+        error = "the packets of " + interfaceName + " are stamped by " + stampingPath +
+                ", not by " + path + " (ethtool --set-hwtimestamp-cfg changes it, "
+                "from Linux 6.14 on)";
+        ::close(fd);
         return false;
     }
 
