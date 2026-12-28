@@ -48,7 +48,7 @@ Accelerate codec.
 ## Building and checking
 
 This is a package of the `JaumeAP/AES67-macOS-Linux` monorepo. It used to be a repository
-of its own, `JaumeAP/aes67-core`, which is archived and read-only now.
+of its own, which no longer exists.
 
 ```bash
 cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure

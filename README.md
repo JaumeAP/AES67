@@ -1,9 +1,8 @@
 # AES67
 
 AES67 audio-over-IP: a macOS driver, the platform-free core it is built on,
-and a PTP library for the Teensy. Four packages, three of which came
-from three repositories and are kept together because they are read together,
-not because they build together.
+and a PTP library for the Teensy. The packages are kept together because they
+are read together, not because they build together.
 
 ## What is here
 
@@ -29,7 +28,7 @@ platform-freedom contract, the driver has a CMake sanity check, `t41-ptp`
 compiles for the board. None of them depends on another package's gate to be
 covered.
 
-`scripts/gate.sh` runs all three in order and stops at the first failure. It
+`scripts/gate.sh` runs the checks of every package in order and stops at the first failure. It
 owns no checks of its own; it knows which packages there are and nothing about
 what any of them does.
 

@@ -26,7 +26,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      # QNEthernet and Time are submodules of this repository and the board
+      # QNEthernet and Time come inside the t41-ptp submodule and the board
       # build links against both. Without them PlatformIO resolves the
       # symlinked libraries to empty directories and fails at the first
       # #include.
