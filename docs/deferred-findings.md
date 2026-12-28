@@ -243,19 +243,19 @@ fixes it.
   can be set in three ways that mean something and one that does not. One
   atomic enumeration (running, failed, stuck) says it.
 
-## A sender that restarts may be followed only when its old session expires
+## With a session id of 0, the driver follows a sender back only after an hour
 
-**Where:** `isOutdated` in `packages/aes67-linux-audio/src/SessionBook.cpp`, and
-`SAPSessionList::isBackAgain` for a session id of 0.
+**Where:** `SAPSessionList::isBackAgain`.
 
-**What happens:** a device that begins its session versions again after a
-restart, without a deletion for the last one, is taken for an older description
-as long as the last one is listed. That is an hour or more now that sessions
-expire as RFC 2974 sec 4 has it.
+**What happens:** a sender that writes a session id of 0, changes its
+description and goes back to the first one, without a deletion for the second,
+cannot be told from two sessions of one name. The driver's streams stay with the
+second as long as it is listed: an hour or more, as RFC 2974 sec 4 has it. The
+Linux receiver follows it after 90 s of silence (`isSuperseded` in
+`packages/aes67-linux-audio/src/SessionBook.cpp`).
 
-**Suggested fix:** a description that is announced again and again while the
-newer one is silent for some announcements is the one that counts, as
-`SessionDirectory::kHostTimeout` does for the hosts.
+**Suggested fix:** the same 90 s there. Two sessions that are both announced,
+and less often than that, would then be news in turns.
 
 ## Two parts of the standards that are not implemented
 
@@ -399,7 +399,7 @@ request. The RTSP client escapes its path; this one does not.
 - The three optionals of `PlaybackStream` and of `CaptureStream` that are set
   together could be one struct.
 - `SessionDirectory` and `SAPSessionList` each have the ageing of a list written
-  out: what expires, how many it holds and which goes first.
+  out: what expires and how many it holds.
 - `OwnMulticastOnly.h` has socket code in `aes67-core`, a folder free of
   platform code, as an exemption by name in its check.
 - `RTSPServer` and `RtspServer` each have the loop that reads a request within its

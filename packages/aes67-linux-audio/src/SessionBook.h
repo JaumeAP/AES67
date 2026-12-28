@@ -41,8 +41,9 @@ public:
     void reopen();
 
     /// Takes these for all there is. An announcement counts only when it came
-    /// from the host it names as its origin, and of one session's only that with
-    /// the highest version.
+    /// from the host it names as its origin, and of one session's only the last
+    /// that its host sent. Nor does a session that its host has been silent
+    /// about for some announcements, while it announces another of that name.
     void read(const std::vector<SAPAnnouncement>& heard);
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }

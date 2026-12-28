@@ -1,25 +1,40 @@
 #include "SessionBook.h"
 
+#include "Driver/SDPFields.h"
+#include "NetworkEngine/Discovery/SAPSessionList.h"
+#include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/SinkFollow.h"
 
 #include <algorithm>
-#include <iterator>
 
 namespace AES67::LinuxAudio {
 namespace {
 
-// Whether the same session is listed with a higher version: a changed
-// description is announced under another hash (RFC 2974 sec 6), so the listener
-// keeps the old one beside it until its time is over. The version tells which
-// of a session's descriptions is the newest (RFC 4566 sec 5.2). An id of 0 is
-// one the sender never chose, so there the name has to agree too.
+// The listener keeps a session for an hour or more (RFC 2974 sec 4). A receiver
+// goes by a name, and cannot wait that long to learn that it means another one
+// now: so a host that announces one of the same name has given up the one it is
+// silent about.
+constexpr auto kGivenUpAfter = SessionDirectory::kHostTimeout;
+
+// Whether the host of this session announces something else in its place.
 //
-// Only what is announced is compared, never what is in use: a device that begins
-// its versions again after a restart is followed once its old entry is gone.
-bool isOutdated(const SDPSession& session, const std::vector<SDPSession>& all) {
-    return std::any_of(all.begin(), all.end(), [&](const SDPSession& other) {
-        return other.sessionVersion > session.sessionVersion && sameOrigin(other, session) &&
-               (session.sessionID != 0 || other.sessionName == session.sessionName);
+// Another description of the same session is announced under another hash (RFC
+// 2974 sec 5), so the listener has the old one beside it. That one is
+// overtaken, unless its sender, with an id of 0, has gone back to it: the
+// listener cannot tell that from two sessions until the other is silent.
+//
+// Another session of the same name is what a sender has that chose a new id
+// when it restarted or was changed.
+bool isSuperseded(const SAPAnnouncement& one, const std::vector<SAPAnnouncement>& all) {
+    const bool isNamed = SDPFields::isMeaningfulSessionName(one.sessionName);
+    return std::any_of(all.begin(), all.end(), [&](const SAPAnnouncement& other) {
+        if (isNamed && other.lastSeen - one.lastSeen > kGivenUpAfter &&
+            other.sourceAddress == one.sourceAddress && other.sessionName == one.sessionName) {
+            return true;
+        }
+        return one.isOvertaken && !other.isOvertaken &&
+               one.lastSeen - other.lastSeen <= kGivenUpAfter &&
+               SAPSessionList::isOneSession(one, other);
     });
 }
 
@@ -42,9 +57,10 @@ void SessionBook::reopen() {
 
 void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     std::map<std::string, Reading> now;
-    std::vector<SDPSession> all;
+    sessions_.clear();
     refused_.clear();
     for (const SAPAnnouncement& one : heard) {
+        if (isSuperseded(one, heard)) continue;
         // The same text may come from two hosts, and only one is its origin.
         const std::string& text = one.sessionDescription;
         auto known = now.find(text);
@@ -59,7 +75,7 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
         if (!session) {
             refused_.push_back({one.sessionName, "cannot be used: " + refusal});
         } else if (isFromItsOrigin(*session, one.sourceAddress)) {
-            all.push_back(*session);
+            sessions_.push_back(*session);
         } else {
             const std::string& origin = session->originAddress;
             refused_.push_back({session->sessionName,
@@ -69,9 +85,6 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
         }
     }
     read_ = std::move(now);
-    sessions_.clear();
-    std::copy_if(all.begin(), all.end(), std::back_inserter(sessions_),
-                 [&](const SDPSession& session) { return !isOutdated(session, all); });
 }
 
 std::string SessionBook::whyMissing(const std::string& name) const {

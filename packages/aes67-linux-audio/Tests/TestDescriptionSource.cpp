@@ -8,6 +8,7 @@
 #include "doctest.h"
 
 #include "DescriptionSource.h"
+#include "NetworkEngine/Discovery/SAPSessionList.h"
 #include "SessionBook.h"
 #include "support/FakeParts.h"
 
@@ -34,22 +35,31 @@ SDPSession announcedAs(const std::string& name, const std::string& group,
     return made;
 }
 
-/// These sessions, each heard from the host it names as its origin.
-std::vector<SAPAnnouncement> heard(const std::vector<SDPSession>& sessions) {
-    std::vector<SAPAnnouncement> made;
-    for (const SDPSession& session : sessions) {
-        SAPAnnouncement one;
-        std::string& text = one.sessionDescription;
-        text = SDPParser::generate(session);
-        if (session.sessionID == 0) {
-            // The writer chooses an id for a session that has none.
-            const size_t at = text.find(' ', text.find("o=")) + 1;
-            text.replace(at, text.find(' ', at) - at, "0");
-        }
-        one.sourceAddress = session.originAddress;
-        made.push_back(std::move(one));
+/// A session as it is heard from the host it names as its origin. A sender
+/// changes the hash with the description.
+SAPAnnouncement announcementOf(const SDPSession& session, uint16_t hash, int second = 0) {
+    SAPAnnouncement one;
+    std::string& text = one.sessionDescription;
+    text = SDPParser::generate(session);
+    if (session.sessionID == 0) {
+        // The writer chooses an id for a session that has none.
+        const size_t at = text.find(' ', text.find("o=")) + 1;
+        text.replace(at, text.find(' ', at) - at, "0");
     }
-    return made;
+    one.sourceAddress = session.originAddress;
+    one.sessionName = session.sessionName;
+    one.origin = SessionDirectory::originOf(text);
+    one.msgIdHash = hash;
+    one.lastSeen = kNow + std::chrono::seconds(second);
+    return one;
+}
+
+/// What the listener has after these, heard one after the other.
+std::vector<SAPAnnouncement> heard(const std::vector<SDPSession>& sessions) {
+    SAPSessionList list;
+    uint16_t hash = 0;
+    for (const SDPSession& session : sessions) list.take(announcementOf(session, ++hash));
+    return list.current(kNow);
 }
 
 }  // namespace
@@ -86,15 +96,15 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     REQUIRE(fresh);
     CHECK(fresh->connectionAddress == "239.1.1.3");
 
-    // A device that begins its versions again is followed once its old
-    // announcement is gone.
-    book.read(heard({announcedAs("Studio A", "239.1.1.4")}));
+    // A device that begins its versions again is followed at once.
+    announced.push_back(announcedAs("Studio A", "239.1.1.4"));
+    book.read(heard(announced));
     const auto again = source.poll(moved, true, kNow);
     REQUIRE(again);
     CHECK(again->connectionAddress == "239.1.1.4");
 }
 
-TEST_CASE("Of one session the newest version is listed, and all of two") {
+TEST_CASE("Of one session what its host said last is listed, and all of two") {
     SDPSession first = announcedAs("Studio A", "239.1.1.2");
     SDPSession second = announcedAs("Studio A", "239.1.1.3");
     second.sessionVersion = 900;
@@ -115,12 +125,77 @@ TEST_CASE("Of one session the newest version is listed, and all of two") {
         first.sessionID = second.sessionID = 0;
         listed = 1;
     }
-    SUBCASE("two descriptions of one version") { second.sessionVersion = first.sessionVersion; }
+    SUBCASE("two descriptions of one version, from a sender that counts none") {
+        second.sessionVersion = first.sessionVersion;
+        listed = 1;
+    }
     SessionBook book("127.0.0.1");
     for (const auto& order : {std::vector<SDPSession>{first, second}, {second, first}}) {
         book.read(heard(order));
         REQUIRE(book.sessions().size() == listed);
-        if (listed == 1) CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
+        if (listed == 1) {
+            CHECK(book.sessions()[0].connectionAddress == order.back().connectionAddress);
+        }
+    }
+}
+
+TEST_CASE("A session its host is silent about gives way to another of its name") {
+    // RFC 2974 sec 4 keeps it for an hour. Three announcements at the usual
+    // 30 s are what a receiver waits.
+    SDPSession gone = announcedAs("Studio A", "239.1.1.2");
+    SDPSession now = announcedAs("Studio A", "239.1.1.3");
+    now.sessionID = 78;  // chosen anew after a restart
+    SAPSessionList list;
+    SessionBook book("127.0.0.1");
+    const auto announce = [&](const SDPSession& session, uint16_t hash, int second) {
+        const SAPAnnouncement one = announcementOf(session, hash, second);
+        list.take(one);
+        book.read(list.current(one.lastSeen));
+    };
+    announce(gone, 1, 0);
+    DescriptionSource source(DescribedBy::Session, "Studio A", &book);
+    const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
+    REQUIRE(inUse);
+
+    SUBCASE("of the same host") {
+        announce(now, 2, 90);
+        CHECK_FALSE(source.poll(inUse, false, kNow));
+        announce(now, 2, 91);
+        const auto moved = source.poll(inUse, false, kNow);
+        REQUIRE(moved);
+        CHECK(moved->connectionAddress == "239.1.1.3");
+        const auto fresh = source.poll(std::nullopt, false, kNow);
+        REQUIRE(fresh);
+        CHECK(fresh->connectionAddress == "239.1.1.3");
+    }
+    SUBCASE("and not while both are announced") {
+        for (int second = 30; second < 600; second += 30) {
+            announce(now, 2, second);
+            announce(gone, 1, second + 1);
+            REQUIRE(book.sessions().size() == 2);
+        }
+    }
+    SUBCASE("and not to one of another name, nor of another host") {
+        SDPSession other = now;
+        other.sessionName = "Studio B";
+        announce(other, 2, 91);
+        now.originAddress = "192.0.2.2";
+        announce(now, 3, 91);
+        CHECK(book.sessions().size() == 3);
+    }
+    SUBCASE("which its sender may go back to, having chosen no id") {
+        list = {};
+        gone.sessionID = now.sessionID = 0;
+        announce(gone, 1, 0);
+        announce(now, 2, 30);
+        for (int second = 60; second <= 120; second += 30) {
+            announce(gone, 1, second);
+            REQUIRE(book.sessions().size() == 1);
+            CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
+        }
+        announce(gone, 1, 150);
+        REQUIRE(book.sessions().size() == 1);
+        CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
     }
 }
 
