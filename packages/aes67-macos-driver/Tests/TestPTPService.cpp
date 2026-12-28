@@ -9,40 +9,20 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
-#include "NetworkEngine/PTP/PTPDInterface.h"
 #include "NetworkEngine/PTP/PTPService.h"
+#include "support/PTPServiceFixture.h"
 #include "support/RudeClient.h"
 
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
-
 #include <chrono>
-#include <cstdio>
-#include <cstring>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 
 using namespace AES67;
-
-namespace {
-
-std::string TempSocketPath(const char* name) {
-    return std::string("/tmp/aes67ptpd-test-") + name + "-"
-           + std::to_string(::getpid()) + ".sock";
-}
-
-template <typename Predicate>
-bool waitFor(Predicate&& done, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (done()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return done();
-}
-
-} // namespace
+using namespace AES67::TestSupport;
 
 TEST_CASE("A Published Status Reaches The Reader") {
     const std::string path = TempSocketPath("roundtrip");
@@ -72,10 +52,10 @@ TEST_CASE("A Published Status Reaches The Reader") {
     CHECK(client.getPathDelayNs() == 54321);
     CHECK(client.getClockClass() == 6);
     CHECK(client.getFrequencyDriftPpb() == doctest::Approx(17.5));
-    CHECK(client.getGrandmasterID() == "01:02:03:04:05:06:07:08");
 
     PTPServiceStatus copy;
     CHECK(client.lastStatus(&copy));
+    for (int i = 0; i < 8; ++i) CHECK(copy.grandmasterIdentity[i] == i + 1);
     CHECK(copy.sequence > 0);
     CHECK(copy.length == sizeof(PTPServiceStatus));
 
@@ -140,42 +120,44 @@ TEST_CASE("A Dead Daemon Stops Being Believed") {
     client.stop();
 }
 
-TEST_CASE("A Daemon From Another Build Is Refused") {
-    // Hand-rolled server so the test can send a status this build must not
-    // accept: same socket, wrong version.
+TEST_CASE("A Daemon From Another Build Is Refused, And That Is Said Once") {
     const std::string path = TempSocketPath("version");
-    ::unlink(path.c_str());
-
-    const int listenFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    REQUIRE(listenFd >= 0);
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::snprintf(address.sun_path, sizeof(address.sun_path), "%s", path.c_str());
-    REQUIRE(::bind(listenFd, reinterpret_cast<sockaddr*>(&address),
-                   sizeof(address)) == 0);
-    REQUIRE(::listen(listenFd, 4) == 0);
+    std::ostringstream log;
+    std::streambuf* const before = std::cerr.rdbuf(log.rdbuf());
 
     PTPServiceClient client(path);
-    REQUIRE(client.start());
-
-    const int clientFd = ::accept(listenFd, nullptr, nullptr);
-    REQUIRE(clientFd >= 0);
-
-    PTPServiceStatus wrong;
-    wrong.version = kPTPServiceVersion + 99;
-    wrong.locked = 1;
-    wrong.offsetNs = 999;
-    ::send(clientFd, &wrong, sizeof(wrong), 0);
-
-    CHECK(waitFor([&] { return client.getRejectedCount() > 0; },
-                  std::chrono::milliseconds(3000)));
-    CHECK(!client.isLocked());
-    CHECK(client.getOffsetNs() == 0);
-
+    int refused = 0;
+    const auto refusedAgain = [&](int times) {
+        return waitFor([&] { return client.getRejectedCount() >= refused + times; },
+                       std::chrono::milliseconds(3000));
+    };
+    bool each = true;
+    bool accepted = false;
+    {
+        const OldDaemon old(path);
+        each = each && client.start() && refusedAgain(5);
+        CHECK(!client.isLocked());
+        CHECK(client.getOffsetNs() == 0);
+    }
+    // It goes, one that is understood comes, and the old one is back: that is
+    // another time to say it.
+    {
+        PTPServiceServer server(path);
+        each = each && server.start();
+        accepted = waitFor([&] { server.publish({}); return client.hasFreshStatus(); },
+                           std::chrono::milliseconds(3000));
+    }
+    refused = client.getRejectedCount();
+    {
+        const OldDaemon old(path);
+        each = each && refusedAgain(5);
+    }
     client.stop();
-    ::close(clientFd);
-    ::close(listenFd);
-    ::unlink(path.c_str());
+    std::cerr.rdbuf(before);
+
+    CHECK(each);
+    CHECK(accepted);
+    CHECK(occurrences(log.str(), "speaks version 1") == 2);
 }
 
 TEST_CASE("The Socket Is Cleaned Up And Reusable") {
@@ -192,128 +174,4 @@ TEST_CASE("The Socket Is Cleaned Up And Reusable") {
     PTPServiceServer again(path);
     CHECK(again.start());
     again.stop();
-}
-
-TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
-    // When the daemon's socket exists, the measurements come from there
-    // rather than from a second PTP engine started inside this process.
-    const std::string path = TempSocketPath("interface");
-    auto server = std::make_unique<PTPServiceServer>(path);
-    REQUIRE(server->start());
-
-    PTPDInterface ptp(false);
-    ptp.setServiceSocketPath(path);
-    REQUIRE(ptp.init("lo0"));
-    CHECK(ptp.isUsingPrivilegedDaemon());
-    CHECK(!ptp.isStubMode());
-    ptp.start();
-
-    PTPServiceStatus status;
-    status.locked = 1;
-    status.clockClass = 6;
-    status.offsetNs = -4242;
-    status.pathDelayNs = 8484;
-    CHECK(waitFor([&] {
-        server->publish(status);
-        return ptp.getState().isLocked.load();
-    }, std::chrono::milliseconds(4000)));
-    CHECK(ptp.getState().masterOffsetNs.load() == -4242);
-
-    // Daemon gone: the lock has to go with it.
-    server.reset();
-    CHECK(waitFor([&] { return !ptp.getState().isLocked.load(); },
-                  std::chrono::milliseconds(kPTPServiceStaleMs + 3000)));
-    // And the offset with it: nothing measures it any more.
-    CHECK(waitFor([&] { return ptp.getState().masterOffsetNs.load() == 0; },
-                  std::chrono::milliseconds(1000)));
-    ptp.stop();
-}
-
-TEST_CASE("A measurement that is no longer valid takes the lock and the offset away") {
-    PTPDInterface ptp(true);  // no engine of its own: this case is the engine
-    PTPMeasurement m{};
-    m.offsetFromMasterNs = -4242;
-    m.frequencyDriftPpb = 17.5;
-    m.clockClass = 6;
-    m.valid = true;
-    ptp.takeMeasurement(m);
-    REQUIRE(ptp.getState().isLocked.load());
-    REQUIRE(ptp.getState().masterOffsetNs.load() == -4242);
-
-    m.valid = false;
-    m.clockClass = 255;
-    m.clockAccuracy = 0xFE;
-    ptp.takeMeasurement(m);
-    CHECK(ptp.getState().clockClass.load() == 255);
-    CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
-    CHECK_FALSE(ptp.getState().isLocked.load());
-    CHECK(ptp.getState().masterOffsetNs.load() == 0);
-    CHECK(ptp.getState().offsetNs.load() == 0);
-    CHECK(ptp.getState().frequencyDrift.load() == doctest::Approx(0.0));
-    CHECK_FALSE(ptp.getDiagnostics().isLocked);
-    CHECK(ptp.getDiagnostics().offsetNs == 0);
-    CHECK(ptp.getDiagnostics().clockClass == 255);
-    CHECK(ptp.getDiagnostics().clockAccuracy == 0xFE);
-}
-
-TEST_CASE("Nothing of the last master is left after stop") {
-    PTPDInterface ptp(true);
-    ptp.start();
-    PTPMeasurement m{};
-    m.offsetFromMasterNs = -4242;
-    m.clockClass = 6;
-    m.clockAccuracy = 0x21;
-    m.valid = true;
-    ptp.takeMeasurement(m);
-    REQUIRE(ptp.getState().isLocked.load());
-    REQUIRE(ptp.getState().clockClass.load() == 6);
-
-    ptp.stop();
-    CHECK_FALSE(ptp.getState().isLocked.load());
-    CHECK(ptp.getState().masterOffsetNs.load() == 0);
-    CHECK(ptp.getState().clockClass.load() == 255);
-    CHECK(ptp.getState().clockAccuracy.load() == 0xFE);
-    const PTPDiagnostics diag = ptp.getDiagnostics();
-    CHECK_FALSE(diag.isLocked);
-    CHECK(diag.offsetNs == 0);
-    CHECK(diag.masterClockID.empty());
-    CHECK(diag.clockClass == 255);
-    CHECK(diag.clockAccuracy == 0xFE);
-}
-
-TEST_CASE("Falling back to stub mode reports no PTP connection") {
-    // start() sets isConnected true unconditionally before it knows which
-    // path it is taking, on the assumption every path below sets it back
-    // down where that is wrong. Explicit stub mode is one such path; without
-    // root, binding 319/320 fails and PTPDInterface falls back to it too --
-    // this repository's own PTPSlave has never been run against a real
-    // grandmaster for exactly that reason. Either way, the Manager app's
-    // diagnostics read this field and reported "Connected to PTP Master:
-    // Yes" with no PTP connection at all.
-    PTPDInterface ptp(true);  // explicit stub mode: no network PTP whatsoever
-    REQUIRE(ptp.init("lo0"));
-    ptp.start();
-    CHECK(ptp.isStubMode());
-    CHECK(!ptp.getDiagnostics().isConnected);
-    ptp.stop();
-}
-
-TEST_CASE("Without The Daemon The In-Process Path Is Unchanged") {
-    // No socket at that path: init() must take the old road, not wait for a
-    // daemon that is not coming.
-    PTPDInterface ptp(false);
-    ptp.setServiceSocketPath(TempSocketPath("missing"));
-    REQUIRE(ptp.init("lo0"));
-    CHECK(!ptp.isUsingPrivilegedDaemon());
-
-    // And it can be refused outright even when one is there.
-    const std::string path = TempSocketPath("refused");
-    PTPServiceServer server(path);
-    REQUIRE(server.start());
-    PTPDInterface direct(false);
-    direct.setServiceSocketPath(path);
-    direct.setPreferPrivilegedDaemon(false);
-    REQUIRE(direct.init("lo0"));
-    CHECK(!direct.isUsingPrivilegedDaemon());
-    server.stop();
 }

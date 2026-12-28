@@ -160,7 +160,13 @@ TEST_CASE("A sender waits for the clock, and then goes on without it") {
     }));
     CHECK(service.status().senders[0].packets == 0);
 
+    // Locked is not enough while it is not known whether a clock was set.
+    bench.clock->inDoubt = true;
     bench.clock->become({ClockState::Locked, kGrandmaster, 0, ""});
+    CHECK_FALSE(within(0.5, tick, [&] {
+        return stateOf(service.status().senders, "One") != "waiting";
+    }));
+    bench.clock->inDoubt = false;
     CHECK(within(5.0, tick, [&] { return service.status().senders[0].packets > 100; }));
 
     bench.clock->become({ClockState::Holdover, kGrandmaster, 0, "lost"});
@@ -399,8 +405,9 @@ TEST_CASE("After a change of channels the two of a stream are still together") {
     CHECK_FALSE(service.apply(next));
     bench.speakers->playedSamples.store(0);
     REQUIRE(within(15.0, tick, [&] { return bench.plays(1, 0) && bench.plays(2, 0); }));
-    const auto left = bench.speakers->lastPlayed(1, kChannels, 4800);
-    const auto right = bench.speakers->lastPlayed(2, kChannels, 4800);
+    const size_t end = bench.speakers->playedSamples.load() / kChannels;
+    const auto left = bench.speakers->playedUntil(end, 1, kChannels, 4800);
+    const auto right = bench.speakers->playedUntil(end, 2, kChannels, 4800);
     // One card's channel sent twice: the same samples, or a shifted sine.
     const bool same = left == right;
     CHECK(same);

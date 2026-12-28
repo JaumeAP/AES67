@@ -1521,6 +1521,10 @@ CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
     SetCFInt64(dict, kPTPDiagKeyClockClass, diag.clockClass);
     SetCFInt64(dict, kPTPDiagKeyClockAccuracy, diag.clockAccuracy);
     SetCFInt64(dict, kPTPDiagKeyOffsetNs, diag.offsetNs);
+    // Left out while it is not known, which is not the same as zero.
+    if (diag.offsetStdDev) {
+        SetCFInt64(dict, kPTPDiagKeyOffsetDeviationNs, static_cast<int64_t>(*diag.offsetStdDev));
+    }
     SetCFInt64(dict, kPTPDiagKeyCurrentDomain, diag.currentDomain);
     SetCFString(dict, kPTPDiagKeyRole, diag.role == PTPDiagnostics::Role::Master ? "master" : "slave");
     SetCFBool(dict, kPTPDiagKeyEverWasMaster, diag.everWasMaster);

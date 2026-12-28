@@ -122,7 +122,7 @@ notes, on macOS 26:
 **What has NOT been tested:**
 
 - TX path (sending audio to AES67 devices) — code written but not verified with real hardware
-- PTP synchronization with any real network clock source — the PTP slave code has been written but never run against a real grandmaster
+- PTP synchronization with a hardware network clock source — the PTP slave has locked to `ptp4l`, but has never been tested against a hardware PTP grandmaster
 - The configurable jitter buffer under varied network jitter conditions
 - Long-term stability under real workloads
 - Multi-device synchronisation
@@ -139,7 +139,7 @@ The PTP subsystem has two layers:
 
 - **Media clock recovery (implemented):** `PTPClock` correlates RTP timestamps with local time per AES67-2018 Section 8.2. A Phase-Locked Loop tracks clock drift between the remote source and local audio hardware, and the reference-point history is what a drift ratio would be calculated from. Nothing consumes that ratio: there is no resampler in the receive path, and `StreamManager::validateSampleRate` refuses a stream whose rate differs from the device's, which is what AES67 assumes anyway — every node locks its media clock to the same grandmaster, so the nominal rate is shared. Compensating the drift that is left, on a Mac whose hardware clock no grandmaster disciplines, is the part that is not written. In local-clock fallback mode this is sufficient for single-device operation — audio can flow through the driver using local timing.
 
-- **Network PTP synchronisation (code written, untested):** `PTPSlave` implements IEEE 1588 slave-only mode — Sync/Follow_Up/Delay_Req/Delay_Resp message exchange, offset and path delay calculation, 8-sample moving average filtering, lock detection with hysteresis, and frequency drift estimation. It joins the 224.0.1.129 multicast group on ports 319/320 and feeds measurements into the existing PLL via `PTPDInterface`. However, this code has **never been tested against a real PTP grandmaster**. It auto-falls back to stub mode if the PTP ports cannot be opened. (An earlier note here said that needed root: it does not. On macOS 26.6.2 an unprivileged process binds UDP 319 and 320 without trouble — measured, along with 80 and 443.) Until verified with real hardware, multi-device synchronisation should not be relied upon.
+- **Network PTP synchronisation (tested against software grandmasters only):** `PTPSlave` implements IEEE 1588 slave-only mode — Sync/Follow_Up/Delay_Req/Delay_Resp message exchange, offset and path delay calculation, a least-squares line through the last eight offsets, and frequency drift estimation. It is locked once eight measurements in a row are within a millisecond of that line, however far the grandmaster's clock is, and a clock that is set takes the lock away until eight agree again (`PTPOffsetTracker`). It joins the 224.0.1.129 multicast group on ports 319/320 and moves no clock: `PTPDInterface` hands the offset to `PTPClock::getLockedTime`, which a sender's RTP timestamps are counted from. It has locked to `ptp4l`, but this code has **never been tested against a hardware PTP grandmaster**. While the PTP ports cannot be opened it runs on the local clock and tries again every five seconds; only an instance that may become grandmaster (`PTPArbitrator`) gives up and stays on the local clock. (An earlier note here said that needed root: it does not. On macOS 26.6.2 an unprivileged process binds UDP 319 and 320 without trouble — measured, along with 80 and 443.) Until verified with real hardware, multi-device synchronisation should not be relied upon.
 
   Interoperability with a foreign grandmaster rests on the intervals being the master's to announce (IEEE 1588-2008 §7.7.2.4, §9.5.11.2): `PTPSlave` follows the `logMinDelayReqInterval` carried in Delay_Resp and the `logAnnounceInterval` carried in Announce, falling back to its configured values until a master advertises something usable and refusing anything outside 1/32 s to 32 s (`followAdvertisedIntervals`, `minLogInterval`/`maxLogInterval`). It also checks `majorSdoId`, the top nibble of octet 0, so a gPTP master on the same domain is no longer followed as if it belonged to this profile (`enforceMajorSdoId`, default on). `PTPMaster` in turn advertises the intervals it actually sends, instead of the hard-coded 2^0 = 1 s it wrote into every message while sending Sync eight times a second.
 
@@ -173,7 +173,7 @@ AES67Driver/
 │   │   └── LockFreeCircularJitterBuffer
 │   ├── PTP/
 │   │   ├── PTPClock         # Media clock recovery (AES67 Section 8.2)
-│   │   ├── PTPSlave         # IEEE 1588 slave-only (written, untested)
+│   │   ├── PTPSlave         # IEEE 1588 slave-only (software grandmasters only)
 │   │   ├── PhaseLockedLoop  # Audio clock drift tracking
 │   │   ├── PTPDInterface    # PTP interface (stub fallback available)
 │   ├── StreamManager        # RX/TX stream lifecycle, IO-gated start/stop
@@ -213,7 +213,7 @@ These describe what the code is written to target, not what has been verified wi
 | IO Lifecycle | RTP threads start/stop with Core Audio IO | Implemented, verified in DAW |
 | RT-Safe Boundary | Compile-time separation of RT/non-RT paths | Implemented |
 | Media Clock Recovery | RTP↔time correlation, PLL, drift tracking | Implemented, uses local clock fallback |
-| PTP Network Sync | IEEE 1588 slave-only (PTPSlave) | Code written, never tested against real grandmaster |
+| PTP Network Sync | IEEE 1588 slave-only (PTPSlave) | Has locked to `ptp4l`, never tested against a hardware PTP grandmaster |
 | Stream Persistence | JSON config in /Library/Application Support/ | Implemented, survives reboot |
 | Interface Config | Name ("en0"), IP, or auto-detect | **Implemented** |
 | Driver Transport | AudioServerPlugIn | Loads into coreaudiod |
@@ -328,10 +328,17 @@ announcement comes from the host the stream is already bound to.
 `Daemon/aes67ptpd.cpp` builds a small daemon that runs one PTP engine for the
 host and publishes offset, path delay and lock state on a Unix-domain socket
 (`/var/run/aes67ptpd.sock`, wire format in `Shared/PTPServiceProtocol.h`).
-When that socket exists, `PTPDInterface` reads it instead of starting a second
-PTP engine inside coreaudiod; when it does not, the in-process path runs
-exactly as before, and `setPreferPrivilegedDaemon(false)` refuses the daemon
-outright.
+While that daemon is locked, `PTPDInterface` reads it instead of running a second
+PTP engine inside coreaudiod. While it cannot be read, because it is not there,
+waits to be approved in System Settings, speaks another version or measures
+another domain, the engine inside coreaudiod measures the network's clock itself.
+It does so too once a daemon that answers has had no lock for five seconds, as
+one on an interface with no master. The daemon takes over again when it is
+locked and not before, so a slave with a lock never gives it up for nothing.
+When the slave takes over the lock is lost for the seconds that it needs to find
+its own; a sender counts on meanwhile, on the same clock. If the two are locked
+to different grandmasters the daemon's is the one of the host, and a sender on
+the air moves to it once.
 
 It is a LaunchDaemon for lifecycle, not for privilege: one engine per host
 rather than one per process, alive across coreaudiod restarts and plugin

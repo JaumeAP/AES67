@@ -1,6 +1,5 @@
 #include "PtpStreamClock.h"
 
-#include <cstdlib>
 #include <ctime>
 #include <utility>
 
@@ -8,15 +7,6 @@ namespace AES67::LinuxAudio {
 namespace {
 
 constexpr std::chrono::seconds kStartEvery{5};
-
-/// PTPSlave does not lock beyond this.
-constexpr int64_t kFarNs = 10'000'000;
-
-std::string farNote(int64_t offsetNs) {
-    return "this host's clock is " + std::to_string(offsetNs / 1'000'000) +
-           " ms from the grandmaster's, and to lock it has to be within 10: set it to the same "
-           "time, or let ptp4l and phc2sys discipline it and use \"clock\": \"system\"";
-}
 
 }  // namespace
 
@@ -51,9 +41,9 @@ void PtpStreamClock::tick() {
     }
 
     const std::string grandmaster = asRefclkIdentity(slave_.getGrandmasterID());
-    const int64_t offset = slave_.getOffsetNs();
-    if (slave_.isLocked()) {
-        status_ = {ClockState::Locked, grandmaster, offset, ""};
+    const PTPLockedOffset::Reading reading = slave_.offset().read();
+    if (reading.locked) {
+        status_ = {ClockState::Locked, grandmaster, reading.offsetNs, "", reading.deviationNs};
         return;
     }
     if (status_.state == ClockState::Locked) status_.state = ClockState::Holdover;
@@ -62,21 +52,20 @@ void PtpStreamClock::tick() {
     if (status_.state == ClockState::Unlocked) status_.grandmaster = grandmaster;
     if (grandmaster.empty()) {
         status_.offsetNs.reset();
+        status_.deviationNs.reset();
         status_.note = "no grandmaster heard";
         return;
     }
-    status_.offsetNs = offset;
-    status_.note = std::llabs(offset) > kFarNs ? farNote(offset) : "following " + grandmaster +
-                                                                       ", not locked yet";
+    status_.offsetNs = reading.offsetNs;
+    status_.deviationNs = reading.deviationNs;
+    status_.note = "following " + grandmaster + ", not locked yet";
 }
 
 StreamClock::Reference PtpStreamClock::reference() {
     return [this]() -> std::optional<uint64_t> {
-        if (!slave_.isLocked()) return std::nullopt;
-        const int64_t offset = slave_.getOffsetNs();
-        // Asked again: an offset from after it was lost is no offset.
-        if (!slave_.isLocked()) return std::nullopt;
-        const int64_t now = systemNanoseconds() - offset;
+        const std::optional<int64_t> offset = slave_.offset().lockedOffsetNs();
+        if (!offset) return std::nullopt;
+        const int64_t now = systemNanoseconds() - *offset;
         if (now < 0) return std::nullopt;
         return static_cast<uint64_t>(now);
     };

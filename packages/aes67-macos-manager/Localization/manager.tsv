@@ -69,6 +69,9 @@ Discover	Descobreix	Descubrir
 Network Routing	Encaminament de xarxa	Encaminamiento de red
 Diagnostic	Diagnòstic	Diagnóstico
 Refresh	Actualitza	Actualizar
+Update Driver	Actualitza el driver	Actualizar el driver
+Update Driver to the version in this app	Actualitza el driver a la versió d'aquesta app	Actualizar el driver a la versión de esta app
+Replace the installed driver and PTP daemon with the later ones in this app	Substitueix el driver i el dimoni PTP instal·lats pels d'aquesta app, que són posteriors	Sustituye el driver y el demonio PTP instalados por los de esta app, que son posteriores
 No Streams Active	Cap flux actiu	Ningún flujo activo
 Add an AES67 stream to get started	Afegeix un flux AES67 per començar	Añade un flujo AES67 para empezar
 Import SDP File	Importa un fitxer SDP	Importar un archivo SDP
@@ -92,6 +95,14 @@ The device is active — parameters read at startup are locked. Deactivate it to
 Device sample rate	Freqüència del dispositiu	Frecuencia del dispositivo
 Amplifier unit	Unitat amplificadora	Unidad amplificadora
 Single unit	Unitat única	Unidad única
+This Mac is the reference clock	Aquest Mac és el rellotge de referència	Este Mac es el reloj de referencia
+Deviation under a microsecond	Desviació de menys d'un microsegon	Desviación de menos de un microsegundo
+Synchronized	Sincronitzat	Sincronizado
+High deviation	Desviació alta	Desviación alta
+Locked, deviation not known	Enganxat, desviació desconeguda	Enganchado, desviación desconocida
+Awaiting lock	Esperant que enganxi	Esperando que enganche
+No clock source	Cap font de rellotge	Ninguna fuente de reloj
+This Mac is the PTP grandmaster. The others follow its clock, and it follows none.	Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.	Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.
 No PTP master clock detected on the network.	No s'ha detectat cap rellotge mestre PTP a la xarxa.	No se ha detectado ningún reloj maestro PTP en la red.
 Troubleshooting steps:	Passos per mirar-ho:	Pasos para revisarlo:
 Troubleshooting	Resolució de problemes	Resolución de problemas
@@ -99,13 +110,14 @@ PTP master found but clock not yet locked.	Mestre PTP trobat, però el rellotge 
 What to check:	Què cal mirar:	Qué hay que mirar:
 No Sync messages received yet - check network path to master.	Encara no ha arribat cap missatge Sync: mira el camí de xarxa fins al mestre.	Aún no ha llegado ningún mensaje Sync: revisa el camino de red hasta el maestro.
 Synchronization Status	Estat de la sincronització	Estado de la sincronización
-Clock is locked but offset is higher than expected.	El rellotge ha enganxat però la desviació és més alta del que s'espera.	El reloj ha enganchado pero la desviación es más alta de lo esperado.
+Clock is locked but follows its master unsteadily.	El rellotge ha enganxat però segueix el mestre amb massa variació.	El reloj ha enganchado pero sigue al maestro con demasiada variación.
 Performance Advisory	Avís de rendiment	Aviso de rendimiento
 PTP synchronization is healthy.	La sincronització PTP està sana.	La sincronización PTP está sana.
-Offset	Desviació	Desviación
-Jitter	Jitter	Jitter
+Clock is locked. How steadily it follows its master is not known yet.	El rellotge ha enganxat. Encara no se sap amb quina estabilitat segueix el mestre.	El reloj ha enganchado. Aún no se sabe con qué estabilidad sigue al maestro.
+Offset	Diferència	Diferencia
+Deviation	Desviació	Desviación
 Freq Offset	Desviació de freqüència	Desviación de frecuencia
-Excellent sub-microsecond synchronization achieved.	Sincronització excel·lent, per sota del microsegon.	Sincronización excelente, por debajo del microsegundo.
+The master is followed with a deviation under a microsecond.	El mestre se segueix amb una desviació de menys d'un microsegon.	El maestro se sigue con una desviación de menos de un microsegundo.
 Sync Quality	Qualitat de la sincronització	Calidad de la sincronización
 macOS firewall may be blocking network audio traffic.	El tallafoc de macOS pot estar bloquejant el trànsit d'àudio de xarxa.	El cortafuegos de macOS puede estar bloqueando el tráfico de audio de red.
 Required Ports:	Ports necessaris:	Puertos necesarios:

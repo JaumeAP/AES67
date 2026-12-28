@@ -72,6 +72,7 @@ let package = Package(
                 "Models/NmosResources.swift",
                 "Models/NmosController.swift",
                 "Models/SessionList.swift",
+                "Models/DriverVersion.swift",
                 "Models/PrivilegedScript.swift"
             ]
         )

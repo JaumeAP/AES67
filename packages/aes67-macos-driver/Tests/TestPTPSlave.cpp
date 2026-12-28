@@ -19,8 +19,10 @@
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -212,6 +214,195 @@ TEST_CASE("Whoever takes the measurements is told when their master is gone") {
     CHECK(taken.size() == 11);
 }
 
+namespace {
+
+constexpr int64_t kSecond = 1000000000;
+/// 2026 by this machine's clock.
+constexpr int64_t kNow = 1780000000 * kSecond;
+constexpr int64_t kSyncEvery = kSecond / 8;
+
+/// A slave and the master it follows, whose clocks are arithmetic: this
+/// machine's is `ahead` of the master's and `ppm` faster. Sync goes out every
+/// 125 ms and a Delay_Req after every second one, over `path` each way.
+struct Pair {
+    explicit Pair(int64_t aheadNs, double drift = 0.0) : slave(slaveConfig()), ahead(aheadNs), ppm(drift) {
+        deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
+    }
+
+    int64_t offsetAt(int64_t sinceStart) const {
+        return ahead + std::llround(ppm * 1e-6 * static_cast<double>(sinceStart));
+    }
+    /// The offset of the last Sync as it arrived.
+    int64_t truth() const { return offsetAt(at); }
+    /// This machine's clock, in nanoseconds, when `sinceStart` have gone by.
+    uint64_t here(int64_t sinceStart) const {
+        return static_cast<uint64_t>(master + sinceStart + offsetAt(sinceStart));
+    }
+    uint64_t there(int64_t sinceStart) const { return static_cast<uint64_t>(master + sinceStart); }
+
+    void sync(int64_t late = 0) {
+        ++sequence;
+        at += kSyncEvery;
+        deliverSyncPair(slave, kMasterClockId, sequence, there(at - path),
+                        here(at) + static_cast<uint64_t>(late));
+    }
+    /// A request 100 ms after the last Sync, and its answer.
+    void delay() {
+        const int64_t asked = at + kSyncEvery * 4 / 5;
+        if (!slave.beginDelayReq([&] { return here(asked); })) return;
+        ++requests;
+        deliverGeneral(slave, delayResp(kMasterClockId, requests, there(asked + path),
+                                        slave.getPortIdentity()));
+    }
+    void run(int syncs) {
+        for (int i = 0; i < syncs; ++i) {
+            sync();
+            if (i % 2 == 1) delay();
+        }
+    }
+
+    PTPSlave slave;
+    int64_t ahead;
+    double ppm;
+    int64_t path{50000};
+    int64_t master{kNow};  ///< its clock at the start
+    int64_t at{0};
+    uint16_t sequence{0};
+    uint16_t requests{0};
+};
+
+}  // namespace
+
+TEST_CASE("It locks to a master of any timescale, and gives that timescale") {
+    int64_t ahead = 0;
+    int64_t masterStart = kNow;
+    SUBCASE("this machine's own") {}
+    SUBCASE("TAI") { ahead = -37 * kSecond; }
+    SUBCASE("37 s behind") { ahead = 37 * kSecond; }
+    SUBCASE("a clock that was at zero when it was switched on") {
+        ahead = kNow;
+        masterStart = kSecond;
+    }
+
+    Pair pair(ahead);
+    pair.master = masterStart;
+    pair.run(7);
+    CHECK_FALSE(pair.slave.isLocked());
+    pair.run(1);
+    CHECK(pair.slave.isLocked());
+    pair.run(1);
+    CHECK(pair.slave.getMeanPathDelayNs() == pair.path);
+    CHECK(pair.slave.getOffsetNs() == ahead);
+    // Which is the master's time, to the nanosecond.
+    CHECK(pair.here(pair.at) - static_cast<uint64_t>(pair.slave.getOffsetNs()) ==
+          pair.there(pair.at));
+    // How well it follows is another figure, and it is on the diagnostics.
+    CHECK(pair.slave.offset().read().deviationNs == 0);
+    CHECK(diagnosticsOf(pair.slave).offsetNs == ahead);
+    pair.sync(20000);
+    const std::optional<int64_t> deviation = pair.slave.offset().read().deviationNs;
+    CHECK(deviation > 0);
+    CHECK(deviation < 20000);
+    CHECK(diagnosticsOf(pair.slave).offsetStdDev == static_cast<double>(deviation.value_or(-1)));
+}
+
+TEST_CASE("200 ppm between the clocks bias neither the offset nor the delay") {
+    for (const double ppm : {200.0, -200.0}) {
+        CAPTURE(ppm);
+        Pair pair(-37 * kSecond, ppm);
+        pair.run(200);
+        REQUIRE(pair.slave.isLocked());
+        int64_t worst = 0;
+        for (int i = 0; i < 2000; ++i) {
+            pair.run(2);
+            REQUIRE(pair.slave.isLocked());
+            worst = std::max<int64_t>(worst, std::llabs(pair.slave.getOffsetNs() - pair.truth()));
+        }
+        CHECK(worst <= 20);  // the 50 us of the path drift too, by 10 ns
+        CHECK(std::llabs(pair.slave.getMeanPathDelayNs() - pair.path) <= 20);
+        CHECK(pair.slave.getFrequencyDriftPpb() == doctest::Approx(ppm * 1000).epsilon(0.001));
+    }
+}
+
+TEST_CASE("A clock that is set is left, and followed again from where it is") {
+    int64_t step = 0;
+    SUBCASE("forward") { step = 5 * kSecond; }
+    SUBCASE("back") { step = -5 * kSecond; }
+    SUBCASE("by milliseconds") { step = -3000000; }
+    // The same identity, back before its Announce is missed.
+    bool ofTheMaster = false;
+    SUBCASE("a master that starts again at zero") { step = kNow - kSecond; ofTheMaster = true; }
+
+    Pair pair(-37 * kSecond, 50.0);
+    std::vector<PTPMeasurement> taken;
+    pair.slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
+    pair.run(100);
+    REQUIRE(pair.slave.isLocked());
+    const int64_t before = pair.ahead;
+    const double drift = pair.slave.getFrequencyDriftPpb();
+
+    // The step falls inside a delay exchange: the request left before it.
+    REQUIRE(pair.slave.beginDelayReq([&] { return pair.here(pair.at + 1000); }).has_value());
+    ++pair.requests;
+    pair.ahead += step;
+    if (ofTheMaster) pair.master -= step;
+    taken.clear();
+    pair.run(3);
+    CHECK_FALSE(pair.slave.isLocked());
+    // Every Sync is told of, and with the new offset, that it is not locked.
+    CHECK(taken.size() == 3);
+    for (const PTPMeasurement& m : taken) {
+        CHECK(m.locked == (std::llabs(m.offsetFromMasterNs - before) < 1000000));
+    }
+    pair.run(5);
+    CHECK(pair.slave.isLocked());
+    CHECK(std::llabs(pair.slave.getOffsetNs() - pair.truth()) <= 20);
+    CHECK(std::llabs(pair.slave.getMeanPathDelayNs() - pair.path) <= 20);
+    // A step is no drift.
+    CHECK(pair.slave.getFrequencyDriftPpb() == doctest::Approx(drift).epsilon(0.01));
+}
+
+TEST_CASE("While a step may be a queue it is locked and gives no offset to go by") {
+    Pair pair(-37 * kSecond);
+    std::vector<PTPMeasurement> taken;
+    pair.slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
+    pair.run(100);
+    REQUIRE(pair.slave.offset().lockedOffsetNs().has_value());
+    pair.ahead += 5000000;
+    taken.clear();
+    pair.run(7);
+    REQUIRE(taken.size() == 7);
+    for (size_t i = 0; i < taken.size(); ++i) {
+        CAPTURE(i);
+        CHECK(taken[i].locked);
+        CHECK(taken[i].inDoubt == (i >= 2));
+    }
+    CHECK(pair.slave.isLocked());
+    CHECK(diagnosticsOf(pair.slave).isLocked);
+    CHECK_FALSE(pair.slave.offset().lockedOffsetNs().has_value());
+    pair.run(2);
+    CHECK(std::llabs(pair.slave.offset().lockedOffsetNs().value_or(0) - pair.truth()) <= 20);
+}
+
+TEST_CASE("A jump of the offset too long for 64 bits is a step, and no drift") {
+    // From 8.5e18 ns ahead to 8.5e18 behind, near the latest time a message
+    // may carry.
+    constexpr uint64_t kFar = 8500000000000000000ULL;
+    PTPSlave slave(slaveConfig());
+    deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
+    for (uint16_t i = 1; i <= 10; ++i) {
+        deliverSyncPair(slave, kMasterClockId, i, i * 1000000000ULL, kFar + i * 1000000000ULL);
+    }
+    REQUIRE(slave.isLocked());
+    REQUIRE(slave.getOffsetNs() == static_cast<int64_t>(kFar));
+    for (uint16_t i = 11; i <= 18; ++i) {
+        deliverSyncPair(slave, kMasterClockId, i, kFar + i * 1000000000ULL, i * 1000000000ULL);
+    }
+    CHECK(slave.isLocked());
+    CHECK(slave.getOffsetNs() == -static_cast<int64_t>(kFar));
+    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
+}
+
 TEST_CASE("The parent is known by its newest Announce, better or worse") {
     PTPSlave slave(slaveConfig());
     deliverMaster(slave, announce(kMasterClockId, 6, 128, 128, 0, 0x21));
@@ -346,16 +537,74 @@ TEST_CASE("The delay is the mean of the two ways, however far the master is") {
     deliverGeneral(slave, delayResp(kMasterClockId, 1, t3 - 1000, slave.getPortIdentity()));
     CHECK(slave.getMeanPathDelayNs() == 1000);
 
-    // A request answered centuries after the Sync before it: each way fits in
-    // 64 bits and their sum does not.
+    // A master centuries behind is as good.
     constexpr uint64_t kCenturies = 6000000000000000000ULL;
     PTPSlave far(slaveConfig());
     deliverMaster(far, announce(kMasterClockId, kClockClassFree));
     deliverSyncPair(far, kMasterClockId, 1, 1000000000ULL, 1000000000ULL + kCenturies);
+    REQUIRE(far.beginDelayReq([] { return 2000000000ULL + kCenturies; }).has_value());
+    deliverGeneral(far, delayResp(kMasterClockId, 1, 2000002000ULL, far.getPortIdentity()));
+    CHECK(far.getMeanPathDelayNs() == 1000);
+
+    // But a delay of centuries is none: a clock was set in the middle. Each way
+    // fits in 64 bits here and their sum does not.
     REQUIRE(far.beginDelayReq([] { return 2000000000ULL; }).has_value());
-    deliverGeneral(far, delayResp(kMasterClockId, 1, 2000000000ULL + kCenturies,
+    deliverGeneral(far, delayResp(kMasterClockId, 2, 2000000000ULL + kCenturies,
                                   far.getPortIdentity()));
-    CHECK(far.getMeanPathDelayNs() == static_cast<int64_t>(kCenturies));
+    CHECK(far.getMeanPathDelayNs() == 1000);
+}
+
+TEST_CASE("A delay with a step in it is not kept") {
+    // The first exchange there is, with the clock set by 37 s between the Sync
+    // and the request: 18.5 s of delay, and nothing to compare it with.
+    Pair pair(0);
+    pair.sync();
+    pair.ahead = -37 * kSecond;
+    pair.delay();
+    CHECK(pair.slave.getMeanPathDelayNs() == 0);
+    for (int i = 0; i < 9; ++i) pair.sync();
+    REQUIRE(pair.slave.isLocked());
+    CHECK(pair.slave.getOffsetNs() == pair.ahead + pair.path);
+    pair.delay();
+    CHECK(pair.slave.getMeanPathDelayNs() == pair.path);
+
+    // A second is the longest there is.
+    for (const int64_t way : {kSecond, kSecond + 1}) {
+        CAPTURE(way);
+        PTPSlave slave(slaveConfig());
+        const uint64_t t3 = askedOver(slave, static_cast<uint64_t>(way));
+        deliverGeneral(slave, delayResp(kMasterClockId, 1, t3 + static_cast<uint64_t>(way),
+                                        slave.getPortIdentity()));
+        CHECK(slave.getMeanPathDelayNs() == (way == kSecond ? kSecond : 0));
+    }
+}
+
+TEST_CASE("Every Sync is reported, and so is the lock that one takes away") {
+    // Two centuries of offset, and an answer that makes as much of the delay.
+    // Then the master jumps to near the last time a message may carry, from
+    // which that delay could not have been taken in 64 bits.
+    constexpr uint64_t kCenturies = 6000000000000000000ULL;
+    constexpr uint64_t kLast = 8500000000000000000ULL;
+    constexpr uint64_t kEvery = 1000000000ULL;
+    PTPSlave slave(slaveConfig());
+    std::vector<PTPMeasurement> taken;
+    slave.setMeasurementCallback([&](const PTPMeasurement& m) { taken.push_back(m); });
+    deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
+    for (uint16_t i = 1; i <= 8; ++i) {
+        deliverSyncPair(slave, kMasterClockId, i, i * kEvery, kCenturies + i * kEvery);
+    }
+    REQUIRE(slave.beginDelayReq([] { return kEvery; }).has_value());
+    deliverGeneral(slave, delayResp(kMasterClockId, 1, kCenturies + kEvery,
+                                    slave.getPortIdentity()));
+    REQUIRE(taken.back().locked);
+
+    for (uint16_t i = 9; i <= 11; ++i) {
+        deliverSyncPair(slave, kMasterClockId, i, kLast + i * kEvery, i * kEvery);
+    }
+    CHECK_FALSE(slave.isLocked());
+    REQUIRE(taken.size() == 11);
+    CHECK_FALSE(taken.back().locked);
+    CHECK(taken.back().offsetFromMasterNs == -static_cast<int64_t>(kLast));
 }
 
 TEST_CASE("The delay is measured once per answer and the offset follows every Sync") {
@@ -366,7 +615,7 @@ TEST_CASE("The delay is measured once per answer and the offset follows every Sy
     REQUIRE(slave.getMeanPathDelayNs() == 1000);
 
     // The master moves by 500, and nothing has been asked since. Eight Syncs,
-    // which is all the offset filter remembers.
+    // which is all the filter remembers.
     for (uint16_t i = 2; i < 10; ++i) {
         const uint64_t t1 = i * 1000000000ULL;
         deliverSyncPair(slave, kMasterClockId, i, t1, t1 + 1500);

@@ -240,7 +240,8 @@ std::string JsonValue::serialise() const {
         case Kind::Number: {
             // Whole numbers as integers: IS-05 carries ports, counts and
             // times, and "5004.000000" is a port number nobody wants to read.
-            if (number_ == std::floor(number_) && std::abs(number_) < 1e15) {
+            // Up to what a long long holds: a time in nanoseconds is 1.8e18.
+            if (number_ == std::floor(number_) && std::abs(number_) < 0x1p63) {
                 return std::to_string(static_cast<long long>(number_));
             }
             std::ostringstream out;

@@ -225,10 +225,15 @@ bool PTPServiceClient::connectOnce() {
 void PTPServiceClient::readLoop() {
     PTPServiceStatus incoming{};
     size_t filled = 0;
+    // A daemon that is refused is asked again a few times a second for as long
+    // as it is there. That is said the first time, and again only after it has
+    // gone or has been understood.
+    bool refusalSaid = false;
 
     while (running_.load(std::memory_order_acquire)) {
         if (fd_ < 0) {
             if (!connectOnce()) {
+                refusalSaid = false;
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 continue;
             }
@@ -249,10 +254,25 @@ void PTPServiceClient::readLoop() {
                 // A daemon from another build: refuse it outright rather than
                 // read its fields as if they meant what this build thinks.
                 rejectedCount_.fetch_add(1, std::memory_order_relaxed);
+                if (!refusalSaid) {
+                    refusalSaid = true;
+                    std::cerr << "[PTPServiceClient] Not using the PTP daemon at " << socketPath_;
+                    if (incoming.magic == kPTPServiceMagic) {
+                        std::cerr << ": it speaks version " << incoming.version
+                                  << " of its protocol, with a status of " << incoming.length
+                                  << " octets, and this driver version " << kPTPServiceVersion
+                                  << " with " << sizeof(PTPServiceStatus)
+                                  << ". \"Update Driver\" in AES67 Manager replaces it, or uninstalling "
+                                     "and installing the driver when that is not offered.\n";
+                    } else {
+                        std::cerr << ": what answers there is not one.\n";
+                    }
+                }
                 ::close(fd_);
                 fd_ = -1;
                 continue;
             }
+            refusalSaid = false;
             std::lock_guard<std::mutex> lock(statusMutex_);
             status_ = incoming;
             haveStatus_ = true;
@@ -309,18 +329,6 @@ double PTPServiceClient::getFrequencyDriftPpb() const {
 uint8_t PTPServiceClient::getClockClass() const {
     std::lock_guard<std::mutex> lock(statusMutex_);
     return haveStatus_ ? status_.clockClass : 255;
-}
-
-std::string PTPServiceClient::getGrandmasterID() const {
-    std::lock_guard<std::mutex> lock(statusMutex_);
-    if (!haveStatus_) return "";
-    char text[32];
-    (void)std::snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x",
-                  status_.grandmasterIdentity[0], status_.grandmasterIdentity[1],
-                  status_.grandmasterIdentity[2], status_.grandmasterIdentity[3],
-                  status_.grandmasterIdentity[4], status_.grandmasterIdentity[5],
-                  status_.grandmasterIdentity[6], status_.grandmasterIdentity[7]);
-    return text;
 }
 
 bool PTPServiceClient::lastStatus(PTPServiceStatus* out) const {

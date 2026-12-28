@@ -2,14 +2,18 @@
 #define PTPD_INTERFACE_H
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "PTPArbitrator.h"
 #include "NetworkEngine/PTP/PTPSettingsMapping.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
+#include "NetworkEngine/PTP/PTPLockedOffset.h"
 #include "PTPService.h"
 
 namespace AES67 {
@@ -18,12 +22,10 @@ namespace AES67 {
 class PTPSlave;
 
 struct PTPState {
-    std::atomic<int64_t> masterOffsetNs;   // offsetFromMaster: Local Time - PTP Time
+    PTPLockedOffset offset;                // offsetFromMaster: Local Time - PTP Time
     std::atomic<double> frequencyDrift;    // Parts per billion drift
-    std::atomic<bool> isLocked;            // Whether the PTP clock is synchronized
     std::atomic<int> clockClass;           // PTP clock class
     std::atomic<int> clockAccuracy;        // PTP clock accuracy
-    std::atomic<uint64_t> offsetNs;        // Current offset in nanoseconds
 };
 
 class PTPDInterface {
@@ -49,7 +51,7 @@ public:
 
     // Get diagnostic information: a snapshot, not a live reference.
     // diagnostics_ is written from whichever thread calls
-    // onPTPMeasurement() -- PTPSlave's own receive thread via the
+    // takeMeasurement() -- PTPSlave's own receive thread via the
     // onMeasurement callback, or this class's own serviceLoop() thread --
     // while this is called from the HAL/Manager-app-facing thread that
     // reads PTP status for display. A reference into a mutex-protected
@@ -58,26 +60,58 @@ public:
     // means anything once two threads are involved.
     PTPDiagnostics getDiagnostics();
 
-    // Returns true if running in stub mode (no real PTP synchronization).
-    // When true, isLocked/clockClass values are simulated and audio will
-    // NOT be synchronized to network PTP time.
+    // Returns true if running in stub mode: asked for in the constructor, or
+    // because the arbitrator could not start. Nothing measures the network's
+    // clock then, nor will. A slave that could not start is tried again, and is
+    // not this.
     bool isStubMode() const { return stubMode_; }
 
     // --- Shared PTP daemon -------------------------------------------------
     //
     // When aes67ptpd is running, its status socket is read instead of
-    // starting a second PTP engine in this process: one engine per host,
-    // surviving plugin reloads, shared with anything else that wants the
-    // measurement. Absent socket, absent daemon: the in-process PTPSlave path
-    // runs exactly as it did before.
+    // measuring in this process: one engine per host, surviving plugin
+    // reloads, shared with anything else that wants the measurement.
+    //
+    // It may come later than coreaudiod, which is what a daemon that waits to
+    // be approved in System Settings does, it may go, and it may be on an
+    // interface where there is no master. So one of the two is the source, by
+    // these rules:
+    //
+    // - A daemon that is locked is, whatever the in-process PTPSlave has. That
+    //   one stops, and closes its sockets.
+    // - One that says nothing for two seconds, is of another version or measures
+    //   another domain is not: the slave starts at once.
+    // - One that answers and has no lock keeps its place for kSlavePause, and
+    //   then the slave starts. It does not take the place of a slave that runs,
+    //   locked or not.
+    // - A slave that cannot start is tried again every kSlavePause.
+    //
+    // So the slave runs while it is the source and at no other time, and a
+    // change needs a daemon that locks, or one that has lost its lock for that
+    // long. Two that are locked to different grandmasters are not compared: the
+    // daemon's is the one of this host, that its other readers follow too. A
+    // sender on the air then moves to it once, as when a grandmaster changes.
+    //
+    // While both are open they share ports 319 and 320. Each is
+    // given every multicast datagram, and they are two ports of one clock (1 is
+    // the daemon's, 2 this one's), so neither takes an answer meant for the
+    // other. A unicast datagram reaches only the socket bound first, on macOS:
+    // neither asks for any, as a Delay_Req that is sent to the group is
+    // answered there (IEEE 1588-2008 sec 11.3).
+    //
+    // The lock goes when the slave takes over, until it has its own. A sender
+    // counts on meanwhile, and finds the same clock again.
     void setServiceSocketPath(const std::string& path) { servicePath_ = path; }
     const std::string& getServiceSocketPath() const { return servicePath_; }
 
-    // Call before init() to refuse the daemon and keep the in-process path.
-    void setPreferPrivilegedDaemon(bool prefer) { preferDaemon_ = prefer; }
+    // True while the daemon's statuses are what is measured by.
+    bool isUsingPrivilegedDaemon() const { return source_.load() == Source::Daemon; }
 
-    // True once init() has decided to read from the daemon.
-    bool isUsingPrivilegedDaemon() const { return serviceClient_ != nullptr; }
+    // Call before init(), for a test over loopback: other ports than 319 and
+    // 320, and hearing what this host sends.
+    void setLoopbackPorts(uint16_t eventPort, uint16_t generalPort) {
+        loopbackPorts_ = {eventPort, generalPort};
+    }
 
     // Set PTP domain (default 0, per AES67)
     void setDomain(int domain) { domain_ = domain; }
@@ -103,21 +137,30 @@ public:
     /// before start().
     PTPRole getRole() const;
 
-    /// What the in-process slave calls with each measurement, and with one
-    /// that is not valid when its master is gone, which takes the lock and the
-    /// offset away. Public so that a test can hand one in without a master.
+    /// What the in-process slave calls with each measurement, and the daemon's
+    /// reader with each status. One that is not valid says that the master is
+    /// gone, and takes the lock and the offset away. Public so that a test can
+    /// hand one in without a master.
     void takeMeasurement(const PTPMeasurement& m);
 
 private:
+    /// Who calls takeMeasurement(): one at a time, as state_ has one writer.
+    /// With an arbitrator, and in stub mode, always None.
+    enum class Source { None, Slave, Daemon };
+
+    /// How long a daemon may go without a lock, and how long after one attempt
+    /// to start the slave the next one comes.
+    static constexpr std::chrono::seconds kSlavePause{5};
+
     /// No lock, and nothing left over from the master it was with: offset,
     /// drift, identity, class or accuracy, here or in the diagnostics.
     void clearLock();
-
-    // Called by PTPSlave when new measurements arrive
-    void onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,
-                          double driftPpb, uint8_t clockClass,
-                          uint8_t clockAccuracy, bool locked,
-                          const std::string& grandmasterID);
+    /// The same, and says that nothing measures the network's clock.
+    void reportStartFailed();
+    /// These two are for serviceLoop(), and for stop() once that has ended. The
+    /// source changes to and from Slave in them only.
+    bool startSlave();
+    void stopSlave();
 
     PTPState state_;
     PTPDiagnostics diagnostics_;
@@ -127,8 +170,12 @@ private:
     int domain_{0};
     std::string interfaceName_;
 
-    // Real PTP slave instance (null in stub mode, and null when master-capable)
+    // Real PTP slave instance (null in stub mode, and null when master-capable).
+    // It runs while it is the source.
     std::unique_ptr<PTPSlave> ptpSlave_;
+    std::atomic<Source> source_{Source::None};
+    bool slaveStartFailed_{false};  // the last time, so it has been said
+    std::optional<std::pair<uint16_t, uint16_t>> loopbackPorts_;  // event, general
 
     // Master-capable path (null unless enableMasterCapability() was called)
     bool masterCapable_{false};
@@ -138,14 +185,13 @@ private:
     std::unique_ptr<PTPArbitrator> ptpArbitrator_;
 
     // Reader for the privileged daemon's status socket, and the thread that
-    // turns its statuses into measurements for the rest of the driver.
+    // turns its statuses into measurements for the rest of the driver, and
+    // chooses between it and the slave.
     void serviceLoop();
     std::unique_ptr<PTPServiceClient> serviceClient_;
     std::thread serviceThread_;
     std::atomic<bool> serviceRunning_{false};
     std::string servicePath_{kPTPServiceSocketPath};
-    bool preferDaemon_{true};
-    uint32_t lastServiceSequence_{0};
 };
 
 } // namespace AES67

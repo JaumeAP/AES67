@@ -7,10 +7,11 @@
 // no suite for this file at all.
 //
 // Offline, like TestPTPMaster: mostly constructed and asked rather than run.
-// The one case that calls start() puts it on loopback and on the high ports
+// The cases that call start() put it on loopback and on the high ports
 // AES67PTPStressRun uses, so nothing it sends leaves this machine and nothing
 // it binds is wanted by another suite. What a PTP exchange then does belongs
-// with the loopback tier.
+// with the loopback tier, and what has to wait for a role with
+// TestPTPArbitratorRole.
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -18,6 +19,9 @@
 #include "NetworkEngine/PTP/PTPArbitrator.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
+
+#include <chrono>
+#include <thread>
 
 using namespace AES67;
 
@@ -147,7 +151,9 @@ TEST_CASE("One That Never Started Is Not Running And Is Not Locked") {
     // Both are read by the diagnostics UI on a timer, before anything has
     // been started and after everything has been stopped.
     CHECK_FALSE(arbitrator.isRunning());
-    CHECK_FALSE(arbitrator.isSlaveLocked());
+    PTPDiagnostics diag;
+    arbitrator.updateDiagnostics(diag);
+    CHECK_FALSE(diag.isLocked);
 }
 
 TEST_CASE("Starting And Stopping Is Symmetric, On Ports Nothing Else Uses") {
@@ -179,7 +185,9 @@ TEST_CASE("Starting And Stopping Is Symmetric, On Ports Nothing Else Uses") {
     } else {
         // Nothing was left half-built: no thread to join, no socket open.
         CHECK(arbitrator.role() == PTPRole::Slave);
-        CHECK_FALSE(arbitrator.isSlaveLocked());
+        PTPDiagnostics diag;
+        arbitrator.updateDiagnostics(diag);
+        CHECK_FALSE(diag.isLocked);
     }
 
     arbitrator.stop();

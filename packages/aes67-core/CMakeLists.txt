@@ -125,7 +125,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable RTCPReceiverTable JsonText DebugLog)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable PTPOffsetTracker PTPLockedOffset PTPLockedOffsetTiming RTCPReceiverTable JsonText DebugLog)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})
@@ -157,8 +157,9 @@ if(AES67_CORE_TESTS)
 
     set_tests_properties(InteropSDP PROPERTIES LABELS "unit;interop")
 
-    # The ring buffer has two suites: what it does, and what it does under two
-    # threads and a clock. The second is labelled for what it is, so a consumer
-    # that wants only the deterministic ones can exclude it.
-    set_tests_properties(RingBufferTiming PROPERTIES LABELS "unit;timing")
+    # The ring buffer has two suites, and so has the locked offset: what it
+    # does, and what it does under several threads and a clock. The second is
+    # labelled for what it is, so a consumer that wants only the deterministic
+    # ones can exclude it.
+    set_tests_properties(RingBufferTiming PTPLockedOffsetTiming PROPERTIES LABELS "unit;timing")
 endif()

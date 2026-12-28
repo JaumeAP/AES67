@@ -65,8 +65,10 @@ namespace {
 
     // Announce message offsets (after header)
     // Note: originTimestamp at offset 34 and currentUtcOffset at 44 are not
-    // read. Without the second, a grandmaster that sends TAI is 37 s away from
-    // this machine's clock: docs/deferred-findings.md, section PTP.
+    // read. The second is for a clock that has to be set to UTC. This slave
+    // sets none: what it gives is the grandmaster's own timescale, which is
+    // what a=mediaclk:direct counts in (RFC 7273 sec 5.2), and with one that
+    // sends TAI its offset is 37 s.
     constexpr size_t kAnnounceGMPriority1Offset = 47;
     constexpr size_t kAnnounceGMClassOffset = 48;
     constexpr size_t kAnnounceGMAccuracyOffset = 49;
@@ -113,7 +115,6 @@ PTPSlave::PTPSlave(const PTPSlaveConfig& config)
     // a Delay_Resp is addressed to the whole port identity: setting it here
     // means the identity is comparable before any socket exists.
     selfPortId_.portNumber = config_.portNumber;
-    offsetHistory_.fill(0);
     delayHistory_.fill(0);
 }
 
@@ -130,13 +131,18 @@ bool PTPSlave::start() {
         return false;
     }
 
+    // Whoever starts this may try every few seconds until it can, so what is
+    // wrong is said the first time only. A stream with no buffer drops it.
+    std::ostream nowhere(nullptr);
+    std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
+
     // Build our clock identity from the interface MAC
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
         selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
     } else {
         // Fallback: use random-ish identity
-        std::cerr << "[PTPSlave] Warning: Could not get MAC for "
+        errorsOut << "[PTPSlave] Warning: Could not get MAC for "
                   << config_.interfaceName << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i) {
@@ -146,8 +152,9 @@ bool PTPSlave::start() {
     selfPortId_.portNumber = config_.portNumber;
 
     // Create multicast sockets
-    if (!createSockets()) {
-        std::cerr << "[PTPSlave] Failed to create PTP sockets on "
+    startFailed_ = !createSockets(errorsOut);
+    if (startFailed_) {
+        errorsOut << "[PTPSlave] Failed to create PTP sockets on "
                   << config_.interfaceName << '\n';
         return false;
     }
@@ -254,9 +261,10 @@ void PTPSlave::setMeasurementCallback(PTPMeasurementCallback cb) {
 }
 
 void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
-    diag.isLocked = locked_.load(std::memory_order_acquire);
-    diag.currentOffset = static_cast<double>(offsetNs_.load(std::memory_order_acquire));
-    diag.offsetNs = offsetNs_.load(std::memory_order_acquire);
+    const PTPLockedOffset::Reading reading = offset_.read();
+    diag.isLocked = reading.locked;
+    diag.offsetNs = reading.offsetNs;
+    diag.offsetStdDev = reading.deviationNs;
     diag.frequencyOffset = frequencyDriftPpb_.load(std::memory_order_acquire) / 1000.0; // PPB to PPM
     diag.currentDomain = config_.domain;
 
@@ -279,11 +287,11 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
 // Socket Management
 // ============================================================================
 
-bool PTPSlave::createSockets() {
+bool PTPSlave::createSockets(std::ostream& errorsOut) {
     // --- Event socket (port 319) ---
     eventSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (eventSocket_ < 0) {
-        std::cerr << "[PTPSlave] Failed to create event socket: "
+        errorsOut << "[PTPSlave] Failed to create event socket: "
                   << strerror(errno) << '\n';
         return false;
     }
@@ -311,7 +319,7 @@ bool PTPSlave::createSockets() {
     addr.sin_port = htons(config_.eventPort);
 
     if (bind(eventSocket_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        std::cerr << "[PTPSlave] Failed to bind event socket to port "
+        errorsOut << "[PTPSlave] Failed to bind event socket to port "
                   << config_.eventPort << ": " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -338,7 +346,7 @@ bool PTPSlave::createSockets() {
     }
 
     if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        std::cerr << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
+        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
                   << " on event socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -351,7 +359,7 @@ bool PTPSlave::createSockets() {
         peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
         if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
                        sizeof(peerMreq)) < 0) {
-            std::cerr << "[PTPSlave] Failed to join multicast "
+            errorsOut << "[PTPSlave] Failed to join multicast "
                       << kPTPPeerDelayMulticast << " on event socket: "
                       << strerror(errno) << '\n';
             closeSockets();
@@ -381,7 +389,7 @@ bool PTPSlave::createSockets() {
     // --- General socket (port 320) ---
     generalSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (generalSocket_ < 0) {
-        std::cerr << "[PTPSlave] Failed to create general socket: "
+        errorsOut << "[PTPSlave] Failed to create general socket: "
                   << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -405,7 +413,7 @@ bool PTPSlave::createSockets() {
     gaddr.sin_port = htons(config_.generalPort);
 
     if (bind(generalSocket_, reinterpret_cast<struct sockaddr*>(&gaddr), sizeof(gaddr)) < 0) {
-        std::cerr << "[PTPSlave] Failed to bind general socket to port "
+        errorsOut << "[PTPSlave] Failed to bind general socket to port "
                   << config_.generalPort << ": " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -414,7 +422,7 @@ bool PTPSlave::createSockets() {
     // Join multicast on general socket too
     hearOwnMulticastOnly(generalSocket_);
     if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        std::cerr << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
+        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
                   << " on general socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -427,7 +435,7 @@ bool PTPSlave::createSockets() {
         peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
         if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
                        sizeof(peerMreq)) < 0) {
-            std::cerr << "[PTPSlave] Failed to join multicast "
+            errorsOut << "[PTPSlave] Failed to join multicast "
                       << kPTPPeerDelayMulticast << " on general socket: "
                       << strerror(errno) << '\n';
             closeSockets();
@@ -590,8 +598,11 @@ void PTPSlave::delayReqThread() {
 // Path delay, filtered the same way whichever mechanism measured it: keep the
 // minimum of the recent history, since queueing only ever adds to a
 // measurement and the smallest sample is the one least contaminated by it.
+//
+// One that is no delay is not kept: a clock set in the middle of an exchange
+// puts half the step into it.
 void PTPSlave::storeFilteredPathDelay(int64_t delayNs) {
-    if (delayNs < 0) return;
+    if (delayNs < 0 || delayNs > kMaxPathDelayNs) return;
     delayHistory_[delayHistoryIndex_] = delayNs;
     delayHistoryIndex_ = (delayHistoryIndex_ + 1) % kDelayFilterSize;
     if (delayHistoryCount_ < kDelayFilterSize) delayHistoryCount_++;
@@ -1048,22 +1059,23 @@ void PTPSlave::forgetParent() {
     advertisedDelayReqIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedAnnounceIntervalMs_.store(0, std::memory_order_relaxed);
     advertisedSyncIntervalMs_.store(0, std::memory_order_relaxed);
-    offsetHistoryCount_ = 0;
-    offsetHistoryIndex_ = 0;
-    offsetNs_.store(0, std::memory_order_release);
-    lastDriftCalcTimeNs_ = 0;
+    offset_.clear();
+    offsets_.reset();
+    lastDriftTimeNs_ = 0;
     frequencyDriftPpb_.store(0.0, std::memory_order_release);
-    consecutiveGoodMeasurements_ = 0;
-    locked_.store(false, std::memory_order_release);
     // Peer delay is the exception: it is the link to the neighbour, whichever
     // master is behind it.
     if (config_.delayMechanism == DelayMechanism::EndToEnd) resetPathDelay();
 }
 
 void PTPSlave::resetPathDelay() {
+    clearDelayHistory();
+    pathDelayNs_.store(0, std::memory_order_release);
+}
+
+void PTPSlave::clearDelayHistory() {
     delayHistoryCount_ = 0;
     delayHistoryIndex_ = 0;
-    pathDelayNs_.store(0, std::memory_order_release);
 }
 
 // t1 is the origin timestamp plus the correctionField of the Sync and, in
@@ -1199,7 +1211,13 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
     // master is centuries away.
     const int64_t masterToSlave = sync.t2Ns - sync.t1Ns;
     const int64_t slaveToMaster = t4Ns - t3Ns;
-    storeFilteredPathDelay(std::midpoint(masterToSlave, slaveToMaster));
+    // Between t2 and t3 the offset has gone on drifting, and half of that would
+    // count as delay: 12.5 us at 200 ppm when the request leaves one Sync later.
+    // Always with the same sign, so the minimum would not take it out. The rate
+    // is zero until three Syncs agree.
+    const double drifted = offsets_.rate() * static_cast<double>(t3Ns - sync.t2Ns);
+    storeFilteredPathDelay(std::midpoint(masterToSlave, slaveToMaster) +
+                           std::llround(drifted / 2.0));
 }
 
 void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
@@ -1334,99 +1352,84 @@ bool PTPSlave::sendDelayReq() {
 // ============================================================================
 
 void PTPSlave::calculateOffset(const SyncExchange& sync) {
+    // What is filtered is t2 - t1, the offset with the path still in it: a
+    // delay that is measured again moves the offset and not what the next
+    // Sync is compared with. It always fits: both are below 2^63, see
+    // parseTimestamp.
+    const PTPOffsetTracker::Outcome outcome = offsets_.add(sync.t2Ns, sync.t2Ns - sync.t1Ns);
+    if (outcome == PTPOffsetTracker::Outcome::Restarted) startAgainAfterStep(sync.t2Ns);
+
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
-    // end to end, completePdelay() peer to peer. Zero until one has.
-    //
-    // t2 - t1 always fits: both are below 2^63 (see parseTimestamp). Taking
-    // the delay off it need not, when a master has jumped by centuries.
-    int64_t offset = 0;
-    if (__builtin_sub_overflow(sync.t2Ns - sync.t1Ns,
-                               pathDelayNs_.load(std::memory_order_acquire),
-                               &offset)) {
-        return;
-    }
+    // end to end, completePdelay() peer to peer. Zero until one has. Taking it
+    // off fits in 64 bits as well: it is a second at most, and the times a
+    // message may carry end six hundred million seconds before the bits do.
+    const int64_t offset =
+        offsets_.offsetNs() - pathDelayNs_.load(std::memory_order_acquire);
+    const bool wasLocked = offset_.locked();
+    const bool nowLocked = offsets_.locked();
+    offset_.publish({offset, offsets_.deviationNs(), nowLocked, offsets_.inDoubt()});
 
-    // Filter offset (moving average)
-    offsetHistory_[offsetHistoryIndex_] = offset;
-    offsetHistoryIndex_ = (offsetHistoryIndex_ + 1) % kOffsetFilterSize;
-    if (offsetHistoryCount_ < kOffsetFilterSize) offsetHistoryCount_++;
-
-    // Compute filtered offset (average). Quotients and remainders summed
-    // apart: a master counting from zero is 1.7e18 ns away from this
-    // machine's clock, and eight of those do not fit in 64 bits.
-    const auto count = static_cast<int64_t>(offsetHistoryCount_);
-    int64_t filteredOffset = 0;
-    int64_t remainders = 0;
-    for (size_t i = 0; i < offsetHistoryCount_; ++i) {
-        filteredOffset += offsetHistory_[i] / count;
-        remainders += offsetHistory_[i] % count;
-    }
-    filteredOffset += remainders / count;
-
-    // Store computed offset
-    offsetNs_.store(filteredOffset, std::memory_order_release);
-
-    // Drift estimation
-    uint64_t nowNs = getSystemTimeNs();
-    if (lastDriftCalcTimeNs_ != 0) {
-        uint64_t dtNs = nowNs - lastDriftCalcTimeNs_;
-        if (dtNs > 500000000ULL) { // Update drift every 500ms minimum
-            // The check guards the subtraction and nothing else: a master that
-            // jumps by centuries moves the offset further than 64 bits hold.
-            // The drift is then left as it was, and measured from the new
-            // offset on. Any smaller jump still counts as one.
-            int64_t dOffset = 0;
-            if (!__builtin_sub_overflow(filteredOffset, lastDriftCalcOffsetNs_, &dOffset)) {
-                // drift in ppb = (dOffset_ns / dt_ns) * 1e9
-                double driftPpb = (static_cast<double>(dOffset) / static_cast<double>(dtNs)) * 1e9;
-
-                // Smooth drift
-                double prevDrift = frequencyDriftPpb_.load(std::memory_order_acquire);
-                double smoothed = prevDrift * 0.9 + driftPpb * 0.1;
-                frequencyDriftPpb_.store(smoothed, std::memory_order_release);
-            }
-
-            lastDriftCalcTimeNs_ = nowNs;
-            lastDriftCalcOffsetNs_ = filteredOffset;
-        }
-    } else {
-        lastDriftCalcTimeNs_ = nowNs;
-        lastDriftCalcOffsetNs_ = filteredOffset;
-    }
-
-    // Lock detection
-    if (std::abs(filteredOffset) < kLockToleranceNs) {
-        if (consecutiveGoodMeasurements_ < kLockThreshold * 2) {
-            consecutiveGoodMeasurements_++;
-        }
-    } else {
-        consecutiveGoodMeasurements_ = std::max(0, consecutiveGoodMeasurements_ - 1);
-    }
-
-    bool wasLocked = locked_.load(std::memory_order_acquire);
-    bool nowLocked = consecutiveGoodMeasurements_ >= kLockThreshold;
+    updateDrift(sync.t2Ns);
 
     if (nowLocked != wasLocked) {
-        locked_.store(nowLocked, std::memory_order_release);
         if (nowLocked) {
             std::cout << "[PTPSlave] LOCKED to master — offset="
-                      << filteredOffset << "ns delay="
+                      << offset << "ns deviation="
+                      << offsets_.deviationNs().value_or(0) << "ns delay="
                       << pathDelayNs_.load(std::memory_order_acquire) << "ns" << '\n';
         } else {
             std::cout << "[PTPSlave] Lock LOST — offset="
-                      << filteredOffset << "ns" << '\n';
+                      << offset << "ns" << '\n';
         }
     }
 
     reportMeasurement(true);
 }
 
+// One of the clocks was set. The parent is the same and so is the way to it,
+// but an exchange with the step in the middle of it measures half the step as
+// delay: the one in flight is dropped, and the history a small one may have
+// got into starts over. The delay in use stays until the next is measured: it
+// is the least of the last ones, so an exchange before the step gave it if
+// there was one. If the only one there was had the step in it, it is wrong by
+// half of it until then; past kMaxPathDelayNs that was never stored.
+void PTPSlave::startAgainAfterStep(int64_t nowNs) {
+    {
+        std::lock_guard<std::mutex> lock(exchangeMutex_);
+        waitingForDelayResp_ = false;
+    }
+    clearDelayHistory();
+    // A step is no drift, and the crystals are the ones they were.
+    if (lastDriftTimeNs_ != 0) lastDriftTimeNs_ = nowNs;
+}
+
+// The rate of the offset, looked at every half second of the slave's clock.
+// Its own smoothing is for the figure that is shown; the filter has the rate of
+// the last eight Syncs.
+void PTPSlave::updateDrift(int64_t nowNs) {
+    if (!offsets_.locked()) return;
+    const double ppb = offsets_.rate() * 1e9;
+    if (lastDriftTimeNs_ == 0) {
+        frequencyDriftPpb_.store(ppb, std::memory_order_release);
+    } else {
+        if (nowNs - lastDriftTimeNs_ < 500000000LL) return;
+        const double before = frequencyDriftPpb_.load(std::memory_order_acquire);
+        frequencyDriftPpb_.store(before * 0.9 + ppb * 0.1, std::memory_order_release);
+    }
+    lastDriftTimeNs_ = nowNs;
+}
+
 // One mutex after the other, never the two together: the callback may ask this
 // slave anything, and anything includes what masterMutex_ guards.
 void PTPSlave::reportMeasurement(bool valid) {
     PTPMeasurement m;
-    m.offsetFromMasterNs = offsetNs_.load(std::memory_order_acquire);
+    // From the thread that publishes the offset: nothing moves in between.
+    const PTPLockedOffset::Reading reading = offset_.read();
+    m.offsetFromMasterNs = reading.offsetNs;
+    m.offsetDeviationNs = reading.deviationNs;
+    m.locked = reading.locked;
+    m.inDoubt = reading.inDoubt;
     m.meanPathDelayNs = pathDelayNs_.load(std::memory_order_acquire);
     m.frequencyDriftPpb = frequencyDriftPpb_.load(std::memory_order_acquire);
     {

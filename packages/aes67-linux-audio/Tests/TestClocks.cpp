@@ -107,7 +107,13 @@ TEST_CASE("PTP: locks to a grandmaster, names it, and holds over when it goes") 
     config.generalPort = 10420;
     config.logAnnounceInterval = -2;
     config.logSyncInterval = -3;
-    InternalClockSource source;
+    // A grandmaster on TAI. No clock of this host is moved for it, and what is
+    // sent is stamped in TAI.
+    class Tai : public InternalClockSource {
+        uint64_t currentTimeNs() const override {
+            return InternalClockSource::currentTimeNs() + 37 * kSecond;
+        }
+    } source;
     PTPMaster master(config, source);
     REQUIRE(master.start());
 
@@ -115,7 +121,11 @@ TEST_CASE("PTP: locks to a grandmaster, names it, and holds over when it goes") 
     const std::string grandmaster = clock.status().grandmaster;
     CHECK(grandmaster.size() == 23);  // eight pairs and seven dashes
     CHECK(grandmaster[2] == '-');
-    CHECK(std::abs(secondsAhead(reference)) < 0.010);
+    CHECK(std::abs(secondsAhead(reference) - 37.0) < 0.010);
+    REQUIRE(clock.status().offsetNs);
+    CHECK(std::llabs(*clock.status().offsetNs + 37 * kSecond) < kSecond / 100);
+    CHECK(clock.status().deviationNs.value_or(-1) >= 0);
+    CHECK(clock.status().note.empty());
 
     master.stop();
     REQUIRE(within(20.0, tick, [&] { return clock.status().state == ClockState::Holdover; }));

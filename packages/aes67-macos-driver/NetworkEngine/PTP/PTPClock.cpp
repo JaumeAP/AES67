@@ -82,8 +82,8 @@ PTPClock::PTPClock(int domain)
 
     // Initialize the PTPD interface for this domain.
     // Pass useStub=false to enable real IEEE 1588 PTP synchronization.
-    // If PTP sockets fail to open (e.g., no permissions for port 319/320),
-    // PTPDInterface will automatically fall back to stub mode.
+    // While the sockets of ports 319 and 320 cannot be opened there is no lock,
+    // and PTPDInterface goes on trying.
     ptpdInterface_ = std::make_unique<PTPDInterface>(/* useStub= */ false);
     ptpdInterface_->setDomain(domain);
 
@@ -181,9 +181,9 @@ uint64_t PTPClock::getTime() const {
 
 std::optional<uint64_t> PTPClock::getLockedTime() const {
     if (!ptpdInterface_) return std::nullopt;
-    const auto& state = ptpdInterface_->getState();
-    if (!state.isLocked.load()) return std::nullopt;
-    return localClock_->getTime() - static_cast<uint64_t>(state.masterOffsetNs.load());
+    const std::optional<int64_t> offset = ptpdInterface_->getState().offset.lockedOffsetNs();
+    if (!offset) return std::nullopt;
+    return localClock_->getTime() - static_cast<uint64_t>(*offset);
 }
 
 uint64_t PTPClock::getTimeMicroseconds() const {
@@ -213,14 +213,14 @@ uint8_t PTPClock::getClockAccuracy() const {
 
 bool PTPClock::isLocked() const {
     if (ptpdInterface_) {
-        return ptpdInterface_->getState().isLocked.load();
+        return ptpdInterface_->getState().offset.locked();
     }
     return false;
 }
 
 int64_t PTPClock::getOffsetNs() const {
     if (ptpdInterface_) {
-        return ptpdInterface_->getState().masterOffsetNs.load();
+        return ptpdInterface_->getState().offset.offsetNs();
     }
     return 0;
 }

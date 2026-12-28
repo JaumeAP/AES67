@@ -36,7 +36,13 @@ struct FakeDevice {
 
     /// The last `frames` frames that were played on a channel.
     std::vector<float> lastPlayed(size_t channel, size_t channels, size_t frames) const {
-        const size_t end = playedSamples.load() / channels;
+        return playedUntil(playedSamples.load() / channels, channel, channels, frames);
+    }
+
+    /// The `frames` frames before the frame `end`, which was played already:
+    /// for two channels of the same moment, as the card goes on playing.
+    std::vector<float> playedUntil(size_t end, size_t channel, size_t channels,
+                                   size_t frames) const {
         std::vector<float> signal;
         for (size_t frame = end - std::min(end, frames); frame < end; ++frame) {
             signal.push_back(played[frame * channels + channel]);
@@ -162,7 +168,7 @@ public:
     }
     Reference reference() override {
         return [this]() -> std::optional<uint64_t> {
-            if (status().state != ClockState::Locked) return std::nullopt;
+            if (status().state != ClockState::Locked || inDoubt) return std::nullopt;
             return static_cast<uint64_t>(systemNanoseconds());
         };
     }
@@ -170,6 +176,8 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         status_ = std::move(status);
     }
+
+    std::atomic<bool> inDoubt{false};  ///< locked, and no time to give
 
 private:
     mutable std::mutex mutex_;

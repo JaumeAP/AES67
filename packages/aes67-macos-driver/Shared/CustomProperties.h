@@ -38,6 +38,7 @@ inline constexpr const char* kPTPDiagKeyMasterClockID = "masterClockID";
 inline constexpr const char* kPTPDiagKeyClockClass = "clockClass";
 inline constexpr const char* kPTPDiagKeyClockAccuracy = "clockAccuracy";
 inline constexpr const char* kPTPDiagKeyOffsetNs = "offsetNs";
+inline constexpr const char* kPTPDiagKeyOffsetDeviationNs = "offsetDeviationNs";
 inline constexpr const char* kPTPDiagKeyCurrentDomain = "currentDomain";
 inline constexpr const char* kPTPDiagKeyRole = "role";                 // "master" or "slave"
 inline constexpr const char* kPTPDiagKeyEverWasMaster = "everWasMaster";

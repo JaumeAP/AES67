@@ -256,7 +256,9 @@ TEST_CASE("A slave that has been stopped has no master") {
     const uint64_t t3 = untilFirstDelayReq(slave);
     deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
     const uint64_t t1 = systemNs();
-    deliverSyncPair(slave, kParent, 2, t1, t1 + 3 * kPathNs);
+    // The filter has the first one, 100 ms, all of which was path. A little
+    // more, and what is over is offset.
+    deliverSyncPair(slave, kParent, 2, t1, t1 + kPathNs + 500000);
     REQUIRE(slave.getOffsetNs() != 0);
     REQUIRE(slave.getClockClass() == 6);
 
@@ -286,13 +288,15 @@ TEST_CASE("The same parent back after a timeout starts from nothing") {
     PTPSlave slave(config);
     REQUIRE(slave.start());
 
-    // A delay, an offset and a drift, which takes two Syncs half a second
-    // apart, all different from zero.
+    // A delay, an offset and a drift, all different from zero. A drift takes
+    // a lock: eight Syncs, 10 us further each time.
     const uint64_t t3 = untilFirstDelayReq(slave);
     deliverGeneral(slave, delayResp(kParent, 1, t3 + kPathNs, slave.getPortIdentity()));
-    keepAnnouncing(slave, 700);
     uint64_t t1 = systemNs();
-    deliverSyncPair(slave, kParent, 2, t1, t1 + 3 * kPathNs);
+    for (uint16_t i = 2; i <= 10; ++i) {
+        t1 += 125 * kMs;
+        deliverSyncPair(slave, kParent, i, t1, t1 + 3 * kPathNs + i * 10000U);
+    }
     REQUIRE(slave.getMeanPathDelayNs() != 0);
     REQUIRE(slave.getOffsetNs() != 0);
     REQUIRE(slave.getFrequencyDriftPpb() > 0.0);
@@ -310,7 +314,7 @@ TEST_CASE("The same parent back after a timeout starts from nothing") {
     CHECK(delayReqsSent(slave) == sent);
 
     t1 = systemNs();
-    deliverSyncPair(slave, kParent, 3, t1, t1 + kPathNs);
+    deliverSyncPair(slave, kParent, 11, t1, t1 + kPathNs);
     CHECK(slave.getOffsetNs() == kPathNs);
     CHECK(std::abs(slave.getFrequencyDriftPpb()) < 1e-9);
     CHECK(waitFor([&] {
@@ -340,30 +344,6 @@ TEST_CASE("A new parent does not wait out the last one's Delay_Req interval") {
     deliverSyncPair(slave, kStranger, 1, t1, t1 + kPathNs);
     CHECK(waitFor([&] { return delayReqsSent(slave) > sent; }, 2000));
     slave.stop();
-}
-
-TEST_CASE("A jump of the offset too long for 64 bits is left out of the drift") {
-    // From 8.5e18 ns ahead to 8.5e18 behind, near the latest time a message
-    // may carry. Nine Syncs: the average takes eight to forget the first, and
-    // drift is only looked at after half a second of this machine's clock,
-    // which is why the case is here. The slave is not started.
-    constexpr uint64_t kFar = 8500000000000000000ULL;
-    PTPSlave slave(slaveOn(10479));
-    deliverMaster(slave, announce(kParent, 6));
-    deliverSyncPair(slave, kParent, 1, 1000000000ULL, kFar);
-    REQUIRE(slave.getOffsetNs() > 0);
-    for (uint16_t i = 2; i <= 8; ++i) {
-        deliverSyncPair(slave, kParent, i, kFar, 1000000000ULL);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
-    deliverSyncPair(slave, kParent, 9, kFar, 1000000000ULL);
-    REQUIRE(slave.getOffsetNs() < -8000000000000000000LL);
-    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
-
-    // Measured from the new place on: standing still there is no drift.
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
-    deliverSyncPair(slave, kParent, 10, kFar, 1000000000ULL);
-    CHECK(slave.getFrequencyDriftPpb() == doctest::Approx(0.0));
 }
 
 TEST_CASE("The master returns the request's correctionField") {

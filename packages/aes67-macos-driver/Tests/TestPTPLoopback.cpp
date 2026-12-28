@@ -31,8 +31,11 @@
 #include "NetworkEngine/PTP/PTPMaster.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
+#include "NetworkEngine/RTP/SenderTimestamp.h"
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 
@@ -131,6 +134,66 @@ TEST_CASE("Master And Slave Complete The Full Exchange Over Loopback") {
     CHECK(!master.isRunning());
 
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("Sender Timestamps Count The Grandmaster's Own Timescale") {
+    // RFC 7273 sec 5.2: with a=mediaclk:direct the RTP timestamp is the
+    // grandmaster's clock in samples. Its clock is this machine's moved by
+    // seconds: on TAI, and then set back in the middle of it all.
+    class MovedClock : public InternalClockSource {
+    public:
+        uint64_t currentTimeNs() const override {
+            return InternalClockSource::currentTimeNs() + static_cast<uint64_t>(ahead.load());
+        }
+        std::atomic<int64_t> ahead{37'000'000'000};
+    } clock;
+
+    PTPMasterConfig masterConfig;
+    masterConfig.interfaceName = kInterface;
+    masterConfig.eventPort = 10321;
+    masterConfig.generalPort = 10322;
+    masterConfig.logAnnounceInterval = -2;
+    masterConfig.logSyncInterval = -3;
+    masterConfig.priority1 = 1;
+    PTPSlaveConfig slaveConfig;
+    slaveConfig.interfaceName = kInterface;
+    slaveConfig.eventPort = 10321;
+    slaveConfig.generalPort = 10322;
+    slaveConfig.announceIntervalMs = 250;
+    slaveConfig.delayReqIntervalMs = 250;
+    slaveConfig.multicastLoopback = true;
+    PTPMaster master(masterConfig, clock);
+    PTPSlave slave(slaveConfig);
+    REQUIRE(master.start());
+    REQUIRE(slave.start());
+
+    const auto reference = [&]() -> std::optional<uint64_t> {
+        const std::optional<int64_t> offset = slave.offset().lockedOffsetNs();
+        if (!offset) return std::nullopt;
+        return ptpSystemTimeNs() - static_cast<uint64_t>(*offset);
+    };
+    constexpr uint32_t kRate = 48000;
+    const auto samplesOff = [&] {
+        RTP::SenderTimestamp timestamp(kRate, 48, 0);
+        const auto now = reference();
+        const uint32_t wanted = MediaClock::rtpTimestampAt(clock.currentTimeNs(), kRate, 0);
+        if (!now) return 1 << 30;
+        timestamp.start(now, 0);
+        return std::abs(static_cast<int32_t>(timestamp.current() - wanted));
+    };
+
+    REQUIRE(waitFor([&] { return slave.isLocked(); }, std::chrono::milliseconds(15000)));
+    // Ten milliseconds of samples: a loaded machine, and not a wrong second.
+    CHECK(waitFor([&] { return samplesOff() < 480; }, std::chrono::milliseconds(3000)));
+
+    clock.ahead = -3'600'000'000'000;
+    const auto stepped = std::chrono::steady_clock::now();
+    CHECK(waitFor([&] { return samplesOff() < 480; }, std::chrono::milliseconds(15000)));
+    std::cout << "locked again " << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - stepped).count()
+              << " ms after the step, deviation " << slave.offset().read().deviationNs.value_or(-1) << " ns\n";
+    slave.stop();
+    master.stop();
 }
 
 TEST_CASE("Slave Follows The Intervals The Master Advertises") {

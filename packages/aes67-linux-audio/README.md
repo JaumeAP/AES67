@@ -112,10 +112,15 @@ the status says `holdover`.
 **`"clock": "ptp"`** follows the grandmaster inside this program, with the same
 PTP slave the macOS driver has: software timestamps, no other daemon, and the
 host's clock is left alone. It only measures how far the two are apart, and it
-does not lock when that is more than 10 ms. A grandmaster whose clock counts
-TAI, as IEEE 1588-2008 section 7.2 wants of one with a real time source, is 37
-seconds from any host that keeps UTC, so with one of those this mode does
-**not** lock. The status page says how far apart the two are.
+is locked once eight measurements in a row agree on that within a millisecond,
+however far it is. A grandmaster whose clock counts TAI, as IEEE 1588-2008
+section 7.2 wants of one with a real time source, is 37 seconds from a host that
+keeps UTC, and one that counts from zero when it is switched on is decades from
+it. Either is followed, and what is sent is stamped in its own timescale. When
+one of the two clocks is set, the lock is gone and comes back by itself within
+nine Syncs, a little over a second at the usual rate. How well the grandmaster
+is followed is `deviation_ns` on the status page, and not `offset_ns`, which
+says how far apart the clocks are.
 
 **`"clock": "system"`** is for a host whose clock ptp4l and phc2sys already
 hold to the grandmaster, and it is the one to use where timestamps have to be
@@ -188,13 +193,13 @@ One line in the journal for each change of state. For the rest, with
     curl http://127.0.0.1:9067/status
 
 The page answers this host only and is only for looking: nothing can be changed
-over HTTP. It has the clock (`state`, `grandmaster`, `offset_ns`, `note`), both
-sides of the card (`state`, format, `xruns`, `error`) and for every stream its
-`state`, `error`, `packets`, `lost`, `refused` (packets that came and
-are not what the SDP describes, or that a sender could not get onto the
-network), `late`, `interruptions` (how often this program had to start the
-stream again), `drift_ppm` (how much faster the network's clock is than the
-card's), `ring_frames` and `ring_target`.
+over HTTP. It has the clock (`state`, `grandmaster`, `offset_ns`,
+`deviation_ns`, `note`), both sides of the card (`state`, format, `xruns`,
+`error`) and for every stream its `state`, `error`, `packets`, `lost`,
+`refused` (packets that came and are not what the SDP describes, or that a
+sender could not get onto the network), `late`, `interruptions` (how often this
+program had to start the stream again), `drift_ppm` (how much faster the
+network's clock is than the card's), `ring_frames` and `ring_target`.
 
 A card that is unplugged or busy is tried again every two seconds. A stream
 that cannot be played, for its format or its address, says why and leaves the

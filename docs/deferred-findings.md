@@ -305,6 +305,22 @@ request. The RTSP client escapes its path; this one does not.
   to 64, and nothing says that more than 8 are not for everybody: an AES67
   receiver only has to take streams of 1 to 8 (AES67-2018 sec 7). A warning
   when the configuration is read does.
+- `NetworkUtils::hasMulticastRoute` looks for a line of `netstat -rn` that starts
+  with `239`. macOS sends multicast by its own `224.0.0/4`, so a Mac that needs
+  nothing is told to add a route, or is not, by whether some group happens to be
+  in the table. The warning also comes in the text for why a stream is refused,
+  with one that is not.
+- The Manager installs the driver with `ditto` over the bundle that is there,
+  which leaves the files that the new version no longer has.
+- `DriverManager.swift` goes on growing, and no test sees the order in which it
+  installs: the copy, the login item, the daemon, and what is said of each. A
+  `DriverInstaller` that is given its steps can be tested without a password.
+- `DriverManager.uninstallDriver()` unregisters the daemon before it asks for the
+  password. When that is cancelled the driver stays and the daemon is gone.
+  There, where the device is switched on or off, where the discovery routes are
+  set, at the button that restarts Core Audio and in `UninstallPlan.swift`,
+  `killall` finding no `coreaudiod` still counts as a failure;
+  `PrivilegedScript.restartCoreAudio` is the form that does not.
 - `TestStreams.cpp` of `aes67-linux-audio` writes the loop of packets and
   periods out in almost every case, and `TestDebugLog.cpp` and
   `TestRTPReceiver.cpp` each catch stderr by hand. A helper for each does.
@@ -362,33 +378,6 @@ request. The RTSP client escapes its path; this one does not.
 
 ## PTP
 
-### A grandmaster on the PTP timescale is 37 seconds away
-
-**Where:** `PTPSlave` (`packages/aes67-macos-driver/NetworkEngine/PTP/`),
-`handleAnnounce` and the times t2 and t3.
-
-**What happens:** a grandmaster on the PTP timescale sends TAI, which is ahead
-of UTC by the `currentUtcOffset` of its Announce (octets 44 and 45), 37 seconds
-today. The slave takes t2 from `SO_TIMESTAMP` and t3 from `CLOCK_REALTIME`,
-which are UTC, and reads neither that offset nor the flags that go with it in
-the second octet of flagField: `currentUtcOffsetValid` (0x04) and `ptpTimescale`
-(0x08). The offset it measures is therefore about 37 seconds, and lock needs one
-below 10 ms (`kLockToleranceNs`), so it never locks. This driver's own master
-sends its system time with both flags clear and is not affected.
-
-**Suggested fix:** keep the offset and both flags of the parent's Announce and,
-when both flags are set, add that many seconds to t2 and t3. A change of the
-offset, at a leap second, resets the filters as a new parent does.
-
-**To decide first:**
-
-1. What to do when `ptpTimescale` is set and `currentUtcOffsetValid` is not,
-   which is what a grandmaster with no traceable time says: use the offset it
-   announces all the same, or refuse to lock and say why.
-2. Which timescale the driver works in. `PTPClock` applies the measured offset
-   to local time, so its consumers need the same conversion, or they would take
-   a UTC time for the master's.
-
 ### The table of foreign masters is handed its timing at every Announce
 
 **Where:** `PTPForeignMasterTable::record`
@@ -404,16 +393,21 @@ rules are in two places and a caller could change one halfway.
 constructor. `record` keeps the announced interval, which is the only one that
 changes.
 
-### ThreadSanitizer reports races on `std::cout` in PTPLoopback
+### ThreadSanitizer reports races on `std::cout` in three PTP suites
 
-**Where:** `Tests/TestPTPLoopback.cpp` and the log lines of `PTPSlave.cpp`, in
-`packages/aes67-macos-driver`.
+**Where:** `TestPTPLoopback.cpp`, `TestPTPClock.cpp` and
+`TestPTPDInterface.cpp`, and the log lines of `PTPSlave.cpp` and
+`PTPDInterface.cpp`, in `packages/aes67-macos-driver`.
 
 **What happens:** the test prints from its main thread while the slave's
-receive thread logs the master it follows, with `std::hex` and `std::dec`. The
-stream's formatting state is shared and has no lock, so ThreadSanitizer reports
-three races. None is on the engine's data; at worst a number is printed in the
-wrong base.
+receive thread logs the master it follows, with `std::hex` and `std::dec`, and
+that it has locked; and `PTPDInterface` starts and stops the slave, which logs
+that too, from the thread that looks for the daemon. The stream's formatting
+state is shared and has no lock, so ThreadSanitizer reports a few races in each,
+by how the threads fall. All are on
+`std::cout` and none on the engine's data; at worst a number is printed in the
+wrong base. Until it is settled the driver's `gate.sh --tsan` fails, on
+`PTPClock` and on `PTPDInterface`.
 
 **Suggested fix:** log through one place that takes a finished line, or build
 the line in a local stream and write it in one go.
@@ -433,9 +427,10 @@ the line in a local stream and write it in one go.
 2. A Mac that becomes grandmaster shows clock class 255 and accuracy 0xFE, what
    the slave left when it stopped, while its Announce says 248.
 3. The constructor, the struct and `PTPClock` start from class 248 and
-   `clearLock` writes 255. On the path of the privileged daemon, and only
-   there, `isConnected` stays true with no master to name: it says that the
-   daemon answers.
+   `clearLock` writes 255. While the daemon is the source, and only then,
+   `isConnected` can be true with no master to name: it says that the daemon
+   answers. That lasts for the five seconds that one with no lock is given, or
+   for as long as the slave of the driver cannot start.
 
 **Suggested fix:** export the count, and fill it, the class and the accuracy
 from the master in that role. Call `clearLock` wherever the state starts anew.
@@ -454,15 +449,16 @@ not check the version, so a version 1 station is listed as a master in domain 95
 domain as a parameter, which answers `NotOurs` for another domain, profile or
 version and for less than a whole header.
 
-### What the slave knows of its parent is 18 loose members
+### What the slave knows of its parent is loose members
 
 **Where:** `PTPSlave::forgetParent` and `PTPSlave::resetPathDelay`
 (`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
 
 **What happens:** the parent, the exchanges in flight, the advertised intervals,
-both filters, the drift and the lock are separate members, and forgetting the
-parent means clearing each by hand. One added later and not cleared there carries
-over from a master to the next, which is a fault this class has had.
+the path delay's filter and the drift are separate members, and forgetting the
+parent means clearing each by hand. Only the offset's filter and the lock are a
+value of their own, `PTPOffsetTracker`. One added later and not cleared there
+carries over from a master to the next, which is a fault this class has had.
 
 **Suggested fix:** hold them as values that are replaced whole, in a class of
 `aes67-core` with no sockets or threads. The slave keeps the sockets, and the
@@ -485,22 +481,87 @@ the daemon, so they need different port numbers, or another way to be told apart
 **Suggested fix:** once that is settled, drop an Announce whose source port is
 this one.
 
-### Any jump of the offset counts as a drift
+### A lock outlives the Syncs it came from
 
-**Where:** the drift estimate in `PTPSlave::calculateOffset`.
+**Where:** `PTPOffsetTracker` (`packages/aes67-core/NetworkEngine/PTP/`), which
+counts measurements and has no clock, and `PTPSlave`, which times out Announces
+only.
 
-**What happens:** the change of the filtered offset over at least half a second is
-taken for a drift, whatever its size. Only one that does not fit in 64 bits is
-left out. A master that steps its clock by a second is reported as a drift of up
-to 1e8 ppb, which then fades over many Syncs, while no crystal is off by more than
-a few hundred thousand ppb.
+**What happens:** when a master's Syncs stop, or its answers to Delay_Req, while
+its Announces continue, no measurement comes, so none disagrees. The slave stays
+locked and the offset stays at the last one. Two clocks 200 ppm apart are a
+millisecond off it after 5 s, and nothing says so. A doubt lasts as well: it is
+Syncs that settle it, so when they stop during one, a running sender counts on
+without the clock for as long as the lock lasts.
 
-**Suggested fix:** a bound on what a drift can plausibly be. A change above it is
-a step: leave the drift as it was and measure from the new offset on, as is done
-now when the subtraction overflows.
+**Suggested fix:** a time without a measurement after which the slave is not
+locked, counted in the Sync interval the master announces, as the receipt
+timeout of the Announces is.
+
+### On a Mac a sender that starts in doubt starts on the system's clock
+
+**Where:** `PTPClock::getLockedTime` and its caller in `StreamManager`
+(`packages/aes67-macos-driver/NetworkEngine`), with `SenderTimestamp`.
+
+**What happens:** while the offset is in doubt the transmitter is told what it
+is told without a lock. One that is running keeps its count. One that starts in
+those moments, from the third Sync after a clock was set to the eighth, or from
+the first when they are 200 ms apart or more, begins on the system's clock and
+is corrected once the doubt ends, so its RTP timestamp moves once. The Linux
+daemon waits.
+
+**Suggested fix:** let the transmitter tell a doubt from no lock, and wait for
+the doubt to end before its first packet.
+
+### The rules for who measures can only be tested with sockets and waits
+
+**Where:** `PTPDInterface::serviceLoop`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPDInterface.cpp`).
+
+**What happens:** which of the daemon and the slave is the source is decided
+inside the loop that reads the socket. `TestPTPDInterface.cpp` covers the rules in
+about 80 s of real time, so the sanitizer runs take it and the plain gate, which
+leaves out `timing`, does not.
+
+**Suggested fix:** a small class with no clock and no sockets, given the time and
+what the daemon says, that holds the source and the next attempt and answers what
+to do. Its cases then run in the plain gate.
+
+### A slave starts on another interface when its own has no address
+
+**Where:** `PTPSlave::createSockets`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
+
+**What happens:** when the interface it is given has no IPv4 address yet, as one
+may at boot, the group is joined on the system's default one. The start succeeds,
+so nothing tries again when the address comes, and the slave stays unlocked until
+Core Audio restarts.
+
+**Suggested fix:** fail the start when an interface is named and has no address.
+The attempt every five seconds does the rest.
 
 ### Smaller ones in PTP
 
+- In `PTPDInterface`, a slave that cannot start while a daemon with no lock is the
+  source clears what the diagnostics say of that daemon until its next status,
+  every five seconds. `startSlave()` should not clear while the daemon is the
+  source.
+- The slave says once why it cannot start, and `PTPDInterface` once that it could
+  not: another reason later, or a second outage after a daemon that worked, leaves
+  no line in the log. Keep the reason as text and log it when it changes or a
+  daemon has measured since.
+- The comment on `PTPDInterface` in its header says that a change of source needs
+  a daemon that locks or loses its lock; one that goes silent changes it too, and
+  a slave waits two seconds at the start if there is a socket.
+- "Stub mode" is still said of a slave that cannot bind, or of a clock with no
+  lock, in the head of `PTPDInterface.cpp` and in `PTPClock.cpp`.
+- `TestPTPArbitrator.cpp` and `TestPTPArbitratorRole.cpp` bind the same two ports,
+  and a `REQUIRE` that fails in `TestPTPDInterface.cpp` while stderr is caught
+  leaves it pointing at a buffer that is gone.
+- The comment on timeouts in the driver's `Tests/CMakeLists.txt` names a slowest
+  suite of 2.2 s; `PTPDInterface` takes about 80.
+- `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
+  production, and does not lock to a clock seconds away: remove it.
 - `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
   that fails, with the slave running and deaf. The `poll()` form of
   `waitReadable` in `SelectWait.h`, as `PTPMaster::receiveThread` uses it, has
@@ -529,6 +590,17 @@ now when the subtraction overflows.
   `running_` left true. All the loops want the `poll()` form of `SelectWait.h`
   and one shared pause after a failure; then `addReadable()` and the `fd_set`
   form can go. Its comments still say "stop, do not spin" of a failure.
+- What a slave measured is copied field by field four times: into a
+  `PTPMeasurement` (`PTPSlave::reportMeasurement`), from there into the state and
+  the diagnostics (`PTPDInterface::takeMeasurement`), into the daemon's status
+  (`aes67ptpd.cpp`) and back into a `PTPMeasurement`
+  (`PTPDInterface::serviceLoop`); `TestPTPDInterface.cpp` does the daemon's once
+  more. A field that is added is easily left out of one. A pair of functions
+  between `PTPMeasurement` and `PTPServiceStatus`, tested there and back, would
+  do for the last three. `PTPSlave::updateDiagnostics` writes the same fields of
+  the diagnostics again at each read.
+- `PTPSlave` has an `offset_` and an `offsets_`: what it publishes and what it
+  works out from. Names that say which is which would do.
 - `TestSelectWait.cpp` has no case for an interrupted wait nor for an error of
   `poll()` itself.
 - `Tests/CMakeLists.txt`: "handed to it the same way", above `TestPTPSlave`,

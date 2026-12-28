@@ -3,6 +3,7 @@
 
 #include <string>
 #include <chrono>
+#include <optional>
 
 namespace AES67 {
 
@@ -13,6 +14,9 @@ struct PTPDiagnostics {
     std::string masterClockID;
     int clockClass{248};  // Default: slave-only
     int clockAccuracy{254};  // Default: unknown accuracy
+    // This machine's clock less the master's. Its size says nothing about how
+    // well the master is followed: 37 s is right for one on TAI. That is
+    // offsetStdDev.
     int64_t offsetNs{0};
     
     // Network diagnostics
@@ -22,9 +26,10 @@ struct PTPDiagnostics {
     std::chrono::steady_clock::time_point lastMessageTime;
     
     // Quality metrics
-    double currentOffset{0.0};  // Current offset in nanoseconds
-    double meanOffset{0.0};     // Mean offset over time
-    double offsetStdDev{0.0};   // Standard deviation of offset
+    // Of the measured offsets around the filtered one, ns. Nothing while there
+    // are too few of them, or none because this machine is the master: that is
+    // not a deviation of zero.
+    std::optional<double> offsetStdDev;
     double frequencyOffset{0.0}; // Frequency offset in PPM
     
     // Timing quality

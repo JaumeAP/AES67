@@ -42,6 +42,7 @@ swiftc -o AES67Manager \
   Models/MenuBarManager.swift \
   Models/NmosResources.swift \
   Models/SessionList.swift \
+  Models/DriverVersion.swift \
   Models/NmosController.swift \
   Models/NetworkInterfaces.swift \
   Views/NoticeView.swift \
@@ -97,8 +98,8 @@ else
     echo "         Build AES67Driver first (needs libASPL), then rebuild this app, so the Install button has something to install."
 fi
 
-# The daemon binds UDP 319/320, which coreaudiod cannot; the driver runs on
-# the local clock without it.
+# The daemon measures the network's clock for every process of the Mac, and goes
+# on when Core Audio restarts; without it the driver measures it itself.
 #
 # It goes where SMAppService expects a daemon the app registers: the launchd
 # plist in Contents/Library/LaunchDaemons and the executable inside the bundle,
@@ -114,7 +115,7 @@ if [ -f "$PTPD_BINARY" ]; then
           "AES67Manager.app/Contents/Library/LaunchDaemons/com.aes67driver.ptpd.plist"
 else
     echo "WARNING: $PTPD_BINARY not found — building without the PTP daemon."
-    echo "         The driver will fall back to the local clock."
+    echo "         The driver will measure the network's clock itself."
 fi
 
 # Sign inside out, one component at a time.

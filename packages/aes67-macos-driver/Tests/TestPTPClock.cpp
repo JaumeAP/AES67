@@ -159,8 +159,7 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
 
     for (const int64_t offset : {int64_t{5000000}, int64_t{-5000000}}) {
         CAPTURE(offset);
-        state.masterOffsetNs = offset;
-        state.isLocked = true;
+        state.offset.publish({offset, std::nullopt, true, false});
 
         const auto aheadOfMaster = [&local](uint64_t ptpTime) {
             return static_cast<int64_t>(local.getTime() - ptpTime);
@@ -170,8 +169,13 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
         CHECK(std::abs(aheadOfMaster(*locked) - offset) < 1000000);
         CHECK(std::abs(aheadOfMaster(clock.getTime()) - offset) < 1000000);
 
+        // In doubt, it is locked and there is none to correct a count by.
+        state.offset.publish({offset, std::nullopt, true, true});
+        CHECK(clock.isLocked());
+        CHECK_FALSE(clock.getLockedTime().has_value());
+
         // Not locked, the offset means nothing and the local clock answers.
-        state.isLocked = false;
+        state.offset.publish({offset, std::nullopt, false, false});
         CHECK_FALSE(clock.getLockedTime().has_value());
         CHECK(std::abs(aheadOfMaster(clock.getTime())) < 1000000);
     }
@@ -377,6 +381,36 @@ TEST_CASE("PTP Clock Manager Time For Stream") {
     CHECK(streamTime3 > 0);
 
     std::cout << "PASS" << std::endl;
+}
+
+TEST_CASE("The locked time is the grandmaster's, whatever its timescale") {
+    constexpr int64_t kSecond = 1000000000;
+    const auto systemNs = [] { return static_cast<int64_t>(LocalClock().getTime()); };
+    // This machine's clock less the master's: a master on TAI, one 37 s
+    // behind, and one that was switched on a minute ago and began at zero.
+    for (const int64_t offset : {int64_t{0}, -37 * kSecond, 37 * kSecond, systemNs() - 60 * kSecond}) {
+        CAPTURE(offset);
+        auto interface = std::make_unique<PTPDInterface>(/*useStub=*/true);
+        PTPDInterface& ptp = *interface;
+        PTPClock clock(0, std::move(interface));
+        CHECK_FALSE(clock.getLockedTime().has_value());
+
+        PTPMeasurement m{};
+        m.offsetFromMasterNs = offset;
+        m.locked = true;
+        m.valid = true;
+        ptp.takeMeasurement(m);
+        const int64_t before = systemNs();
+        const auto locked = clock.getLockedTime();
+        const int64_t after = systemNs();
+        REQUIRE(locked.has_value());
+        CHECK(static_cast<int64_t>(*locked) >= before - offset);
+        CHECK(static_cast<int64_t>(*locked) <= after - offset);
+
+        m.valid = false;
+        ptp.takeMeasurement(m);
+        CHECK_FALSE(clock.getLockedTime().has_value());
+    }
 }
 
 //

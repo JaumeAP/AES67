@@ -33,7 +33,11 @@ namespace AES67 {
 constexpr const char* kPTPServiceSocketPath = "/var/run/aes67ptpd.sock";
 
 constexpr uint32_t kPTPServiceMagic = 0x41503750;   // "AP7P"
-constexpr uint32_t kPTPServiceVersion = 1;
+// A driver and a daemon of different versions do not understand each other, and
+// the Manager only offers to replace them when the driver's own version is
+// later: with another number here, raise aes67-macos-driver/VERSION.txt too.
+// TestPTPServiceVersion.cpp has the pairs, and fails until both are done.
+constexpr uint32_t kPTPServiceVersion = 2;
 
 // Published on every change and at least every kPTPServiceHeartbeatMs, so a
 // reader can tell "locked and quiet" from "daemon gone" by age alone.
@@ -54,7 +58,16 @@ struct PTPServiceStatus {
     uint8_t clockAccuracy = 0xFE;
     uint8_t domain = 0;
 
-    int64_t offsetNs = 0;           // slave clock minus master clock
+    // Whether offsetDeviationNs says anything: too few measurements have no
+    // deviation, and 0 is that of the best clock there is.
+    uint8_t deviationKnown = 0;
+    // Locked, but it is being found out whether one of the clocks was set: no
+    // time to correct anything by (PTPOffsetTracker::inDoubt).
+    uint8_t offsetInDoubt = 0;
+    uint8_t reserved[2] = {0, 0};
+
+    int64_t offsetNs = 0;           // slave clock minus master clock, of any size
+    int64_t offsetDeviationNs = 0;  // of the measured offsets around that one
     int64_t pathDelayNs = 0;
     double frequencyDriftPpb = 0.0;
 
@@ -70,7 +83,7 @@ struct PTPServiceStatus {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(PTPServiceStatus) == 68,
+static_assert(sizeof(PTPServiceStatus) == 80,
               "PTPServiceStatus is a wire struct: changing its size is a "
               "protocol change and needs kPTPServiceVersion bumped");
 

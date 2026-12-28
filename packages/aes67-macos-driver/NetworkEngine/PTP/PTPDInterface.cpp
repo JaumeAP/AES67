@@ -8,6 +8,9 @@
 #include "PTPDInterface.h"
 
 #include <sys/stat.h>
+#include <algorithm>
+#include <chrono>
+#include <iterator>
 #include <thread>
 #include "PTPSlave.h"
 #include <iostream>
@@ -19,19 +22,14 @@ PTPDInterface::PTPDInterface(bool useStub)
      stubMode_(useStub)
 {
     // Initialize state with defaults
-    state_.masterOffsetNs.store(0);
     state_.frequencyDrift.store(0.0);
-    state_.isLocked.store(false);
     state_.clockClass.store(248); // Default to slave-only clock
     state_.clockAccuracy.store(0xFE); // Unknown accuracy
-    state_.offsetNs.store(0);
 
     // Initialize diagnostics with defaults
     diagnostics_.isConnected = false;
     diagnostics_.isLocked = false;
     diagnostics_.masterClockID = "";
-    diagnostics_.currentDomain = 0;
-    diagnostics_.currentOffset = 0.0;
 }
 
 PTPDInterface::~PTPDInterface() {
@@ -47,6 +45,10 @@ void PTPDInterface::enableMasterCapability(PTPClockSourceKind clockSourceKind,
 
 bool PTPDInterface::init(const std::string& interfaceName) {
     interfaceName_ = interfaceName;
+    {
+        std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+        diagnostics_.currentDomain = domain_;
+    }
 
     if (stubMode_) {
         std::cout << "[PTPDInterface] Stub initialization for interface: "
@@ -79,28 +81,28 @@ bool PTPDInterface::init(const std::string& interfaceName) {
         return true;
     }
 
-    // The daemon owns the host's PTP sockets; prefer it when its socket is
-    // there rather than starting a second engine here. Nothing else about
+    // A daemon that is locked is preferred, now or later. Nothing else about
     // this class changes: measurements arrive through the same
-    // onPTPMeasurement() path.
-    if (preferDaemon_) {
-        struct stat info;
-        if (::stat(servicePath_.c_str(), &info) == 0 && S_ISSOCK(info.st_mode)) {
-            serviceClient_ = std::make_unique<PTPServiceClient>(servicePath_);
-            std::cout << "[PTPDInterface] Using the privileged PTP daemon at "
-                      << servicePath_ << " for interface " << interfaceName
-                      << " domain=" << domain_ << '\n';
-            return true;
-        }
-    }
+    // takeMeasurement() path.
+    serviceClient_ = std::make_unique<PTPServiceClient>(servicePath_);
+    std::cout << "[PTPDInterface] Looks for the privileged PTP daemon at "
+              << servicePath_ << '\n';
 
-    // Slave-only mode.
+    // Slave-only mode, and what measures while there is no such daemon.
     PTPSlaveConfig config;
     config.domain = domain_;
     config.interfaceName = interfaceName;
     config.twoStepOnly = true;          // AES67 uses two-step clocks
     PTPMasterConfig unusedMasterConfig;
     applyPTPSettings(settings_, config, unusedMasterConfig);
+    // The daemon's slave has the same clock identity, from the same interface,
+    // and port 1. A Delay_Resp is for one of the two.
+    config.portNumber = 2;
+    if (loopbackPorts_) {
+        config.eventPort = loopbackPorts_->first;
+        config.generalPort = loopbackPorts_->second;
+        config.multicastLoopback = true;
+    }
 
     ptpSlave_ = std::make_unique<PTPSlave>(config);
     ptpSlave_->setMeasurementCallback(onMeasurement);
@@ -117,24 +119,14 @@ void PTPDInterface::start() {
     }
 
     running_ = true;
-    {
-        std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-        diagnostics_.isConnected = true;
-    }
 
     if (stubMode_) {
         // Stub mode: isLocked stays FALSE. The local clock fallback will be
         // used for media clock recovery instead.
-        state_.isLocked.store(false);
+        state_.offset.clear();
         state_.clockClass.store(255); // Clock class 255 = slave-only, not traceable
         {
             std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-            // isConnected was set true just above, unconditionally, before
-            // stubMode_ was known -- stub mode is exactly "no PTP
-            // connection at all", so it has to come back down here or the
-            // Manager app reports a connection to a master that was never
-            // there.
-            diagnostics_.isConnected = false;
             diagnostics_.isLocked = false;
             diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (NOT SYNCHRONIZED)";
         }
@@ -150,8 +142,6 @@ void PTPDInterface::start() {
         serviceClient_->start();
         serviceRunning_.store(true);
         serviceThread_ = std::thread(&PTPDInterface::serviceLoop, this);
-        std::cout << "[PTPDInterface] Reading PTP status from "
-                  << servicePath_ << '\n';
         return;
     }
 
@@ -160,58 +150,105 @@ void PTPDInterface::start() {
             std::cerr << "[PTPDInterface] Failed to start PTPArbitrator on "
                       << interfaceName_ << " — falling back to stub mode" << '\n';
             stubMode_ = true;
-            state_.isLocked.store(false);
-            state_.clockClass.store(255);
-            {
-                std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-                diagnostics_.isConnected = false;
-                diagnostics_.isLocked = false;
-                diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (PTP START FAILED)";
-            }
+            reportStartFailed();
             return;
         }
         std::cout << "[PTPDInterface] PTPArbitrator started on "
                   << interfaceName_ << " domain=" << domain_ << '\n';
-    } else if (ptpSlave_) {
-        if (!ptpSlave_->start()) {
-            // Failed to start real PTP — fall back to stub mode
-            std::cerr << "[PTPDInterface] Failed to start PTP slave on "
-                      << interfaceName_ << " — falling back to stub mode" << '\n';
-            stubMode_ = true;
-            state_.isLocked.store(false);
-            state_.clockClass.store(255);
-            {
-                std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-                diagnostics_.isConnected = false;
-                diagnostics_.isLocked = false;
-                diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (PTP START FAILED)";
-            }
-            return;
-        }
-
-        std::cout << "[PTPDInterface] PTP slave started on "
-                  << interfaceName_ << " domain=" << domain_ << '\n';
     }
 }
 
+bool PTPDInterface::startSlave() {
+    // Before it starts: from then on it is the one that writes.
+    clearLock();
+    if (!ptpSlave_->start()) {
+        if (!slaveStartFailed_) {
+            std::cerr << "[PTPDInterface] Failed to start PTP slave on " << interfaceName_
+                      << " — using the local clock, and trying again every "
+                      << kSlavePause.count() << " s" << '\n';
+        }
+        slaveStartFailed_ = true;
+        return false;
+    }
+    slaveStartFailed_ = false;
+    source_.store(Source::Slave);
+    std::cout << "[PTPDInterface] PTP slave started on "
+              << interfaceName_ << " domain=" << domain_ << '\n';
+    return true;
+}
+
+void PTPDInterface::stopSlave() {
+    if (source_.load() != Source::Slave) return;
+    // Its threads are joined and its sockets closed when this returns, and the
+    // last it says is that there is no measurement.
+    ptpSlave_->stop();
+
+    // What it counted is not what the next one has seen.
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    source_.store(Source::None);
+    diagnostics_ = PTPDiagnostics{};
+    diagnostics_.currentDomain = domain_;
+}
 
 // The daemon publishes on its own cadence; this turns each new status into
 // the measurement the rest of the driver already knows how to consume, and
 // drops the lock the moment the daemon goes quiet -- a stale offset must
-// never read as synchronised.
+// never read as synchronised. It is also what chooses the source, and the only
+// thread that does: see the header for the rules.
 void PTPDInterface::serviceLoop() {
+    using Clock = std::chrono::steady_clock;
+    // A daemon whose socket is there has as long to say something as one that
+    // stops talking has. Without the socket there is nobody to wait for.
+    struct stat info;
+    const bool expected = ::stat(servicePath_.c_str(), &info) == 0 && S_ISSOCK(info.st_mode);
+    Clock::time_point slaveDue =
+        Clock::now() + std::chrono::milliseconds(expected ? kPTPServiceStaleMs : 0);
+    std::optional<uint32_t> taken;  // the sequence of the last status
+
     while (serviceRunning_.load()) {
+        const Clock::time_point now = Clock::now();
         PTPServiceStatus status;
-        if (serviceClient_->lastStatus(&status)
-            && serviceClient_->hasFreshStatus()
-            && status.sequence != lastServiceSequence_) {
-            lastServiceSequence_ = status.sequence;
-            onPTPMeasurement(status.offsetNs, status.pathDelayNs,
-                             status.frequencyDriftPpb, status.clockClass,
-                             status.clockAccuracy, status.locked != 0,
-                             serviceClient_->getGrandmasterID());
-        } else if (!serviceClient_->hasFreshStatus()) {
+        const bool answers = serviceClient_->hasFreshStatus()
+                             && serviceClient_->lastStatus(&status) && status.domain == domain_;
+        const bool locked = answers && status.locked != 0;
+
+        if (!answers && source_.load() == Source::Daemon) {
+            source_.store(Source::None);
             clearLock();
+            slaveDue = now;
+        } else if (locked ? source_.load() != Source::Daemon
+                          : answers && source_.load() == Source::None) {
+            stopSlave();
+            source_.store(Source::Daemon);
+            taken.reset();
+            slaveDue = now + kSlavePause;
+            std::cout << "[PTPDInterface] Reading PTP status from " << servicePath_ << '\n';
+        }
+
+        if (source_.load() == Source::Daemon) {
+            if (locked) slaveDue = now + kSlavePause;
+            const uint32_t sequence = status.sequence;
+            if (taken != sequence) {
+                taken = sequence;
+                PTPMeasurement m{};
+                m.offsetFromMasterNs = status.offsetNs;
+                if (status.deviationKnown != 0) m.offsetDeviationNs = status.offsetDeviationNs;
+                m.locked = locked;
+                m.inDoubt = status.offsetInDoubt != 0;
+                m.meanPathDelayNs = status.pathDelayNs;
+                m.frequencyDriftPpb = status.frequencyDriftPpb;
+                std::copy(std::begin(status.grandmasterIdentity),
+                          std::end(status.grandmasterIdentity), m.grandmasterID.id.begin());
+                m.clockClass = status.clockClass;
+                m.clockAccuracy = status.clockAccuracy;
+                m.valid = true;
+                takeMeasurement(m);
+            }
+        }
+
+        if (source_.load() != Source::Slave && now >= slaveDue) {
+            slaveDue = now + kSlavePause;
+            if (!startSlave() && source_.load() == Source::None) reportStartFailed();
         }
         std::this_thread::sleep_for(
             std::chrono::milliseconds(kPTPServiceHeartbeatMs / 2));
@@ -229,17 +266,13 @@ void PTPDInterface::stop() {
         serviceRunning_.store(false);
         if (serviceThread_.joinable()) serviceThread_.join();
         serviceClient_->stop();
+        stopSlave();
+        source_.store(Source::None);
     } else if (ptpArbitrator_) {
         ptpArbitrator_->stop();
-    } else if (ptpSlave_) {
-        ptpSlave_->stop();
     }
 
     clearLock();
-    {
-        std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-        diagnostics_.isConnected = false;
-    }
 
     std::cout << "[PTPDInterface] Stopped" << '\n';
 }
@@ -252,7 +285,7 @@ PTPDiagnostics PTPDInterface::getDiagnostics() {
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
     if (ptpArbitrator_ && !stubMode_) {
         ptpArbitrator_->updateDiagnostics(diagnostics_);
-    } else if (ptpSlave_ && !stubMode_) {
+    } else if (source_.load() == Source::Slave) {
         ptpSlave_->updateDiagnostics(diagnostics_);
     }
     return diagnostics_;
@@ -267,56 +300,12 @@ void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
         clearLock();
         return;
     }
-    onPTPMeasurement(m.offsetFromMasterNs, m.meanPathDelayNs, m.frequencyDriftPpb,
-                     m.clockClass, m.clockAccuracy,
-                     true, // We received a valid measurement
-                     m.grandmasterID.toString());
-}
 
-// The lock first: whoever reads this state adds the offset only while locked.
-void PTPDInterface::clearLock() {
-    state_.isLocked.store(false);
-    state_.masterOffsetNs.store(0);
-    state_.offsetNs.store(0);
-    state_.frequencyDrift.store(0.0);
-    state_.clockClass.store(kPtpClockClassNoMaster);
-    state_.clockAccuracy.store(kPtpClockAccuracyUnknown);
-
-    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    diagnostics_.isLocked = false;
-    diagnostics_.currentOffset = 0.0;
-    diagnostics_.offsetNs = 0;
-    diagnostics_.frequencyOffset = 0.0;
-    diagnostics_.masterClockID.clear();
-    diagnostics_.clockClass = kPtpClockClassNoMaster;
-    diagnostics_.clockAccuracy = kPtpClockAccuracyUnknown;
-}
-
-void PTPDInterface::onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,
-                                      double driftPpb, uint8_t clockClass,
-                                      uint8_t clockAccuracy, bool locked,
-                                      const std::string& grandmasterID) {
-    // Update atomic state (consumed by PTPClock and audio threads)
-    state_.masterOffsetNs.store(offsetNs);
-    state_.frequencyDrift.store(driftPpb);
-    state_.offsetNs.store(static_cast<uint64_t>(std::abs(offsetNs)));
-    state_.clockClass.store(clockClass);
-    state_.clockAccuracy.store(clockAccuracy);
-
-    // Lock state is determined by whichever slave-side path is active — only
-    // update if it says locked.
-    bool nowLocked;
-    if (ptpArbitrator_) {
-        nowLocked = ptpArbitrator_->isSlaveLocked();
-    } else if (ptpSlave_) {
-        nowLocked = ptpSlave_->isLocked();
-    } else {
-        // Daemon path: there is no local slave to ask, and the `locked`
-        // argument is the daemon's own answer. Ignoring it here is what made
-        // a measurement from the daemon arrive without ever setting the lock.
-        nowLocked = locked;
-    }
-    state_.isLocked.store(nowLocked);
+    // Consumed by PTPClock and the audio threads.
+    state_.offset.publish({m.offsetFromMasterNs, m.offsetDeviationNs, m.locked, m.inDoubt});
+    state_.frequencyDrift.store(m.frequencyDriftPpb);
+    state_.clockClass.store(m.clockClass);
+    state_.clockAccuracy.store(m.clockAccuracy);
 
     // Called from whichever thread owns the active PTP path -- PTPSlave's
     // own receive thread via the onMeasurement callback, or this class's
@@ -325,14 +314,38 @@ void PTPDInterface::onPTPMeasurement(int64_t offsetNs, int64_t pathDelayNs,
     // a std::string; an unsynchronized write racing a read/copy elsewhere is
     // undefined behavior, not just a stale value.
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    diagnostics_.isLocked = nowLocked;
-    diagnostics_.currentOffset = static_cast<double>(offsetNs);
-    diagnostics_.offsetNs = offsetNs;
-    diagnostics_.frequencyOffset = driftPpb / 1000.0; // ppb to ppm
-    diagnostics_.masterClockID = grandmasterID;
-    diagnostics_.clockClass = clockClass;
-    diagnostics_.clockAccuracy = clockAccuracy;
+    diagnostics_.isConnected = true;
+    diagnostics_.isLocked = m.locked;
+    diagnostics_.offsetNs = m.offsetFromMasterNs;
+    diagnostics_.offsetStdDev = m.offsetDeviationNs;
+    diagnostics_.frequencyOffset = m.frequencyDriftPpb / 1000.0; // ppb to ppm
+    diagnostics_.masterClockID = m.grandmasterID.toString();
+    diagnostics_.clockClass = m.clockClass;
+    diagnostics_.clockAccuracy = m.clockAccuracy;
     diagnostics_.lastMessageTime = std::chrono::steady_clock::now();
+}
+
+void PTPDInterface::reportStartFailed() {
+    clearLock();
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (PTP START FAILED)";
+}
+
+void PTPDInterface::clearLock() {
+    state_.offset.clear();
+    state_.frequencyDrift.store(0.0);
+    state_.clockClass.store(kPtpClockClassNoMaster);
+    state_.clockAccuracy.store(kPtpClockAccuracyUnknown);
+
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    diagnostics_.isConnected = false;
+    diagnostics_.isLocked = false;
+    diagnostics_.offsetStdDev.reset();
+    diagnostics_.offsetNs = 0;
+    diagnostics_.frequencyOffset = 0.0;
+    diagnostics_.masterClockID.clear();
+    diagnostics_.clockClass = kPtpClockClassNoMaster;
+    diagnostics_.clockAccuracy = kPtpClockAccuracyUnknown;
 }
 
 } // namespace AES67

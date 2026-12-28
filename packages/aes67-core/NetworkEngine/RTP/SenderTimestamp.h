@@ -13,8 +13,15 @@
 //     one millisecond if that is more, at kConfirmations checks in a row. A
 //     receiver need only buffer three packet times (AES67-2018), so past that
 //     the audio may fall outside what it holds. The confirmations are there
-//     because a slave corrects its offset once per Sync, up to a second apart,
-//     and until then a step of the local clock looks like one of the master.
+//     because until a slave suspects that a clock was set, a step of the local
+//     clock looks like one of the master. From then on it gives no time until
+//     it knows (PTPOffsetTracker::inDoubt), and the count goes on. It takes
+//     three Syncs for that, 375 ms at the media profile's 8 a second, or the
+//     first one after the step when they are 200 ms apart or more, which is up
+//     to 1 s away at one a second; and the PTP daemon's word takes 375 ms more
+//     to get here. That is what the two seconds are for. With a Sync every 2 s,
+//     the slowest AES67-2018 allows, they are not always enough: the timestamp
+//     may move, and back.
 //
 // Freestanding: the caller reads the clocks. No allocation and no lock. One
 // thread at a time calls it.
@@ -34,7 +41,7 @@ namespace RTP {
 class SenderTimestamp {
 public:
     static constexpr uint32_t kChecksPerSecond = 10;
-    static constexpr uint32_t kConfirmations = 10;
+    static constexpr uint32_t kConfirmations = 20;
     static constexpr uint32_t kBoundPackets = 3;
 
     enum class Change {

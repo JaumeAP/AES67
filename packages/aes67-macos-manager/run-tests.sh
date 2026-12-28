@@ -26,9 +26,11 @@ swiftc -o "$BIN" \
     Uninstaller/UninstallPlan.swift \
     Models/NmosResources.swift \
     Models/SessionList.swift \
+    Models/DriverVersion.swift \
     Tests/PrivilegedScriptTests.swift \
     Tests/NmosResourcesTests.swift \
     Tests/SessionListTests.swift \
+    Tests/DriverVersionTests.swift \
     Tests/main.swift
 
 "$BIN"

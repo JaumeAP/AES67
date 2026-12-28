@@ -28,6 +28,7 @@
 #include <cerrno>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -204,11 +205,16 @@ int run(int argc, char** argv) {
 
     while (g_running.load()) {
         AES67::PTPServiceStatus status;
-        status.locked = slave.isLocked() ? 1 : 0;
+        const AES67::PTPLockedOffset::Reading reading = slave.offset().read();
+        const std::optional<int64_t>& deviation = reading.deviationNs;
+        status.locked = reading.locked ? 1 : 0;
+        status.offsetInDoubt = reading.inDoubt ? 1 : 0;
         status.clockClass = slave.getClockClass();
         status.clockAccuracy = slave.getClockAccuracy();
         status.domain = static_cast<uint8_t>(config.domain);
-        status.offsetNs = slave.getOffsetNs();
+        status.offsetNs = reading.offsetNs;
+        status.deviationKnown = deviation ? 1 : 0;
+        status.offsetDeviationNs = deviation.value_or(0);
         status.pathDelayNs = slave.getMeanPathDelayNs();
         status.frequencyDriftPpb = slave.getFrequencyDriftPpb();
 
@@ -247,8 +253,11 @@ int run(int argc, char** argv) {
         server.publish(status);
         if (verbose) {
             std::cout << "[aes67ptpd] locked=" << static_cast<int>(status.locked)
+                      << (reading.inDoubt ? " (in doubt)" : "")
                       << " offset=" << status.offsetNs
-                      << "ns delay=" << status.pathDelayNs
+                      << "ns deviation="
+                      << (deviation ? std::to_string(*deviation) + "ns" : "unknown")
+                      << " delay=" << status.pathDelayNs
                       << "ns readers=" << server.clientCount() << '\n';
         }
         std::this_thread::sleep_for(
