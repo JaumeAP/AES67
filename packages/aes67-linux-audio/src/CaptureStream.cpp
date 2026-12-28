@@ -41,7 +41,8 @@ void CaptureStream::prepare(const CardFormat& card) {
     timesLevel_ = 0;
     if (cardChannels_.empty()) return;
     resampler_ = BlockResampler::fromCard(card.period, 1.0 / outPerIn_, cardChannels_.size());
-    loop_.emplace(rate_, target, static_cast<double>(packetFrames_));
+    loop_.emplace(rate_, target,
+                  RateLoop::stepFor(packetFrames_, rate_, card.period, card.rate));
     watch_.emplace(card, target + LevelWatch::kMostExtraSeconds * rate_);
     silence_.assign(static_cast<size_t>(target), 0.0F);
     meter_.target.store(static_cast<uint32_t>(before_));

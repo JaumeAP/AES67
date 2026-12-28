@@ -40,7 +40,7 @@ Hours simulate(double ppm, double hours, bool withLoop) {
     const double packetSeconds = kPacket / (kRate * (1.0 + ppm * 1e-6));
     const double periodSeconds = kPeriod / kRate;
 
-    RateLoop loop(kRate, kLeft + 3 * kPeriod, kPacket);
+    RateLoop loop(kRate, kLeft + 3 * kPeriod, RateLoop::stepFor(kPacket, 48000, kPeriod, 48000));
     RingGuard guard(16384);
     Hours result;
     size_t ring = 0;
@@ -83,9 +83,9 @@ TEST_CASE("Six hours at 100 ppm, either way, and RingGuard has nothing to do") {
                     << " ppm, ring " << six.least << " to " << six.most);
         CHECK(six.interruptions == 0);
         CHECK(std::abs(six.foundPpm - ppm) < 2.0);
-        // 10 ppm is a sixtieth of a cent. Two clocks exactly alike are the
+        // 5 ppm is a hundredth of a cent. Two clocks exactly alike are the
         // worst for it: the packet and the period then keep their places.
-        CHECK(six.mostPpmOff < 10.0);
+        CHECK(six.mostPpmOff < 5.0);
         // One packet and 4 ms, and never more than a packet from it.
         CHECK(six.least >= 240 - 48);
         CHECK(six.most <= 240 + 48);
@@ -109,33 +109,95 @@ TEST_CASE("The correction has a limit and the integral does not run past it") {
     CHECK(correction < 0.0);
 }
 
-TEST_CASE("A clock that steps 100 ppm is followed without a corner in the pitch") {
-    constexpr double kSeconds = 256.0 / 48000.0;
-    RateLoop loop(48000.0, 1000.0, 48.0);
-    double level = 1000.0;
+namespace {
+
+struct Step {
+    double furthest{0.0};  ///< the level from its target, in frames
+    double mostPast{0.0};  ///< of the correction beyond the new drift, in ppm
+    double steepest{0.0};  ///< the pitch, in ppm a second
+};
+
+/// A loop at rest whose clocks step by `ppm`, measured as the streams measure
+/// it: whole packets come and whole frames are read, once a period.
+Step stepBy(double ppm, size_t packet, size_t period) {
+    constexpr double kTarget = 1000.0;
+    const double seconds = static_cast<double>(period) / 48000.0;
+    RateLoop loop(48000.0, kTarget, RateLoop::stepFor(packet, 48000, period, 48000));
+    double sent = static_cast<double>(packet) / 3.0;
+    double wanted = 0.0;
     double correction = 0.0;
-    double steepest = 0.0;
-    double lowest = level;
-    double highest = level;
-    for (int i = 0; i < 600 * 48000 / 256; ++i) {
-        const double ppm = i < 300 * 48000 / 256 ? 0.0 : 100.0;
-        level += 256.0 * (ppm * 1e-6 - correction);
-        const double next = loop.update(level, kSeconds);
-        steepest = std::max(steepest, std::abs(next - correction) / kSeconds * 1e6);
+    Step result;
+    for (double now = 0.0; now < 800.0; now += seconds) {
+        const bool stepped = now >= 400.0;
+        const double drift = stepped ? ppm : 0.0;
+        sent += static_cast<double>(period) * (1.0 + drift * 1e-6);
+        wanted += static_cast<double>(period) * (1.0 + correction);
+        const double read = std::floor(wanted);
+        const double arrived = std::floor(sent / static_cast<double>(packet)) *
+                               static_cast<double>(packet);
+        const double level = kTarget + arrived + static_cast<double>(packet) / 2.0 - read;
+        const double next = loop.update(level, seconds);
+        if (stepped) {
+            result.furthest = std::max(result.furthest, std::abs(sent - read));
+            result.mostPast = std::max(result.mostPast, next * 1e6 - ppm);
+            result.steepest =
+                std::max(result.steepest, std::abs(next - correction) / seconds * 1e6);
+        }
         correction = next;
-        lowest = std::min(lowest, level);
-        highest = std::max(highest, level);
     }
-    CHECK(std::abs(loop.driftPpm() - 100.0) < 1.0);
-    // The level goes no further than drift / (e * 0.012 rad/s), which is what a
-    // critically damped loop of that frequency lets it. It is less, because 48
-    // frames off it turns quick.
-    CHECK(highest - 1000.0 < 48000.0 * 100e-6 / (std::exp(1.0) * 0.012));
-    CHECK(lowest > 1000.0 - 24.0);
-    // A loop that turned quick at once would move by its 160 ppm for 1 ms in a
-    // period, 30000 ppm a second.
-    CHECK(steepest < 60.0);
-    MESSAGE("steepest " << steepest << " ppm/s, level " << lowest << " to " << highest);
+    return result;
+}
+
+}  // namespace
+
+TEST_CASE("A clock that steps 200 ppm leaves a short ring its spare, and no corner in the pitch") {
+    for (const size_t packet : {size_t{6}, size_t{48}}) {
+        const Step step = stepBy(200.0, packet, 64);
+        MESSAGE("packets of " << packet << ": level " << step.furthest << " frames off, steepest "
+                              << step.steepest << " ppm/s");
+        // The shortest ring has 4 ms to spare, 192 frames, and a thread that is
+        // 2 ms late takes 96 of them.
+        CHECK(step.furthest < 96.0);
+        // It is wholly quick some 50 frames off, and 2 * 0.1 rad/s of those are
+        // 200 ppm: at once, in a period of 1.3 ms, 150000 ppm a second. 150 are
+        // a quarter of a cent.
+        CHECK(step.steepest < 150.0);
+    }
+}
+
+TEST_CASE("A clock that steps 20 ppm, as one that warms up, is followed calmly") {
+    // With the shortest packets, whose level is known best: a loop that turned
+    // quick altogether would go 57 ppm past the drift. What it does go past it
+    // brings the level back.
+    const Step step = stepBy(20.0, 6, 64);
+    MESSAGE("level " << step.furthest << " frames off, " << step.mostPast << " ppm past the drift");
+    CHECK(step.mostPast < 25.0);
+    CHECK(step.furthest < 48.0);
+}
+
+TEST_CASE("The level's step is what packet and period have in common") {
+    CHECK(RateLoop::stepFor(48, 48000, 256, 48000) == 16.0);
+    CHECK(RateLoop::stepFor(192, 48000, 256, 48000) == 64.0);
+    CHECK(RateLoop::stepFor(6, 48000, 64, 48000) == 2.0);
+    CHECK(RateLoop::stepFor(48, 48000, 240, 48000) == 48.0);
+    CHECK(RateLoop::stepFor(96, 96000, 240, 48000) == 96.0);
+    // 256 frames of 44.1 kHz are 278.6 of 48: next to nothing in common.
+    CHECK(RateLoop::stepFor(48, 48000, 256, 44100) < 1.0);
+}
+
+TEST_CASE("A packet that slips past the period is not a clock that stepped") {
+    // Periods of 240 and packets of 48: the level is the same for minutes, and
+    // then a whole packet another.
+    const auto mostAfterSlip = [](double step) {
+        RateLoop loop(48000.0, 1000.0, step);
+        double most = 0.0;
+        for (int i = 0; i < 400 * 200; ++i) loop.update(1000.0, 0.005);
+        for (int i = 0; i < 10 * 200; ++i) most = std::max(most, loop.update(1048.0, 0.005));
+        return most * 1e6;
+    };
+    // 2 * 0.006 rad/s of 48 frames are 12 ppm.
+    CHECK(mostAfterSlip(RateLoop::stepFor(48, 48000, 240, 48000)) < 13.0);
+    CHECK(mostAfterSlip(1.0) > 50.0);
 }
 
 TEST_CASE("Starting again keeps the drift that was found") {

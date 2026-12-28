@@ -57,7 +57,8 @@ void PlaybackStream::prepare(const CardFormat& card) {
     const double mostExtra = std::min(static_cast<double>(levels->headroom) / 2.0,
                                       LevelWatch::kMostExtraSeconds * rate_);
     resampler_ = BlockResampler::toCard(card.period, inPerOut_, channels_.size());
-    loop_.emplace(rate_, target, static_cast<double>(packetFrames_));
+    loop_.emplace(rate_, target,
+                  RateLoop::stepFor(packetFrames_, rate_, card.period, card.rate));
     watch_.emplace(card, target + mostExtra);
     block_ = levels->block;
     meter_.target.store(static_cast<uint32_t>(levels->left + levels->block));

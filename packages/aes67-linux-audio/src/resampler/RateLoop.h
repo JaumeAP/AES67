@@ -13,13 +13,20 @@
 //
 // Slow on purpose. Every movement of the ratio is a movement of the pitch, and
 // what is measured jumps by a packet or a card's period at a time: four filters
-// of 3.3 seconds each in front and a natural frequency of 0.012 rad/s leave
-// very little of it. It starts eight times quicker, filters and all, to find
-// the drift before the level has gone far, and slows down as 2 / t.
+// of 6.7 seconds each in front and a natural frequency of 0.006 rad/s leave
+// very little of it. It starts 17 times quicker, filters and all, to find the
+// drift before the level has gone far, and slows down as 2 / t.
+//
+// Such a loop would let the level go 600 frames before it had made good for a
+// clock that steps 200 ppm, and a short ring holds 192. So how far off the level
+// is, is also asked of a mean over a second only, and the further, the quicker
+// the loop becomes again. A step costs some seconds of moving pitch then, and
+// not an interruption.
 //
 #pragma once
 
 #include <array>
+#include <cstddef>
 
 namespace AES67::LinuxAudio {
 
@@ -29,8 +36,14 @@ public:
     /// is to come back from a step.
     static constexpr double kMostCorrection = 1000e-6;
 
+    /// What the level as it is measured, once a period, moves by when one clock
+    /// has slipped past the other: what packet and period have in common, in the
+    /// stream's frames. 16 for packets of 48 and periods of 256, and a whole
+    /// packet when the period is a number of them.
+    static double stepFor(size_t packet, unsigned rate, size_t period, unsigned cardRate);
+
     /// `rate` is the frames a second that `waiting` and the target count, and
-    /// `step` the frames the level moves by at a time, which is a packet.
+    /// `step` what stepFor() gives.
     RateLoop(double rate, double target, double step);
 
     /// `waiting` frames were there, `seconds` after the last time. Gives the
@@ -49,9 +62,10 @@ public:
 private:
     double rate_;
     double target_;
-    double far_;
+    double calm_;   ///< how far off the level may be for the loop to stay slow
     double omega_;  ///< the natural frequency at the moment, in rad/s
     std::array<double, 4> stages_{};  ///< how far off the level is, filtered
+    double near_{0.0};                ///< the same over the last second
     double drift_{0.0};
     double age_{0.0};
 };

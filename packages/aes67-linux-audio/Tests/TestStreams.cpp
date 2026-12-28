@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -136,7 +137,7 @@ TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrup
         const SineFit fit = worstTenth(lastSecond(left), 1000.0 * (1.0 + ppm * 1e-6), kRate);
         MESSAGE(ppm << " ppm: THD+N " << fit.residual << " dB with the loop at work");
         CHECK(std::abs(fit.level - 0.5) < 0.001);
-        CHECK(fit.residual < -90.0);
+        CHECK(fit.residual < -150.0);
         for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == -left[i]);
     }
 }
@@ -157,8 +158,9 @@ TEST_CASE("A 96 kHz stream on a 44.1 kHz card") {
     CHECK(sender.interruptions == 0);
     CHECK(stream.meter().restarts.load() == 0);
     const SineFit fit = worstTenth(lastSecond(left, 44100), 1000.0 * (1.0 + 40e-6), 44100.0);
+    MESSAGE("THD+N " << fit.residual << " dB after a minute");
     CHECK(std::abs(fit.level - 0.5) < 0.001);
-    CHECK(fit.residual < -90.0);
+    CHECK(fit.residual < -148.0);
 }
 
 TEST_CASE("A sender that stops is silence, and comes back at the level it had") {
@@ -382,9 +384,139 @@ TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
         const auto right = lastSecond(transmitter.heard[1]);
         // The transmitter's second is shorter when its clock is faster.
         const SineFit fit = worstTenth(left, 1000.0 / (1.0 + ppm * 1e-6), kRate);
+        MESSAGE(ppm << " ppm: THD+N " << fit.residual << " dB with the loop at work");
         CHECK(std::abs(fit.level - 0.5) < 0.001);
-        CHECK(fit.residual < -90.0);
+        CHECK(fit.residual < -150.0);
         for (size_t i = 0; i < left.size(); ++i) REQUIRE(right[i] == -left[i]);
+    }
+}
+
+namespace {
+
+/// Two clocks, and a card's thread that wakes up to `late` seconds after a
+/// period is due, a different time each period.
+struct Conditions {
+    size_t packet;
+    size_t period;
+    double ppm;  ///< how much faster the network's clock is
+    double ppmAfter;
+    double stepAt;
+    double late;
+    double seconds;
+};
+
+struct Heard {
+    std::vector<float> signal{};  ///< of the last two minutes, when playing
+    int interruptions{0};         ///< by either side, once it had started
+};
+
+class LateThread {
+public:
+    LateThread(size_t period, double late) : period_(period), late_(late) {}
+    /// The frame the card is at when the thread has woken for the next period.
+    size_t wake() {
+        due_ += static_cast<double>(period_);
+        const double part = static_cast<double>(random_()) / 4294967296.0;
+        at_ = std::max(at_, due_ + part * late_ * kRate);
+        return static_cast<size_t>(at_);
+    }
+
+private:
+    size_t period_;
+    double late_;
+    double due_{0.0};
+    double at_{0.0};
+    std::mt19937 random_{1};
+};
+
+Heard played(const Conditions& with) {
+    auto rings = makeRings();
+    Sender sender{*rings, {0}, with.packet, kRate, with.ppm};
+    PlaybackStream stream(*rings, {0}, 48000, with.packet);
+    const CardFormat card = cardOf(48000, 1, with.period);
+    stream.prepare(card);
+    LateThread thread(with.period, with.late);
+    std::vector<float> out(with.period);
+    Heard heard;
+    int atStart = 0;
+    size_t written = card.buffer;
+    for (size_t at = thread.wake(); static_cast<double>(at) < with.seconds * kRate;
+         at = thread.wake()) {
+        const double now = static_cast<double>(at) / kRate;
+        if (now >= with.stepAt) sender.ppm = with.ppmAfter;
+        sender.until(now);
+        for (; written + with.period <= at + card.buffer; written += with.period) {
+            std::fill(out.begin(), out.end(), 0.0F);
+            stream.render(out.data(), written > at ? written - at : 0);
+            if (now > with.seconds - 120.0) {
+                heard.signal.insert(heard.signal.end(), out.begin(), out.end());
+            }
+        }
+        if (now < 10.0) atStart = sender.interruptions;
+    }
+    CHECK(sounds(out));
+    heard.interruptions =
+        sender.interruptions - atStart + static_cast<int>(stream.meter().restarts.load());
+    return heard;
+}
+
+int captureInterruptions(const Conditions& with) {
+    auto rings = makeRings();
+    Transmitter transmitter{*rings, 0, 1, with.packet, with.ppm};
+    CaptureStream stream(*rings, {0}, {0}, 48000, with.packet);
+    stream.prepare(cardOf(48000, 1, with.period));
+    LateThread thread(with.period, with.late);
+    std::vector<float> in(with.period);
+    int atStart = 0;
+    size_t taken = 0;
+    for (size_t at = thread.wake(); static_cast<double>(at) < with.seconds * kRate;
+         at = thread.wake()) {
+        const double now = static_cast<double>(at) / kRate;
+        if (now >= with.stepAt) transmitter.ppm = with.ppmAfter;
+        transmitter.until(now);
+        for (; taken + with.period <= at; taken += with.period) {
+            for (size_t i = 0; i < with.period; ++i) {
+                in[i] = sineAt(1000.0, kRate, static_cast<double>(taken + i));
+            }
+            stream.take(in.data(), at - taken);
+        }
+        if (now < 10.0) atStart = transmitter.dry;
+    }
+    CHECK(sounds(lastSecond(transmitter.heard[0])));
+    return transmitter.dry - atStart + static_cast<int>(stream.meter().restarts.load());
+}
+
+}  // namespace
+
+TEST_CASE("A clock that steps 200 ppm interrupts nothing, with the shortest ring there is") {
+    // Periods of 64 and three of them, so a ring that has 4 ms to spare. Playing
+    // it runs dry when the network becomes the slower one, capturing when it
+    // becomes the faster one.
+    for (const size_t packet : {size_t{6}, size_t{48}}) {
+        CAPTURE(packet);
+        CHECK(played({packet, 64, 100.0, -100.0, 350.0, 0.002, 420.0}).interruptions == 0);
+        CHECK(captureInterruptions({packet, 64, -100.0, 100.0, 350.0, 0.002, 420.0}) == 0);
+    }
+}
+
+TEST_CASE("THD+N with the loop at work, by packet, drift and how late the thread wakes") {
+    // The worst tenth of a second of the eleventh and twelfth minute, as in the
+    // README. Two, because at 3 ppm the level steps every 111 seconds only.
+    struct Case {
+        size_t packet;
+        double ppm;
+        double late;
+        double most;  ///< dB
+    };
+    for (const Case& one : {Case{48, 100.0, 0.0, -150.0}, Case{48, 100.0, 0.0005, -149.0},
+                            Case{48, 3.0, 0.0, -131.0}, Case{192, 100.0, 0.0, -142.0}}) {
+        const Heard heard =
+            played({one.packet, 256, one.ppm, one.ppm, 0.0, one.late, 720.0});
+        const SineFit fit = worstTenth(heard.signal, 1000.0 * (1.0 + one.ppm * 1e-6), kRate);
+        MESSAGE("packets of " << one.packet << ", " << one.ppm << " ppm, up to "
+                              << 1000.0 * one.late << " ms late: THD+N " << fit.residual << " dB");
+        CHECK(heard.interruptions == 0);
+        CHECK(fit.residual < one.most);
     }
 }
 
@@ -474,6 +606,7 @@ TEST_CASE("Between two rates on the way out as well") {
         stream.take(in.data(), 256);
     }
     const SineFit fit = worstTenth(lastSecond(transmitter.heard[0]), 1000.0, kRate);
+    MESSAGE("THD+N " << fit.residual << " dB after a minute");
     CHECK(std::abs(fit.level - 0.5) < 0.001);
-    CHECK(fit.residual < -90.0);
+    CHECK(fit.residual < -147.0);
 }
