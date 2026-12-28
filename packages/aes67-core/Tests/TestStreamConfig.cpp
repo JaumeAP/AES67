@@ -10,6 +10,7 @@
 #include "NetworkEngine/StreamConfig.h"
 #include "Driver/SDPParser.h"
 #include "support/SdpFixture.h"
+#include "support/TempFolder.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -541,23 +542,17 @@ TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
 
 namespace {
 
+using AES67::TestSupport::TempFolder;
+
 /// A manager on a file of its own, in a folder that goes with it.
 struct OwnFile {
-    std::filesystem::path folder;
-    std::filesystem::path path;
-    std::filesystem::path backup;
+    TempFolder folder;
+    std::filesystem::path path{folder.path() / "streams.json"};
+    std::filesystem::path backup{folder.path() / "streams.json.bak"};
     StreamConfigManager manager;
 
-    explicit OwnFile(const std::string& name)
-        : folder(std::filesystem::temp_directory_path() / ("aes67-streamconfig-" + name)),
-          path(folder / "streams.json"), backup(folder / "streams.json.bak") {
-        std::filesystem::remove_all(folder);
-        std::filesystem::create_directories(folder);
+    explicit OwnFile(const std::string& name) : folder("streamconfig-" + name) {
         manager.setConfigPath(path.string());
-    }
-    ~OwnFile() {
-        std::error_code ignored;
-        std::filesystem::remove_all(folder, ignored);
     }
     void write(const std::string& text) const { std::ofstream(path) << text; }
     static std::string read(const std::filesystem::path& from) {
@@ -638,6 +633,22 @@ TEST_CASE("A file that is no list of streams stays, with a copy, until a save") 
     CHECK(file.manager.saveConfig({}));
 }
 
+TEST_CASE("Nothing is saved over a file that nobody has read") {
+    OwnFile file("unread");
+    const std::string text = twoStreams();
+    file.write(text);
+    CHECK_FALSE(file.manager.saveConfig({}));
+    CHECK(OwnFile::read(file.path) == text);
+    CHECK(file.manager.load().entries.size() == 2);
+    CHECK(file.manager.saveConfig({}));
+
+    // Another file is another one to read.
+    file.write(text);
+    file.manager.setConfigPath(file.path.string());
+    CHECK_FALSE(file.manager.saveConfig({}));
+    CHECK(OwnFile::read(file.path) == text);
+}
+
 TEST_CASE("A damaged file is not put over the copy of a good one") {
     OwnFile file("two-copies");
     const std::string good = twoStreams();
@@ -683,7 +694,7 @@ TEST_CASE("Nothing is written over what could be neither read nor copied") {
 
 TEST_CASE("A link to a file that is not there is something that is there") {
     OwnFile file("link");
-    std::filesystem::create_symlink(file.folder / "gone.json", file.path);
+    std::filesystem::create_symlink(file.folder.path() / "gone.json", file.path);
     CHECK(file.manager.load().status == SavedStatus::Unreadable);
 }
 

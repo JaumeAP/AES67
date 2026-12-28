@@ -258,6 +258,11 @@ void AES67Device::Initialize() {
                    unitIndex, profile.maxUnits, flowOffset);
     }
 
+    // Before anything that lets the network add, patch or move a stream: what
+    // came in earlier would be saved over streams nobody has read, and would
+    // not wait for the PTP lock.
+    LoadStreams();
+
     // SAP discovery. Listens for other devices' session announcements so
     // ManagerApp can offer them and receive streams can auto-follow a moved
     // source (below); our own sources are announced separately by
@@ -701,6 +706,10 @@ void AES67Device::Initialize() {
         rtcpMonitor_.reset();
     }
 
+    AES67_LOG("AES67Device::Initialize() complete");
+}
+
+void AES67Device::LoadStreams() {
     // PTP. Off unless the installation has asked for it — see
     // StreamManager::setPTPEnabled() for why that default is what it is.
     {
@@ -774,8 +783,6 @@ void AES67Device::Initialize() {
             AES67_LOG("AES67Device: WARNING - Failed to add test TX stream");
         }
     }
-
-    AES67_LOG("AES67Device::Initialize() complete");
 }
 
 std::string AES67Device::nmosIdFor(const std::string& prefix, const std::string& name) const {

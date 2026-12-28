@@ -136,6 +136,7 @@ target_compile_features(TestDeviceActivation PRIVATE cxx_std_17)
 if(ASPL_FOUND)
     add_executable(TestAES67DeviceOffline
         TestAES67DeviceOffline.cpp
+        support/FakeRegistry.cpp
         ../Driver/AES67Device.cpp
         ../Driver/AES67IOHandler.cpp
         ../Driver/AudioThreadPriority.cpp

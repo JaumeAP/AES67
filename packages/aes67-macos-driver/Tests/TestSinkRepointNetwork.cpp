@@ -79,7 +79,7 @@ TEST_CASE("A Sink That Moves Asks For The Address Of Its Interface Again") {
     PersistedStreamConfig config =
         StreamConfigManager::createConfig(session, createTestMapping(2, 0));
     config.networkInterface = "lo0";
-    REQUIRE(StreamConfigManager().saveConfig({config}));
+    file.write(StreamConfigManager::toJSON({config}));
 
     ManagerFixture fixture;
     fixture.manager.setAutoSave(false);

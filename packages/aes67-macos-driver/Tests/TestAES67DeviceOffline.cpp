@@ -21,8 +21,13 @@
 #include "doctest.h"
 
 #include "Driver/AES67Device.h"
+#include "NetworkEngine/StreamConfig.h"
 #include "Profiles/CompatibilityProfile.h"
 #include "Shared/CustomProperties.h"
+#include "support/FakeRegistry.h"
+#include "support/LoopbackSocket.h"
+#include "support/SdpFixture.h"
+#include "support/TempFolder.h"
 
 #include <aspl/Context.hpp>
 #include <aspl/Direction.hpp>
@@ -34,7 +39,9 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <regex>
 #include <string>
+#include <vector>
 
 using namespace AES67;
 
@@ -44,26 +51,22 @@ namespace {
 /// streams under it, and may not do that over those of whoever runs the tests.
 class OwnHome {
 public:
-    explicit OwnHome(const std::string& name) : home_("/tmp/aes67-test-home-" + name) {
+    explicit OwnHome(const std::string& name) : home_("home-" + name) {
         if (const char* before = std::getenv("HOME")) before_ = before;
-        std::filesystem::remove_all(home_);
-        std::filesystem::create_directories(home_ + "/Library/Application Support/AES67Driver");
-        setenv("HOME", home_.c_str(), 1);
+        std::filesystem::create_directories(settings());
+        setenv("HOME", home_.path().c_str(), 1);
     }
-    ~OwnHome() {
-        setenv("HOME", before_.c_str(), 1);
-        std::error_code ignored;
-        std::filesystem::remove_all(home_, ignored);
-    }
+    ~OwnHome() { setenv("HOME", before_.c_str(), 1); }
     OwnHome(const OwnHome&) = delete;
     OwnHome& operator=(const OwnHome&) = delete;
 
-    std::string streamsPath() const {
-        return home_ + "/Library/Application Support/AES67Driver/streams.json";
+    std::filesystem::path settings() const {
+        return home_.path() / "Library/Application Support/AES67Driver";
     }
+    std::string streamsPath() const { return (settings() / "streams.json").string(); }
 
 private:
-    std::string home_;
+    TestSupport::TempFolder home_;
     std::string before_;
 };
 
@@ -349,6 +352,50 @@ TEST_CASE("Test Streams Never Go Over A File That Is There") {
         std::ifstream file(home.streamsPath());
         CHECK(std::string{std::istreambuf_iterator<char>(file), {}} == text);
     }
+}
+
+TEST_CASE("The Saved Streams Are There Before A Controller Can Reach The Device") {
+    // The registry is told where the device is while it still starts, and a
+    // controller that asks then has to find the streams. One that patched a
+    // stream before they were read had it saved over them.
+    const OwnHome home("controller");
+    std::ofstream(home.settings() / "compatibility_profile.json") << "{\"profile\": \"ravenna\"}";
+    std::vector<PersistedStreamConfig> saved;
+    for (const uint16_t channel : {0, 2, 4}) {
+        saved.push_back(StreamConfigManager::createConfig(
+            TestSupport::createTestSDP("Saved " + std::to_string(channel), 5004, 2, 48000),
+            TestSupport::createTestMapping(2, channel)));
+    }
+    std::ofstream(home.streamsPath()) << StreamConfigManager::toJSON(saved);
+
+    Testing::FakeRegistry registry(Testing::answer("201 Created", "{}"));
+    uint16_t port = 0;
+    const auto receivers = [&port] {
+        return TestSupport::askOnce(port,
+                                    "GET /x-nmos/connection/v1.1/single/receivers/ HTTP/1.1\r\n"
+                                    "Host: localhost\r\n\r\n");
+    };
+    std::string first;
+    registry.onRequest = [&](const std::string& request) {
+        std::smatch href;
+        if (port != 0 ||
+            !std::regex_search(request, href, std::regex("\"href\": *\"http://[^\"]*:([0-9]+)/\""))) {
+            return;
+        }
+        port = static_cast<uint16_t>(std::stoi(href[1]));
+        first = receivers();
+    };
+    REQUIRE(registry.start());
+    std::ofstream(home.settings() / "nmos.json")
+        << "{\"enabled\": true, \"registryOverride\": \"127.0.0.1:" << registry.port() << "\"}";
+
+    auto device = makeDevice();
+    device->Initialize();
+    registry.stop();
+    REQUIRE(port != 0);
+    CHECK(device->GetStreamManager()->getStreamCount() == saved.size());
+    CHECK(first.find("200 OK") != std::string::npos);
+    CHECK(first == receivers());
 }
 
 TEST_CASE("The Diagnostics Property Answers Before Initialize Too") {

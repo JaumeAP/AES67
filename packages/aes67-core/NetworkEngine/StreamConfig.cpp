@@ -120,6 +120,7 @@ void StreamConfigManager::setConfigPath(const std::string& path) {
     store_ = std::make_unique<TextFile>(path);
     backup_ = std::make_unique<TextFile>(path + ".bak");
     damaged_ = std::make_unique<TextFile>(path + ".damaged");
+    loaded_ = false;
     backupOwed_ = false;
 }
 
@@ -155,6 +156,11 @@ bool StreamConfigManager::backUpIfOwed() {
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
                                      const std::vector<std::string>& kept) {
+    if (!loaded_) {
+        AES67_LOGF("StreamConfigManager: Not saving over '%s', which has not been read yet",
+                   configPath_.c_str());
+        return false;
+    }
     if (!backUpIfOwed()) {
         AES67_LOGF("StreamConfigManager: Not saving over '%s', which was not understood and "
                    "could not be backed up", configPath_.c_str());
@@ -171,6 +177,7 @@ bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& c
 
 SavedStreams StreamConfigManager::load() {
     backupOwed_ = false;
+    loaded_ = true;
     const StoredText saved = store_->read();
     if (saved.status == StoredText::Status::Nothing) {
         AES67_LOGF("StreamConfigManager: Nothing saved in '%s'", configPath_.c_str());

@@ -135,7 +135,8 @@ public:
 
     /// Writes these streams, and after them the entries of `kept` as they are
     /// (SavedStream::text). False, with what was saved as it was, when it
-    /// cannot be written, or when load() did not understand it and it cannot be
+    /// cannot be written, before the first load(), as nobody knows then what
+    /// would be lost, or when load() did not understand it and it cannot be
     /// backed up either.
     bool saveConfig(const std::vector<PersistedStreamConfig>& configs,
                     const std::vector<std::string>& kept = {});
@@ -197,6 +198,8 @@ private:
     std::unique_ptr<TextStore> backup_;
     std::unique_ptr<TextStore> damaged_;
 
+    /// load() has run on these stores.
+    bool loaded_{false};
     /// The store has something that load() did not understand and that neither
     /// of the other two has.
     bool backupOwed_{false};

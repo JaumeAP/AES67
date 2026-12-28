@@ -52,10 +52,10 @@ TEST_CASE("What Was Not Loaded Is Still In The File, As It Was, After Every Save
     disabled.enabled = false;
     const PersistedStreamConfig refused = saved("Refused", 4, 96000);
     const PersistedStreamConfig overlapping = saved("Overlapping", 0);
-    REQUIRE(StreamConfigManager().saveConfig({saved("Good", 0), disabled, refused, overlapping}));
 
     // One with what no version of this knows, and one that cannot be read.
-    std::string text = file.text();
+    std::string text =
+        StreamConfigManager::toJSON({saved("Good", 0), disabled, refused, overlapping});
     const std::string about = "\"description\": \"About Refused\",";
     REQUIRE(text.find(about) != std::string::npos);
     text.insert(text.find(about), "\"later\": {\"field\": 1},\n      ");
@@ -101,7 +101,7 @@ TEST_CASE("What Was Not Loaded Is Still In The File, As It Was, After Every Save
 TEST_CASE("One Refused At A Start And Taken At The Next Is There Once") {
     const ConfigFile file("later");
     const PersistedStreamConfig fast = saved("Fast", 0, 96000);
-    REQUIRE(StreamConfigManager().saveConfig({fast}));
+    file.write(StreamConfigManager::toJSON({fast}));
     {
         ManagerFixture mac;
         CHECK(mac.manager.loadSavedStreams() == SavedStatus::Read);
@@ -122,7 +122,7 @@ TEST_CASE("One Refused At A Start And Taken At The Next Is There Once") {
 TEST_CASE("A Channel That A Kept Stream Had Can Be Used, And It Goes On Being Kept") {
     const ConfigFile file("taken");
     const PersistedStreamConfig fast = saved("Fast", 0, 96000);
-    REQUIRE(StreamConfigManager().saveConfig({fast}));
+    file.write(StreamConfigManager::toJSON({fast}));
     {
         ManagerFixture mac;
         mac.manager.loadSavedStreams();
@@ -142,7 +142,7 @@ TEST_CASE("Two Entries With One Id Are Two, And Are Removed One By One") {
     const PersistedStreamConfig first = saved("First", 0);
     PersistedStreamConfig second = saved("Second", 2);
     second.mapping.streamID = first.mapping.streamID;
-    REQUIRE(StreamConfigManager().saveConfig({first, second}));
+    file.write(StreamConfigManager::toJSON({first, second}));
 
     ManagerFixture mac;
     REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
@@ -163,7 +163,7 @@ TEST_CASE("A Saved Sender Counts With The Senders") {
     const ConfigFile file("sender");
     PersistedStreamConfig sender = saved("Out", 2);
     sender.isTransmit = true;
-    REQUIRE(StreamConfigManager().saveConfig({saved("In", 0), sender}));
+    file.write(StreamConfigManager::toJSON({saved("In", 0), sender}));
 
     ManagerFixture mac;
     mac.manager.setUsableChannelCount(2);   // of the inputs, which "In" fills
@@ -178,7 +178,7 @@ TEST_CASE("One Refused At Every Start And Added By Hand Each Time Is In The File
     const PersistedStreamConfig late = saved("Late", 0);
     PersistedStreamConfig sender = saved("Late", 0);
     sender.isTransmit = true;
-    REQUIRE(StreamConfigManager().saveConfig({saved("First", 0), late, sender}));
+    file.write(StreamConfigManager::toJSON({saved("First", 0), late, sender}));
 
     ManagerFixture mac;
     REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
@@ -222,7 +222,7 @@ TEST_CASE("An Entry Without An Id Is Kept, And No Call Without One Removes It") 
     const ConfigFile file("no-id");
     PersistedStreamConfig nameless = saved("Nameless", 0);
     nameless.mapping.streamID = StreamID::null();
-    REQUIRE(StreamConfigManager().saveConfig({nameless}));
+    file.write(StreamConfigManager::toJSON({nameless}));
 
     ManagerFixture mac;
     CHECK(mac.manager.loadSavedStreams() == SavedStatus::Read);
