@@ -190,7 +190,8 @@ bool RTPReceiver::start() {
 }
 
 void RTPReceiver::stop() {
-    if (!running_) {
+    // A start() that threw leaves the socket open, and maybe one thread.
+    if (!running_ && !rtpSocket_.isOpen()) {
         return;
     }
 
@@ -579,19 +580,7 @@ void RTPReceiver::decodeL24(const uint8_t* payload, size_t payloadSize) {
 }
 
 void RTPReceiver::prepareRings() {
-    writtenChannels_.clear();
-    for (const ChannelRoute& route : mapping_.routes) {
-        if (route.deviceChannel < deviceChannels_.size() && route.streamChannel < sdp_.numChannels) {
-            writtenChannels_.push_back(route.deviceChannel);
-        }
-    }
-    if (mapping_.routes.empty()) {
-        const size_t end = mapping_.deviceChannelStart + sdp_.numChannels;
-        for (size_t channel = mapping_.deviceChannelStart;
-             end <= deviceChannels_.size() && channel < end; ++channel) {
-            writtenChannels_.push_back(channel);
-        }
-    }
+    writtenChannels_ = deviceChannelsOf(mapping_, sdp_.numChannels);
 
     size_t capacity = 0;
     if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();

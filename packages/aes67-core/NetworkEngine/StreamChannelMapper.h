@@ -88,6 +88,12 @@ struct ChannelMapping {
 /// through unchecked in the direction that reads device channels.
 bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCount);
 
+/// The device channels that a stream this wide writes or reads: those of its
+/// routes, or without any the block it was given. A route that names a channel
+/// one of the two does not have is left out, and so is a block that does not
+/// fit, which nothing is carried for.
+std::vector<size_t> deviceChannelsOf(const ChannelMapping& mapping, uint16_t streamChannelCount);
+
 /// Central coordinator for mapping AES67 streams to the 128-channel device.
 ///
 /// Prevents channel overlaps, auto-assigns channels, validates mappings,

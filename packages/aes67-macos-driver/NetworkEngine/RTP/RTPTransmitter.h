@@ -100,7 +100,9 @@ private:
     /// sent from there, the audio would be late by all of that for ever.
     void discardOldAudio();
 
-    // Read audio from device channels and interleave
+    /// Reads audio from the device channels and interleaves it: the same number
+    /// of frames from each, so that none gets ahead of the others, and silence
+    /// for the rest. False when there was any.
     bool readDeviceChannels(float* interleavedAudio, size_t frameCount);
 
     // Audio encoding
@@ -114,6 +116,7 @@ private:
     SDPSession sdp_;
     ChannelMapping mapping_;
     DeviceChannelBuffers& deviceChannels_;
+    std::vector<size_t> readChannels_;   // those of mapping_, set before the thread exists
     std::string networkInterface_;
     uint16_t sourcePort_{0};
     int dscp_{-1};

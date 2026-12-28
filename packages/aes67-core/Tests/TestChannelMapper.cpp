@@ -579,5 +579,18 @@ TEST_CASE("mappingFitsDevice still checks every route by itself") {
     CHECK_FALSE(mappingFitsDevice(streamOutOfRange, /*streamChannelCount=*/2));
 }
 
+TEST_CASE("deviceChannelsOf names what a stream carries, and nothing that is not there") {
+    using Channels = std::vector<size_t>;
+    ChannelMapping block;
+    block.deviceChannelStart = 126;
+    block.deviceChannelCount = 1;   // the stream's own width counts
+    CHECK(deviceChannelsOf(block, 2) == Channels{126, 127});
+    CHECK(deviceChannelsOf(block, 3).empty());
+
+    ChannelMapping routed = block;
+    routed.routes = {{0, 9}, {1, 5}, {0, 128}, {2, 7}};
+    CHECK(deviceChannelsOf(routed, 2) == Channels{9, 5});
+}
+
 } // namespace Tests
 } // namespace AES67

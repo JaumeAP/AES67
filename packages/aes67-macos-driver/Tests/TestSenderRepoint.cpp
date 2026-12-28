@@ -15,9 +15,12 @@
 #include "support/PortHolder.h"
 #include "support/RingBuffers.h"
 #include "support/SdpFixture.h"
+#include "support/WaitFor.h"
 
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -26,6 +29,7 @@ using AES67::TestSupport::createTestMapping;
 using AES67::TestSupport::createTestSDP;
 using AES67::TestSupport::ManagerFixture;
 using AES67::TestSupport::PortHolder;
+using AES67::TestSupport::waitFor;
 
 namespace {
 
@@ -37,6 +41,7 @@ struct Sending {
     StreamID id;
 
     Sending() {
+        manager.loadSavedStreams();   // none: what comes next is saved
         manager.setIOActive(true);
         ChannelMapping mapping = createTestMapping(2, 4);
         mapping.routes = {{0, 9}, {1, 5}};
@@ -147,6 +152,35 @@ TEST_CASE("A Sender Begins With What Is Played Then, And Not With What Was") {
         CHECK(out[5].isEmpty());
         CHECK(out[6].isFull());
         CHECK(out[routed ? 4 : 9].isFull());
+    }
+}
+
+TEST_CASE("A Sender Takes As Much From One Channel As From The Others") {
+    // Core Audio writes a block one channel after the other. A sender that
+    // looks in the middle of that has the block of some channels only, and what
+    // it took of those then it would be ahead by for ever.
+    for (const bool routed : {false, true}) {
+        CAPTURE(routed);
+        auto in = makeRings(64);
+        auto out = makeRings(2048);
+        StreamManager manager(in, out);
+        manager.setAutoSave(false);
+        ChannelMapping mapping = createTestMapping(2, 4);
+        if (routed) mapping.routes = {{0, 9}, {1, 5}};
+        manager.setIOActive(true);
+        const StreamID id = manager.createTxStream("Sender", "239.69.5.1", 5004, 2, mapping);
+        REQUIRE_FALSE(id.isNull());
+        REQUIRE(manager.getStreamInfo(id)->state == StreamState::Running);
+
+        // Two packets.
+        const std::vector<float> block(96, 0.5f);
+        auto& first = out[routed ? 9 : 4];
+        first.write(block.data(), block.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(first.available() == block.size());
+        out[5].write(block.data(), block.size());
+        CHECK(waitFor([&] { return first.isEmpty() && out[5].isEmpty(); },
+                      std::chrono::seconds(5)));
     }
 }
 

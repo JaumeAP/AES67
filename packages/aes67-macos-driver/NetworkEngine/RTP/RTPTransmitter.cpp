@@ -12,6 +12,7 @@
 #include "NetworkEngine/RTP/MediaClock.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
 #include "Driver/DebugLog.h"
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <chrono>
@@ -129,6 +130,7 @@ bool RTPTransmitter::start() {
     }
 
     sequenceNumber_ = 0;
+    readChannels_ = deviceChannelsOf(mapping_, sdp_.numChannels);
     discardOldAudio();
 
     // Record start time for precise packet timing, and next to it what the
@@ -161,7 +163,8 @@ bool RTPTransmitter::start() {
 }
 
 void RTPTransmitter::stop() {
-    if (!running_) {
+    // A start() that threw leaves the socket open and no thread.
+    if (!running_ && !rtpSocket_.isOpen()) {
         return;
     }
 
@@ -297,20 +300,9 @@ void RTPTransmitter::followReferenceClock(std::chrono::steady_clock::time_point 
 }
 
 void RTPTransmitter::discardOldAudio() {
-    std::vector<size_t> channels;
-    const auto read = [&](size_t deviceChannel) {
-        if (deviceChannel < deviceChannels_.size()) channels.push_back(deviceChannel);
-    };
-    if (mapping_.routes.empty()) {
-        for (size_t channel = 0; channel < sdp_.numChannels; ++channel) {
-            read(mapping_.deviceChannelStart + channel);
-        }
-    }
-    for (const ChannelRoute& route : mapping_.routes) read(route.deviceChannel);
-
     // Core Audio writes all channels of a block in much less than this.
     const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(1)); };
-    if (!RTP::discardTogether(deviceChannels_, channels, pause)) {
+    if (!RTP::discardTogether(deviceChannels_, readChannels_, pause)) {
         AES67_LOGF("RTPTransmitter: the channels could not be started in step (stream=%s)",
                    sdp_.sessionName.c_str());
     }
@@ -334,7 +326,14 @@ bool RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCou
     }
 
     float channelBuffer[kMaxFrames];
-    bool hadUnderrun = false;
+
+    // As much from each as the emptiest one has. Core Audio writes a block one
+    // channel after the other: when this comes in the middle of one, those that
+    // have it already would be read ahead of the others, and stay ahead.
+    size_t frames = frameCount;
+    for (const size_t channel : readChannels_) {
+        frames = std::min(frames, deviceChannels_[channel].available());
+    }
 
     // The mirror of RTPReceiver::mapChannelsToDevice. This used to read the
     // sequential block unconditionally and ignore ChannelMapping::routes
@@ -348,13 +347,9 @@ bool RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCou
             std::memset(channelBuffer, 0, frameCount * sizeof(float));
             return;
         }
-        const size_t samplesRead = deviceChannels_[deviceChannel].read(channelBuffer, frameCount);
-        if (samplesRead < frameCount) {
-            // Ring buffer underrun - fill remainder with silence
-            std::memset(&channelBuffer[samplesRead], 0,
-                       (frameCount - samplesRead) * sizeof(float));
-            hadUnderrun = true;
-        }
+        const size_t samplesRead = deviceChannels_[deviceChannel].read(channelBuffer, frames);
+        // Ring buffer underrun - fill remainder with silence
+        std::memset(&channelBuffer[samplesRead], 0, (frameCount - samplesRead) * sizeof(float));
     };
 
     // Read each device channel and interleave into output
@@ -387,7 +382,7 @@ bool RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCou
     }
 
     // Return false if we had underrun (indicates audio not ready)
-    return !hadUnderrun;
+    return frames == frameCount;
 }
 
 void RTPTransmitter::encodeL16(const float* audio, size_t frameCount, uint8_t* payload) {

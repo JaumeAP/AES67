@@ -10,6 +10,7 @@
 #include <sstream>
 #include <algorithm>
 #include <cctype>
+#include <numeric>
 
 namespace AES67 {
 
@@ -90,6 +91,23 @@ bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCoun
         if (route.streamChannel >= streamChannelCount) return false;
     }
     return true;
+}
+
+std::vector<size_t> deviceChannelsOf(const ChannelMapping& mapping, uint16_t streamChannelCount) {
+    std::vector<size_t> channels;
+    if (mapping.routes.empty()) {
+        if (!mappingFitsDevice(mapping, streamChannelCount)) return channels;
+        channels.resize(streamChannelCount);
+        std::iota(channels.begin(), channels.end(), size_t{mapping.deviceChannelStart});
+        return channels;
+    }
+    for (const ChannelRoute& route : mapping.routes) {
+        if (route.deviceChannel < StreamChannelMapper::kMaxDeviceChannels &&
+            route.streamChannel < streamChannelCount) {
+            channels.push_back(route.deviceChannel);
+        }
+    }
+    return channels;
 }
 
 std::vector<int> ChannelMapping::deviceChannels() const {
