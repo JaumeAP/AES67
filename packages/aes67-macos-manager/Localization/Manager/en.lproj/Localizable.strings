@@ -105,6 +105,12 @@
 "Amplifier unit" = "Amplifier unit";
 "Single unit" = "Single unit";
 "This Mac is the reference clock" = "This Mac is the reference clock";
+"Deviation under a microsecond" = "Deviation under a microsecond";
+"Synchronized" = "Synchronized";
+"High deviation" = "High deviation";
+"Locked, deviation not known" = "Locked, deviation not known";
+"Awaiting lock" = "Awaiting lock";
+"No clock source" = "No clock source";
 "This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "This Mac is the PTP grandmaster. The others follow its clock, and it follows none.";
 "No PTP master clock detected on the network." = "No PTP master clock detected on the network.";
 "Troubleshooting steps:" = "Troubleshooting steps:";

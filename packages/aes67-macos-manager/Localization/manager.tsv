@@ -96,6 +96,12 @@ Device sample rate	Freqüència del dispositiu	Frecuencia del dispositivo
 Amplifier unit	Unitat amplificadora	Unidad amplificadora
 Single unit	Unitat única	Unidad única
 This Mac is the reference clock	Aquest Mac és el rellotge de referència	Este Mac es el reloj de referencia
+Deviation under a microsecond	Desviació de menys d'un microsegon	Desviación de menos de un microsegundo
+Synchronized	Sincronitzat	Sincronizado
+High deviation	Desviació alta	Desviación alta
+Locked, deviation not known	Enganxat, desviació desconeguda	Enganchado, desviación desconocida
+Awaiting lock	Esperant que enganxi	Esperando que enganche
+No clock source	Cap font de rellotge	Ninguna fuente de reloj
 This Mac is the PTP grandmaster. The others follow its clock, and it follows none.	Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.	Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.
 No PTP master clock detected on the network.	No s'ha detectat cap rellotge mestre PTP a la xarxa.	No se ha detectado ningún reloj maestro PTP en la red.
 Troubleshooting steps:	Passos per mirar-ho:	Pasos para revisarlo:

@@ -105,6 +105,12 @@
 "Amplifier unit" = "Unitat amplificadora";
 "Single unit" = "Unitat única";
 "This Mac is the reference clock" = "Aquest Mac és el rellotge de referència";
+"Deviation under a microsecond" = "Desviació de menys d'un microsegon";
+"Synchronized" = "Sincronitzat";
+"High deviation" = "Desviació alta";
+"Locked, deviation not known" = "Enganxat, desviació desconeguda";
+"Awaiting lock" = "Esperant que enganxi";
+"No clock source" = "Cap font de rellotge";
 "This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "Aquest Mac és el grandmaster PTP. Els altres segueixen el seu rellotge, i ell no en segueix cap.";
 "No PTP master clock detected on the network." = "No s'ha detectat cap rellotge mestre PTP a la xarxa.";
 "Troubleshooting steps:" = "Passos per mirar-ho:";

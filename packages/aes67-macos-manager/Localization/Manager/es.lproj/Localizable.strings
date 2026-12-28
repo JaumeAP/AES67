@@ -105,6 +105,12 @@
 "Amplifier unit" = "Unidad amplificadora";
 "Single unit" = "Unidad única";
 "This Mac is the reference clock" = "Este Mac es el reloj de referencia";
+"Deviation under a microsecond" = "Desviación de menos de un microsegundo";
+"Synchronized" = "Sincronizado";
+"High deviation" = "Desviación alta";
+"Locked, deviation not known" = "Enganchado, desviación desconocida";
+"Awaiting lock" = "Esperando que enganche";
+"No clock source" = "Ninguna fuente de reloj";
 "This Mac is the PTP grandmaster. The others follow its clock, and it follows none." = "Este Mac es el grandmaster PTP. Los demás siguen su reloj, y él no sigue ninguno.";
 "No PTP master clock detected on the network." = "No se ha detectado ningún reloj maestro PTP en la red.";
 "Troubleshooting steps:" = "Pasos para revisarlo:";
