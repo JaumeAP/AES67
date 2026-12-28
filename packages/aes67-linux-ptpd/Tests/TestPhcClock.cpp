@@ -6,15 +6,17 @@
 // and only where there is one: AES67_TEST_PHC names an interface that has it,
 // AES67_TEST_OTHER_PHC the device of another. The kernel's netdevsim makes
 // both on any machine, and scripts/network-tests.py does so. Its clocks have
-// no external timestamps, which is how a Raspberry Pi 5 is.
+// no external timestamps, which is how a Raspberry Pi 5 is. Without the two
+// names it ends with 77, which CTest counts as skipped and not as passed.
 //
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest.h"
 
 #include "ExternalReference.h"
 #include "PhcClock.h"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <thread>
@@ -39,10 +41,6 @@ double secondsAhead(const PhcClock& clock) {
 
 TEST_CASE("The clock that is opened is the one that stamps the packets") {
     const std::string interfaceName = fromEnvironment("AES67_TEST_PHC");
-    if (interfaceName.empty()) {
-        MESSAGE("AES67_TEST_PHC is not set: nothing checked");
-        return;
-    }
     std::string error;
     PhcClock found;
     REQUIRE(found.open(interfaceName, "", error));
@@ -65,7 +63,6 @@ TEST_CASE("The clock that is opened is the one that stamps the packets") {
 
 TEST_CASE("A clock without external timestamps is refused as a reference") {
     const std::string interfaceName = fromEnvironment("AES67_TEST_PHC");
-    if (interfaceName.empty()) return;
     std::string error;
     PhcClock clock;
     REQUIRE(clock.open(interfaceName, "", error));
@@ -89,4 +86,13 @@ TEST_CASE("A clock without external timestamps is refused as a reference") {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     CHECK(secondsAhead(clock) - start == doctest::Approx(200e-6).epsilon(0.1));
     REQUIRE(pulse.setFrequency(0));
+}
+
+int main(int argc, char** argv) {
+    for (const char* name : {"AES67_TEST_PHC", "AES67_TEST_OTHER_PHC"}) {
+        if (!fromEnvironment(name).empty()) continue;
+        std::printf("%s is not set: nothing checked\n", name);
+        return 77;
+    }
+    return doctest::Context(argc, argv).run();
 }

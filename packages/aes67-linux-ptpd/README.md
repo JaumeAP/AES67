@@ -43,6 +43,16 @@ table of masters that the macOS driver of this repository uses.
   for three of its own intervals.
 - While a better one is there it is passive: no Announce, no Sync, no
   Delay_Resp. It goes on following its own reference, so that it is ready.
+- A master whose Syncs get no transmit timestamp cannot be followed, and while
+  it announces nobody takes its place. After ten such Syncs in a row, two
+  seconds with the usual options, it stops and listens for six announce
+  intervals. From then on it gives way to any master there is, a worse one too,
+  until a timestamp comes or the link has been down and up. If there is nobody
+  it tries again, for ten Syncs each time.
+- When the link comes back it joins the PTP group again, because a switch with
+  IGMP snooping has forgotten it. A switch that keeps a new link blocked for a
+  while (spanning tree without edge ports) may lose that too, and then nothing
+  is heard until the next IGMP query.
 
 For two boxes, run one of them with `--preset standby`. Priority1 is compared
 before the clock class: the standby takes over when the first box is silent,
@@ -81,8 +91,12 @@ the whole design is trying to avoid.
 What it wants on that pin is one pulse per second. A word clock is 48 kHz and
 has to be divided down first, in hardware.
 
-- The pulse is found wherever in the second it is: the clock is stepped, and
-  then slewed. It is locked after ten edges in a row inside the lock window.
+- The pulse is found wherever in the second it is: the clock is stepped until
+  it is within 2 ms, and slewed from there. Nearer than that it is never
+  stepped. It is locked after ten edges in a row inside the lock window, which
+  takes about half a minute from the start.
+- A slew that brings the clock no nearer means that its frequency is not known
+  well, and then it is measured again.
 - An edge is believed when it is a whole number of seconds from the last one.
   One that is lost, doubled or out of place moves nothing.
 - After 3.5 seconds without an edge in the window it no longer calls itself
@@ -116,7 +130,8 @@ What follows was read in the driver of the Raspberry Pi kernel
   can lose the edge that is waiting. The daemon reads it once, for its first
   timestamp, and otherwise touches it only right after an edge.
 - A step lands up to 4.7 ms short. The daemon measures by how much, and allows
-  for it the second time.
+  for it the second time. The driver also drops the frequency correction with
+  every step, so the daemon sets it again after each.
 - The driver looks for an edge every quarter of a second. Edges come late, and
   some do not come.
 - Turning the input on or off while edges arrive can hang the driver. If the
@@ -167,7 +182,7 @@ The first word is what the port is doing: `nolink`, `listening`, `master` or
 `no-followup` counts the Syncs that went out with no transmit timestamp and so
 were never followed up. It should stay at zero; a number that climbs means the
 NIC is not returning stamps and the slaves are getting nothing to correct
-against.
+against. Ten in a row end the mastership.
 
 ### The status file
 
@@ -229,8 +244,11 @@ is one of those profiles and two numbers of this package:
 
 To change it while it runs, write one of the names into the file given with
 `--preset-file` and send SIGHUP (`systemctl reload aes67-ptpd`). The lock and
-the sequence numbers are kept. A name there is not is refused in the log and
-changes nothing; an empty file, or none, means `--preset`.
+the sequence numbers are kept. An empty file, or none, means `--preset`. A name
+there is not, or a file that cannot be read, is refused in the log and changes
+nothing: at the start that leaves `--preset`, so give a standby box its preset
+on the command line too. The service has no more rights over files than any
+user: the file has to be root's, or one that everybody may read.
 
 ## The other options
 
@@ -242,7 +260,7 @@ changes nothing; an empty file, or none, means `--preset`.
 | `--phc /dev/ptpN` | only checked: it fails if that clock does not stamp the packets |
 | `--tx-timeout-ms N` | 200 unless given |
 | `--ingress-latency NS`, `--egress-latency NS` | 0 unless given |
-| `--allow-software-timestamps` | runs without a hardware clock, for seeing traffic; not a way to run a grandmaster |
+| `--allow-software-timestamps` | when the hardware clock or its timestamps cannot be had, runs with the system's clock and the kernel's; for seeing traffic, not a way to run a grandmaster |
 | `--verbose` | says each malformed message and each Sync without a stamp |
 
 ## Getting it onto the Pi without building it
@@ -320,12 +338,14 @@ on macOS and on Linux:
 `sudo scripts/network-tests.py BUILD_FOLDER` runs the daemon itself on Linux,
 in network namespaces with software timestamps: linuxptp's `ptp4l` as its
 slave and as a better and a worse master, a network that loses, delays and
-reorders, the interface and the cable down and up, a standby that takes over
-and gives back, the presets, and with `--soak SECONDS` a long run that watches
-the memory and every Announce.
+reorders, the interface and the cable down and up, also behind a switch with
+IGMP snooping, a standby that takes over and gives back, from a silent box and
+from one without transmit timestamps, the presets, and with `--soak SECONDS` a
+long run that watches the memory and every Announce. The `linux-ptpd` workflow
+runs it, without the long run.
 
 What no test here shows, because it takes the board: hardware timestamps, the
-real shortfall of a step, that the input does not hang, what the clock does
-when the carrier goes, that PTP 2.1 requests are lost as described, and the
+real shortfall of a step and that it drops the frequency, that the input does
+not hang, what the clock does when the carrier goes, that PTP 2.1 requests are lost as described, and the
 latencies. It has not run on a Compute Module 5 yet, and this README will say
 so until it has.

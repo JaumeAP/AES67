@@ -1,13 +1,13 @@
-# Compiles the Linux PTP daemon on Linux.
+# Compiles the Linux PTP daemon on Linux, and runs it.
 #
 # It is here because the machine this package is written on is a Mac, where
 # SO_TIMESTAMPING, SIOCSHWTSTAMP and /dev/ptpN do not exist: the package builds
-# its wire library and its tests there and skips the daemon, so without this
-# job the half that talks to the kernel would never be compiled by anybody
-# until it reached a Pi.
+# its platform-free half and the tests of that there and skips the daemon, so
+# without this job the half that talks to the kernel would never be compiled by
+# anybody until it reached a Pi.
 #
-# It compiles; it does not run. A grandmaster needs a NIC with a PTP hardware
-# clock and a network with slaves on it, and a runner has neither.
+# It runs with the kernel's timestamps, on networks made of namespaces: a
+# runner has no NIC with a PTP hardware clock.
 name: linux-ptpd
 
 on:
@@ -69,6 +69,13 @@ jobs:
       # a privilege none of them should have.
       - name: The grandmaster on the wire, as root
         run: sudo ctest --test-dir build --output-on-failure -L network
+
+      # The daemon against linuxptp. The kernel of a runner keeps netem, the
+      # tc actions and netdevsim in a package of its own.
+      - name: The daemon on networks of its own, as root
+        run: |
+          sudo apt-get install -y linuxptp "linux-modules-extra-$(uname -r)"
+          sudo python3 packages/aes67-linux-ptpd/scripts/network-tests.py build
 
       # The package's own gate with its analysis half: clang-tidy, cppcheck,
       # the suites under ASan and UBSan, the wire parser fuzzed, coverage.

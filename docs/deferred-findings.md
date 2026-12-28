@@ -579,8 +579,53 @@ refusing, and stop it when nothing has used it for a while. That is not enough
 for the saved streams, which are tried once, when the driver starts and no clock
 can be locked yet: the refused ones have to stay pending until the lock comes.
 
+### The election and the parsing of an Announce are written per port
+
+**Where:** `Grandmaster::elect` and `parseAnnounce`
+(`packages/aes67-linux-ptpd/src`), `PTPMaster::evaluateBMCA` and
+`PTPMaster::handleForeignAnnounce`, and `PTPSlave::handleAnnounce`
+(`packages/aes67-macos-driver/NetworkEngine/PTP`).
+
+**What happens:** the table of foreign masters and the comparison are shared,
+and what is done with them is not. Both masters listen, wait a little for a
+better one's second Announce and take over by the same rules, with the same
+constants, written twice. Three functions fill the same struct from the octets
+of an Announce. They agree today, and a change to one leaves the other behind.
+They are not quite alike: the Linux port also gives way to any master while its
+Syncs get no transmit timestamp.
+
+**Suggested fix:** a `ptpParseAnnounce` in `aes67-core`, beside
+`ptpCheckMessage`, and one pure function beside the table, given the role, how
+long the port has listened, its dataset and whether it can be followed, that
+answers what it should be.
+
+### The Linux grandmaster port does five things in one class
+
+**Where:** `Grandmaster` (`packages/aes67-linux-ptpd/src/Grandmaster.cpp`).
+
+**What happens:** the election, the return of the link, the two-step sending
+with its time limit, the requests and the log line share one set of members. The
+role changes in five places, and each clears its own part of `better_`,
+`pendingSync_`, `masters_` and what is known of the transmit timestamps. Nothing
+behaves wrongly, but a new member has to be remembered in all of them. Whether
+there is a reference is asked in every method that touches it.
+
+**Suggested fix:** the election as in the entry above, the Sync that waits for
+its timestamp in a class of its own, one function through which the role
+changes, and a reference that does nothing in place of a null pointer.
+
 ### Smaller ones in PTP
 
+- The status file of `packages/aes67-linux-ptpd` finds out whether the state has
+  changed by writing it as JSON on every turn of the loop, two thousand times a
+  second, and comparing the text (`StatusFile::update`). What counts as state is
+  where one string ends. A struct for the state with a defaulted `operator==`,
+  and one for what is measured, would be compared without text.
+- In `packages/aes67-linux-ptpd/src/main.cpp`, how often the packets cut short
+  are counted, that they are warned of once, and that the count goes into the
+  status at two places, is in the only file that no unit test reaches. A
+  `TruncationWatch::poll(now)` that says when to warn, and one function that
+  makes the status, would do.
 - In `PTPDInterface`, a slave that cannot start while a daemon with no lock is the
   source clears what the diagnostics say of that daemon until its next status,
   every five seconds. `startSlave()` should not clear while the daemon is the

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -57,6 +58,24 @@ def inside(host: str, *command: str) -> list[str]:
     return ["ip", "netns", "exec", PREFIX + host, *command]
 
 
+@contextlib.contextmanager
+def namespace(host: str) -> Iterator[None]:
+    """This thread in the network of a host. A socket stays where it was opened."""
+    with open("/proc/self/ns/net", "rb") as home, open(f"/run/netns/{PREFIX}{host}", "rb") as there:
+        os.setns(there.fileno(), os.CLONE_NEWNET)
+        try:
+            yield
+        finally:
+            os.setns(home.fileno(), os.CLONE_NEWNET)
+
+
+def raw_socket(host: str, interface: str, protocol: int = 0) -> socket.socket:
+    with namespace(host):
+        raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, protocol)
+        raw.bind((interface, 0))
+        return raw
+
+
 class Message:
     """One PTP message as it went over the bridge."""
 
@@ -81,14 +100,7 @@ class Sniffer:
 
     def __init__(self) -> None:
         self.messages: list[Message] = []
-        home = os.open("/proc/self/ns/net", os.O_RDONLY)
-        hub = os.open(f"/run/netns/{PREFIX}hub", os.O_RDONLY)
-        os.setns(hub, os.CLONE_NEWNET)
-        self.socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
-        self.socket.bind(("br0", 0))
-        os.setns(home, os.CLONE_NEWNET)
-        os.close(home)
-        os.close(hub)
+        self.socket = raw_socket("hub", "br0", socket.htons(3))
         self.socket.settimeout(0.5)
         self.running = True
         self.thread = threading.Thread(target=self._read, daemon=True)
@@ -428,6 +440,116 @@ def test_link(bench: Bench) -> str:
     return "back after both"
 
 
+def snooping_switch(bench: Bench) -> None:
+    """Turns the bridge into a switch that sends a group to its members only.
+
+    It does so once somebody asks who they are, and it is not the one who asks:
+    that is a second bridge, in host c. It asks when it starts and then not for
+    two minutes, as a real one does.
+    """
+    bench.on("c", "ip", "link", "add", "br1", "type", "bridge", "mcast_query_use_ifaddr", "1",
+             "mcast_query_response_interval", "100", "mcast_startup_query_interval", "100")
+    bench.on("c", "ip", "address", "flush", "dev", "eth0")
+    bench.on("c", "ip", "address", "add", "10.67.0.3/24", "dev", "br1")
+    bench.on("c", "ip", "link", "set", "eth0", "master", "br1")
+    bench.hub("ip", "link", "set", "br0", "type", "bridge", "mcast_snooping", "1")
+    bench.on("c", "ip", "link", "set", "br1", "up")
+    bench.on("c", "ip", "link", "set", "br1", "type", "bridge", "mcast_querier", "1")
+    time.sleep(4)
+
+
+def members(bench: Bench) -> list[str]:
+    """The ports of the bridge that have a member of the PTP group."""
+    done = subprocess.run(inside("hub", "bridge", "-json", "mdb", "show"), check=True,
+                          capture_output=True, timeout=10)
+    return [entry["port"] for table in json.loads(done.stdout) for entry in table["mdb"]
+            if entry["grp"] == "224.0.1.129"]
+
+
+def pull_the_cable(bench: Bench) -> float:
+    """Of host a, for two seconds. Returns when it was back."""
+    bench.hub("ip", "link", "set", "port-a", "down")
+    time.sleep(2)
+    check("port-a" not in members(bench), "the bridge still knows a member without a cable")
+    bench.hub("ip", "link", "set", "port-a", "up")
+    return time.monotonic()
+
+
+def delay_req(minor_version: int = 0) -> bytes:
+    return bytes((DELAY_REQ, minor_version << 4 | 2, 0, 44)) + bytes(40)
+
+
+def answers(daemon: Daemon) -> int:
+    """How many of 50 Delay_Req that host b sends to the group are answered."""
+    time.sleep(1.2)
+    before = daemon.status()["messages"]["delayResp"]
+    with namespace("b"), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as slave:
+        slave.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"eth0")
+        for _ in range(50):
+            slave.sendto(delay_req(), ("224.0.1.129", 319))
+            time.sleep(0.05)
+    time.sleep(1.2)
+    return daemon.status()["messages"]["delayResp"] - before
+
+
+def test_snooping(bench: Bench) -> str:
+    """The cable out and in again, on a switch that forgets who was behind it."""
+    snooping_switch(bench)
+    daemon = bench.daemon("a")
+    daemon.wait_for("master", 6)
+    check("port-a" in members(bench), f"members: {members(bench)}")
+    # Not ptp4l here: when its master is gone it leaves the group, the switch
+    # asks who is left, and that would do the daemon's part.
+    answered = [answers(daemon)]
+    # The kernel says twice that it is in a group, up to ten seconds apart. The
+    # second time must not come when the cable is back.
+    time.sleep(6)
+    pull_the_cable(bench)
+    daemon.wait_for("nolink", 1)
+    daemon.wait_for("master", 6)
+    answered.append(answers(daemon))
+    check(answered == [50, 50], f"{answered} of 50 answered before and after")
+
+    bench.ptp4l("b", priority1="100")
+    daemon.wait_for("passive", 15)
+    back = pull_the_cable(bench)
+    time.sleep(12)
+    ours = bench.sniffer.since(back, bench.identity("a"))
+    check(not ours, f"{len(ours)} messages with a better master there")
+    check(daemon.status()["role"] == "passive", daemon.status()["role"])
+    return f"{answered} of 50 Delay_Req answered, and nothing sent over a better master"
+
+
+def test_no_stamps(bench: Bench) -> str:
+    """The times its Syncs leave stop coming: the standby has to take over."""
+    main = bench.daemon("a")
+    standby = bench.daemon("b", "--preset", "standby")
+    main.wait_for("master", 6)
+    standby.wait_for("passive", 6)
+    time.sleep(3)
+    # The Syncs are dropped before the interface, which is where they would get
+    # their time. The Announces go on.
+    bench.on("a", "tc", "qdisc", "add", "dev", "eth0", "clsact")
+    bench.on("a", "tc", "filter", "add", "dev", "eth0", "egress", "protocol", "ip", "u32",
+             "match", "ip", "dport", "319", "0xffff", "action", "drop")
+    start = time.monotonic()
+    standby.wait_for("master", 9)
+    took = time.monotonic() - start
+    main.wait_for("passive", 4)
+    settled = time.monotonic()
+    time.sleep(15)
+    check(not bench.sniffer.since(settled + 0.2, bench.identity("a")), "it still sends")
+    check(standby.status()["role"] == "master", "the standby does not")
+
+    bench.on("a", "tc", "qdisc", "del", "dev", "eth0", "clsact")
+    pull_the_cable(bench)
+    main.wait_for("master", 6)
+    standby.wait_for("passive", 3)
+    time.sleep(3)
+    check(main.status()["role"] == "master", "it is not back")
+    return f"over in {took:.1f} s, and back with the cable"
+
+
 def test_standby(bench: Bench) -> str:
     """Two of these: the standby takes over and gives back."""
     main = bench.daemon("a")
@@ -486,6 +608,12 @@ def test_preset(bench: Bench) -> str:
     daemon.process.send_signal(signal.SIGHUP)
     time.sleep(1.5)
     check(daemon.status()["preset"] == "standby", "a wrong name was taken")
+    # Nobody writes to it: to wait for that is to stop sending.
+    preset.unlink()
+    os.mkfifo(preset)
+    daemon.process.send_signal(signal.SIGHUP)
+    time.sleep(1.5)
+    check(daemon.status()["preset"] == "standby", "a file that is none was taken for a missing one")
     for kind in (SYNC, FOLLOW_UP, ANNOUNCE):
         contiguous(bench.sniffer.since(begin, bench.identity("a")), kind)
     check(daemon.stop() == 0, "exit code")
@@ -497,24 +625,16 @@ def test_truncated(bench: Bench) -> str:
     """A request cut short by a driver, as the Compute Module 5's cuts PTP 2.1."""
     daemon = bench.daemon("a")
     daemon.wait_for("master", 6)
-    home = os.open("/proc/self/ns/net", os.O_RDONLY)
-    other = os.open(f"/run/netns/{PREFIX}b", os.O_RDONLY)
-    os.setns(other, os.CLONE_NEWNET)
-    raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
-    raw.bind(("eth0", 0))
-    os.setns(home, os.CLONE_NEWNET)
-    ptp = bytearray(44)
-    ptp[0:4] = (DELAY_REQ, 0x12, 0, 44)
     udp = struct.pack("!HHHH", 319, 319, 8 + 44, 0)
     head = bytearray(struct.pack("!BBHHHBBH4s4s", 0x45, 0, 72, 1, 0, 1, 17, 0,
                                  socket.inet_aton("10.67.0.2"), socket.inet_aton("224.0.1.129")))
     total = sum(struct.unpack("!10H", head))
     struct.pack_into("!H", head, 10, ~(total % 65535) & 0xFFFF)
-    whole = bytes.fromhex("01005e000181 020000000002 0800") + head + udp + bytes(ptp)
-    for _ in range(5):
-        raw.send(whole[:42 + 34] + whole[42 + 42:])
+    whole = bytes.fromhex("01005e000181 020000000002 0800") + head + udp + delay_req(1)
+    with raw_socket("b", "eth0") as raw:
+        for _ in range(5):
+            raw.send(whole[:42 + 34] + whole[42 + 42:])
     time.sleep(3)
-    raw.close()
     count = daemon.status()["messages"]["truncatedPackets"]
     check(count == 5, f"{count} counted")
     return "5 of 5 counted"
@@ -595,11 +715,13 @@ def network(build: Path) -> Iterator[Bench]:
     # In memory, where the daemon's status file belongs: writing it waits for the
     # disk, and the messages wait with it.
     folder = Path(tempfile.mkdtemp(prefix=PREFIX, dir="/run"))
-    bench = Bench(build, folder)
     try:
-        yield bench
+        bench = Bench(build, folder)
+        try:
+            yield bench
+        finally:
+            bench.close()
     finally:
-        bench.close()
         remove()
 
 
@@ -609,34 +731,54 @@ def remove() -> None:
             ip("netns", "del", PREFIX + host, quiet=True)
 
 
+TESTS: dict[str, Callable[[Bench], str]] = {
+    "slave": test_slave, "locked-class": test_locked_class,
+    "better": test_better_master, "worse": test_worse_master,
+    "bad-network": test_bad_network, "link": test_link, "snooping": test_snooping,
+    "no-stamps": test_no_stamps, "standby": test_standby,
+    "preset": test_preset, "truncated": test_truncated, "clocks": test_clocks,
+}
+
+
+def passes(name: str, test: Callable[[Bench], str], build: Path) -> bool:
+    try:
+        with network(build) as bench:
+            try:
+                print(f"ok    {name}: {test(bench)}", flush=True)
+            except Exception:
+                print(f"      {name}: logs in {bench.folder}", flush=True)
+                raise
+    except Failure as failure:
+        print(f"FAIL  {name}: {failure}", flush=True)
+        return False
+    # One that breaks is one that failed, and the others still run.
+    except Exception:  # noqa: BLE001
+        print(f"FAIL  {name}:\n{traceback.format_exc()}", flush=True)
+        return False
+    return True
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="The daemon against real programs.")
     parser.add_argument("build", type=Path)
     parser.add_argument("--soak", type=int, default=0, metavar="SECONDS")
-    parser.add_argument("--only", default="", metavar="NAME")
+    parser.add_argument("--only", choices=[*TESTS, "soak"])
     options = parser.parse_args()
+    tests = dict(TESTS)
+    if options.soak:
+        tests["soak"] = lambda bench: test_soak(bench, options.soak)
+    if options.only:
+        if options.only not in tests:
+            parser.error("--only soak wants --soak SECONDS")
+        tests = {options.only: tests[options.only]}
     if os.geteuid() != 0:
         print("this wants root", file=sys.stderr)
         return 2
 
-    tests: dict[str, Callable[[Bench], str]] = {
-        "slave": test_slave, "locked-class": test_locked_class,
-        "better": test_better_master, "worse": test_worse_master,
-        "bad-network": test_bad_network, "link": test_link, "standby": test_standby,
-        "preset": test_preset, "truncated": test_truncated, "clocks": test_clocks,
-    }
-    if options.soak:
-        tests["soak"] = lambda bench: test_soak(bench, options.soak)
+    build = options.build.resolve()
     failed = 0
     for name, test in tests.items():
-        if options.only not in ("", name):
-            continue
-        with network(options.build.resolve()) as bench:
-            try:
-                print(f"ok    {name}: {test(bench)}", flush=True)
-            except Failure as failure:
-                failed += 1
-                print(f"FAIL  {name}: {failure} (logs in {bench.folder})", flush=True)
+        failed += not passes(name, test, build)
     return 1 if failed else 0
 
 
