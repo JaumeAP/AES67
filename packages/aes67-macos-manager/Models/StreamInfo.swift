@@ -56,6 +56,31 @@ struct ChannelMappingInfo: Codable {
     var streamChannelOffset: UInt16 = 0
     var deviceChannelStart: UInt16
     var deviceChannelCount: UInt16
+
+    /// The last channel it takes, to be shown. As Int, because the sum of two
+    /// UInt16 less one traps when there are no channels, or too many.
+    var lastDeviceChannel: Int { Int(deviceChannelStart) + Int(deviceChannelCount) - 1 }
+    var lastStreamChannel: Int { Int(streamChannelOffset) + Int(streamChannelCount) - 1 }
+}
+
+/// What came of asking to add a stream.
+enum AddStreamResult: Equatable {
+    case success
+    case noChannels
+    case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
+    case channelLimitExceeded
+
+    /// Why a stream cannot be added to a device at `deviceRate` that has
+    /// `channelsUsed` taken, or nil when it can.
+    static func refusal(numChannels: UInt16, sampleRate: UInt32, deviceRate: Double,
+                        channelsUsed: Int) -> AddStreamResult? {
+        if numChannels == 0 { return .noChannels }
+        if sampleRate != UInt32(deviceRate) {
+            return .sampleRateMismatch(streamRate: sampleRate, deviceRate: deviceRate)
+        }
+        if channelsUsed + Int(numChannels) > 128 { return .channelLimitExceeded }
+        return nil
+    }
 }
 
 struct StreamStatistics {
@@ -194,6 +219,28 @@ struct DriverConfiguration: Codable {
     var version: String = "1.0.7"
     var streams: [StreamConfig] = []
     var mappings: [ChannelMappingInfo] = []
+
+    /// The streams of a saved list. One without channels is left out: earlier
+    /// versions could save it, there is nothing to show of it, and it would
+    /// not be added today.
+    var loadedStreams: [StreamInfo] {
+        streams.filter { $0.numChannels > 0 }.map { saved in
+            let id = UUID(uuidString: saved.id) ?? UUID()
+            return StreamInfo(
+                id: id,
+                name: saved.name,
+                description: saved.description,
+                multicastIP: saved.multicastIP,
+                port: saved.port,
+                encoding: saved.encoding,
+                sampleRate: saved.sampleRate,
+                numChannels: saved.numChannels,
+                payloadType: saved.payloadType,
+                ptpDomain: saved.ptpDomain,
+                mapping: mappings.first { $0.streamID == id }
+            )
+        }
+    }
 }
 
 struct StreamConfig: Codable {

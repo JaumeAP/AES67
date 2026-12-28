@@ -500,27 +500,35 @@ struct AddStreamStep: View {
     private func addManualStream() {
         guard let portNum = UInt16(port) else { return }
 
-        driverManager.addStream(
+        // The domain is not asked for here, so it is AES67's default.
+        let result = driverManager.addStream(
             name: streamName,
             multicastIP: multicastIP,
             port: portNum,
             numChannels: UInt16(numChannels),
             sampleRate: 48000,
-            encoding: "L24"
+            encoding: "L24",
+            ptpDomain: 0
         )
+        guard case .success = result else {
+            driverManager.explainRefusal(result, of: streamName)
+            return
+        }
 
         onNext()
     }
 
     private func addDiscoveredStream(_ stream: DiscoveredStream) {
-        driverManager.addStream(
+        let result = driverManager.addStream(
             name: stream.name,
             multicastIP: stream.multicastIP,
             port: stream.port,
             numChannels: stream.channels,
             sampleRate: stream.sampleRate,
-            encoding: "L24"
+            encoding: "L24",
+            ptpDomain: 0
         )
+        driverManager.explainRefusal(result, of: stream.name)
     }
 }
 

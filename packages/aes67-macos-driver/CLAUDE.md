@@ -251,8 +251,8 @@ Audio channel buffers (`DeviceChannelBuffers = std::array<SPSCRingBuffer<float>,
 
 #### PTP has two independent layers — don't conflate them
 
-- **`PTPClock`** (media clock recovery, AES67-2018 §8.2): correlates RTP timestamps against local time via a PLL (`PhaseLockedLoop`) to track drift between a remote source and local hardware clock. This is implemented and usable today via local-clock fallback — sufficient for single-device operation.
-- **`PTPSlave`** (network IEEE 1588 slave-only sync): full Sync/Follow_Up/Delay_Req/Delay_Resp exchange on 224.0.1.129:319/320, feeding measurements into the same PLL via `PTPDInterface`. Code is complete but **has never been run against a real grandmaster**; it auto-falls back to stub mode without root (can't bind privileged multicast ports).
+- **`PTPClock`** (one per PTP domain): production uses `getLockedTime()`, the network's time while there is a lock, which a sender's RTP timestamps are counted from, and `getDiagnostics()`, which says whether there is one. Its media clock recovery (AES67-2018 §8.2), a PLL (`PhaseLockedLoop`) over RTP timestamps, has no caller in production.
+- **`PTPSlave`** (network IEEE 1588 slave-only sync): full Sync/Follow_Up/Delay_Req/Delay_Resp exchange on 224.0.1.129:319/320. It moves no clock: it measures the offset, and `PTPDInterface` hands that to `PTPClock`. It locks once eight measurements in a row agree. It has locked to `ptp4l` but **never to a hardware grandmaster**. It needs no root on macOS; while its ports cannot be opened the driver goes on with the local clock and tries again every five seconds.
 
 #### One implementation per job
 

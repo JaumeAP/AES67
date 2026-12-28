@@ -21,7 +21,9 @@ struct SAPAnnouncement {
     std::string sessionName;         // Name of the session
     std::string multicastAddress;    // Multicast address for the stream
     int port{0};                        // Port for the stream
-    int ptpDomain{0};                   // PTP domain
+    /// The PTP domain its a=ts-refclk states, and 0 when it states none: that
+    /// is what SDPSession has then, and the domain AES67 starts from.
+    int ptpDomain{0};
 
     /// When this session was last announced. A SAP announcer repeats
     /// itself indefinitely, so an entry that stops being refreshed means

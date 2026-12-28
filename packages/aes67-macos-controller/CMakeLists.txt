@@ -32,7 +32,7 @@ endif()
 
 add_custom_target(ControllerApp ALL
     COMMAND ${CMAKE_COMMAND} -E env AES67_DRIVER_BUILD_DIR=${AES67_MACOS_DRIVER_BUILD_DIR}
-            ${CMAKE_CURRENT_SOURCE_DIR}/build.sh --force
+            ${CMAKE_CURRENT_SOURCE_DIR}/build.sh
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Building AES67 Controller (SwiftUI)"
     VERBATIM

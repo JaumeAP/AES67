@@ -129,6 +129,8 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         // would be subscribed to.
         if (!entry.sessionDescription.empty()) {
             existing.sessionDescription = entry.sessionDescription;
+            // With it, and 0 as well: that may be where the session went back to.
+            existing.ptpDomain = entry.ptpDomain;
         }
         if (SDPFields::isMeaningfulSessionName(entry.sessionName)) {
             existing.sessionName = entry.sessionName;
@@ -136,7 +138,6 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
         if (!entry.multicastAddress.empty()) existing.multicastAddress = entry.multicastAddress;
         if (entry.port != 0)                 existing.port = entry.port;
         if (!entry.sourceAddress.empty())    existing.sourceAddress = entry.sourceAddress;
-        if (entry.ptpDomain != 0)            existing.ptpDomain = entry.ptpDomain;
         return;
     }
 

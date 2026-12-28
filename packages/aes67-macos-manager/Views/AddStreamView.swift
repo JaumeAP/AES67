@@ -95,7 +95,6 @@ struct AddStreamView: View {
     @State private var ttl = 32
     @State private var ptpDomain = 0
     @State private var showMismatchAlert = false
-    @State private var pendingAddition = false
 
     let sampleRates = [44100, 48000, 88200, 96000, 176400, 192000]
     let encodings = ["L16", "L24"]
@@ -401,31 +400,16 @@ struct AddStreamView: View {
         return nil
     }
 
+    private func handleChangeDeviceSampleRate() {
+        if driverManager.changeSampleRate(to: UInt32(sampleRate), for: streamName) {
+            showMismatchAlert = false
+            addStream()
+        }
+    }
+
     private func addStream() {
         guard let portNum = UInt16(port) else { return }
 
-        // Check for sample rate mismatch before adding
-        if sampleRate != Int(driverManager.currentDeviceSampleRate) {
-            showMismatchAlert = true
-            return
-        }
-
-        // No mismatch, add directly
-        performAddStream(portNum: portNum)
-    }
-
-    private func handleChangeDeviceSampleRate() {
-        guard let portNum = UInt16(port) else { return }
-
-        // Change device sample rate
-        if driverManager.setDeviceSampleRate(Double(sampleRate)) {
-            showMismatchAlert = false
-            // Now add the stream
-            performAddStream(portNum: portNum)
-        }
-    }
-
-    private func performAddStream(portNum: UInt16) {
         let result = driverManager.addStream(
             name: streamName,
             multicastIP: multicastIP,
@@ -435,8 +419,7 @@ struct AddStreamView: View {
             encoding: encoding,
             ttl: UInt8(ttl),
             ptpDomain: ptpDomain,
-            description: streamDescription.isEmpty ? nil : streamDescription,
-            bypassSampleRateCheck: true
+            description: streamDescription.isEmpty ? nil : streamDescription
         )
 
         switch result {
@@ -444,8 +427,8 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .channelLimitExceeded:
-            break
+        case .noChannels, .channelLimitExceeded:
+            driverManager.explainRefusal(result, of: streamName)
         }
     }
 }

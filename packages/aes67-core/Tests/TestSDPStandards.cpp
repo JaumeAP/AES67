@@ -549,13 +549,60 @@ TEST_CASE("A stream only another receiver could open is still described") {
 }
 
 TEST_CASE("The lines a listing reads are those of the stream that is opened") {
-    std::string audio;
-    for (const std::string& line : SDPParser::streamLines(
-             kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n" +
-             "m=audio 5010 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n")) {
-        if (line.rfind("m=", 0) == 0) audio += line;
-    }
-    CHECK(audio == "m=audio 5010 RTP/AVP 97");
+    const std::string sdp =
+        kSessionHead + "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n" +
+        "m=audio 5010 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\n";
+    const SDPSession readable = SDPParser::parseReadable(sdp);
+    CHECK(readable.port == 5010);
+    const auto opened = SDPParser::parseString(sdp);
+    REQUIRE(opened.has_value());
+    CHECK(readable.port == opened->port);
+    CHECK(readable.connectionAddress == opened->connectionAddress);
+    CHECK(readable.sessionName == opened->sessionName);
+}
+
+TEST_CASE("What can be read of a refused description is read by the parser's rules") {
+    const std::string clock = "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56";
+    // No rtpmap for a dynamic payload type: parseString() refuses it.
+    const std::string audio = "m=audio 5006 RTP/AVP 97\r\n";
+    const std::string named = "v=0\r\ns=Odd\r\n";
+    const std::string at = "c=IN IP4 239.1.1.1/32\r\n";
+    const auto read = [](const std::string& sdp) {
+        CHECK_FALSE(SDPParser::parseString(sdp).has_value());
+        return SDPParser::parseReadable(sdp);
+    };
+
+    const SDPSession whole = read(named + at + audio + clock + ":5\r\n");
+    CHECK(whole.sessionName == "Odd");
+    CHECK(whole.connectionAddress == "239.1.1.1");
+    CHECK(whole.port == 5006);
+    CHECK(whole.ptpDomain == 5);
+
+    // The source that a filter names is part of what the lines say.
+    CHECK(read(named + at + audio + "a=source-filter: incl IN IP4 239.1.1.1 192.168.1.50\r\n")
+              .sourceAddress == "192.168.1.50");
+
+    // The media's clock replaces the session's whole (RFC 7273 sec 4), its
+    // domain too when the media's states none.
+    CHECK(read(named + at + clock + ":9\r\n" + audio + clock + "\r\n").ptpDomain == 0);
+    CHECK(read(named + at + clock + ":9\r\n" + audio).ptpDomain == 9);
+    // Only an a= line is an attribute.
+    CHECK(read(named + "i=ts-refclk:ptp=IEEE1588-2008:x:44\r\n" + at + audio).ptpDomain == 0);
+
+    // A malformed line gives nothing, not what an earlier one gave, and the
+    // lines after it are still read.
+    const SDPSession lost = read(named + at + audio + "c=IN IP4 IP4\r\n" + clock + ":5\r\n");
+    CHECK(lost.connectionAddress.empty());
+    CHECK(lost.port == 5006);
+    CHECK(lost.ptpDomain == 5);
+    CHECK(read(named + at + "m=audio 70000 RTP/AVP 97\r\n").port == 0);
+    CHECK(read(named + at + "m=audio\r\n").port == 0);
+    CHECK(read(named + at + "m=audio 5006\r\n").port == 5006);
+
+    // No audio is described, so there is no port, not the default one.
+    const SDPSession silent = read(named + at + "m=video 5006 RTP/AVP 97\r\n");
+    CHECK(silent.sessionName == "Odd");
+    CHECK(silent.port == 0);
 }
 
 TEST_CASE("Choosing among many media costs what reading them costs") {

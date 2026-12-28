@@ -25,6 +25,10 @@ struct DiscoveredSessionsView: View {
     /// window is open, exactly like the driver's half.
     @StateObject private var nmos = NmosController()
 
+    /// The session whose Add found the device at another sample rate, and its
+    /// own rate, while the user is asked what to do.
+    @State private var mismatched: (session: UnifiedSession, sampleRate: UInt32)?
+
     /// The one list: what the driver heard, plus what NMOS offered, merged on
     /// the destination the audio is on.
     private var sessions: [UnifiedSession] {
@@ -62,12 +66,27 @@ struct DiscoveredSessionsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            Divider()
-            content
-            Divider()
-            footer
+        ZStack {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                Divider()
+                content
+                Divider()
+                footer
+            }
+
+            if let mismatched {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+
+                SampleRateMismatchAlert(
+                    streamRate: mismatched.sampleRate,
+                    deviceRate: driverManager.currentDeviceSampleRate,
+                    onChangeDevice: { changeDeviceAndAdd(mismatched.session, at: mismatched.sampleRate) },
+                    onCancel: { self.mismatched = nil }
+                )
+                .shadow(radius: 20)
+            }
         }
         .frame(minWidth: 560, minHeight: 420)
         .onAppear {
@@ -160,68 +179,27 @@ struct DiscoveredSessionsView: View {
         .padding()
     }
 
-    /// Adds the session as a receive stream. Parameters come from the
-    /// announcer's own SDP where it gave them, and fall back to this
-    /// driver's own defaults where it didn't — the driver validates the
-    /// result against the active profile either way, so a session that
-    /// doesn't fit is refused with a reason rather than silently mangled.
+    /// Adds the session as a receive stream. addStream refuses what the device
+    /// has no channels or no sample rate for, and the user is told. Nothing
+    /// asks the driver or the active profile: the stream stays in the Manager
+    /// (docs/deferred-findings.md).
     private func add(_ session: UnifiedSession) {
-        let sdp = session.sdp
-        let channels = Self.intValue(in: sdp, after: "L24/48000/") ?? Self.channelsFromRtpmap(sdp) ?? 8
-        let rate = Self.sampleRateFromRtpmap(sdp) ?? UInt32(driverManager.currentDeviceSampleRate)
-        let encoding = sdp.contains("L16") ? "L16" : "L24"
-
-        // A transport file can say anything, including m=audio 70000: an
-        // unchecked UInt16() on that traps and takes the app with it.
-        guard let port = UInt16(exactly: session.port) else {
-            driverManager.showAlert(title: "Cannot add that session",
-                                    message: "Its description names port \(session.port), which "
-                                           + "is not a UDP port.")
-            return
+        do {
+            let parsed = try SDPImport.parse(session)
+            let result = driverManager.addStream(parsed)
+            if case .sampleRateMismatch(let streamRate, _) = result {
+                mismatched = (session, streamRate)
+            } else {
+                driverManager.explainRefusal(result, of: parsed.name)
+            }
+        } catch {
+            driverManager.showAlert(title: "Cannot add that session", message: error.localizedDescription)
         }
-
-        driverManager.addStream(
-            name: session.name.isEmpty ? "Discovered session" : session.name,
-            multicastIP: session.multicastAddress,
-            port: port,
-            numChannels: UInt16(channels),
-            sampleRate: rate,
-            encoding: encoding,
-            ptpDomain: session.ptpDomain,
-            description: "Discovered over \(session.routeLabel) from \(session.sourceAddress)"
-        )
     }
 
-    // MARK: - Minimal SDP field extraction
-    //
-    // Only what's needed to fill in the Add form. The driver does the real
-    // parsing (Driver/SDPParser) when the stream is created; these are
-    // best-effort reads of the announcer's rtpmap line, with defaults
-    // behind them.
-
-    /// "a=rtpmap:98 L24/48000/8" -> 8
-    private static func channelsFromRtpmap(_ sdp: String) -> Int? {
-        guard let line = sdp.split(separator: "\n").first(where: { $0.contains("rtpmap") }) else {
-            return nil
-        }
-        let parts = line.split(separator: "/")
-        guard parts.count >= 3 else { return nil }
-        return Int(parts[2].trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    /// "a=rtpmap:98 L24/48000/8" -> 48000
-    private static func sampleRateFromRtpmap(_ sdp: String) -> UInt32? {
-        guard let line = sdp.split(separator: "\n").first(where: { $0.contains("rtpmap") }) else {
-            return nil
-        }
-        let parts = line.split(separator: "/")
-        guard parts.count >= 2 else { return nil }
-        return UInt32(parts[1].trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    private static func intValue(in sdp: String, after marker: String) -> Int? {
-        guard let range = sdp.range(of: marker) else { return nil }
-        let rest = sdp[range.upperBound...].prefix(while: { $0.isNumber })
-        return Int(rest)
+    private func changeDeviceAndAdd(_ session: UnifiedSession, at sampleRate: UInt32) {
+        mismatched = nil
+        let name = session.name.isEmpty ? "that session" : session.name
+        if driverManager.changeSampleRate(to: sampleRate, for: name) { add(session) }
     }
 }

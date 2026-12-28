@@ -3,6 +3,7 @@
 AES67Manager.app/
 AES67Install.app/
 AES67Uninstall.app/
+.AES67Manager.stamp*
 ManagerAppTests
 build/
 .build/

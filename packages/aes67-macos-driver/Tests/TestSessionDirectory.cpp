@@ -313,8 +313,7 @@ TEST_CASE("Sessions whose senders chose no id are told apart by where they are")
 }
 
 TEST_CASE("An announcement reaches the directory with all it says") {
-    // Of the hand-over only, so the PTP domain is set by hand: the listener
-    // does not read it from a description yet (docs/deferred-findings.md).
+    // Of the hand-over only: what the listener reads is in TestSAPListener.cpp.
     SAPAnnouncement heard;
     heard.sessionDescription = kSdp;
     heard.sourceAddress = "192.168.1.50";
@@ -407,6 +406,26 @@ TEST_CASE("The newer description replaces the older one") {
     // a=framecount is the difference between locking and not, for the gear
     // that reads it.
     CHECK(session.sessionDescription.find("a=framecount:48") != std::string::npos);
+}
+
+TEST_CASE("The PTP domain of a session is the one its newest description has") {
+    SessionDirectory directory;
+    DiscoveredSessionEntry session = entry(kSdp, DiscoverySource::SAP);
+    session.ptpDomain = 5;
+    directory.offer(session);
+    REQUIRE(directory.sessions().front().ptpDomain == 5);
+
+    // Back to 0, which is a domain and not the lack of one.
+    directory.offer(entry(kSdpUpdated, DiscoverySource::SAP));
+    REQUIRE(directory.size() == 1);
+    CHECK(directory.sessions().front().ptpDomain == 0);
+
+    // What describes nothing says nothing of it.
+    directory.offer(session);
+    DiscoveredSessionEntry bare = entry("", DiscoverySource::RTSP);
+    bare.identity = directory.sessions().front().identity;
+    directory.offer(bare);
+    CHECK(directory.sessions().front().ptpDomain == 5);
 }
 
 TEST_CASE("A repeat keeps a session and does not take its description back") {

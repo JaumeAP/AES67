@@ -6,6 +6,15 @@ fixes it.
 
 ## Streams and clocks
 
+- **A stream added in the Manager never reaches the driver.**
+  `DriverManager.addStream` writes its list to
+  `~/Library/Application Support/AES67Driver/config.json`, and nothing in the
+  driver reads that file. The driver restores its streams from `streams.json`
+  and takes new ones over IS-05 only. So Add, an import and a dropped file show
+  a stream that nobody receives, and removing one or changing its channels does
+  nothing either. The Manager has to ask the driver, as a controller does over
+  IS-05, and show the streams that the driver has.
+
 - **Sending is paced by the host clock.** `RTPTransmitter` counts packet times
   on the host's steady clock and only its timestamp follows PTP. With the host
   50 ppm off the master and packets of 1 ms, the two are three packets apart
@@ -261,25 +270,6 @@ the session stays listed until its timeout of 300 seconds.
 **Suggested fix:** read the `o=` line that a deletion carries (RFC 2974 sec 6)
 and compare it as an announcement's.
 
-## A session heard over SAP is listed with PTP domain 0
-
-**Where:** `parseSDPInfo` in `SAPListener.cpp`, which copies the name, the
-address and the port of a parsed description and not its domain.
-
-**What happens:** a session heard over SAP only is listed with domain 0 whatever
-its description says. One described over RTSP carries its real domain.
-
-**Suggested fix:** copy `ptpDomain` there, one line, and let
-`SessionDirectory::offer` take a domain of 0 from news, so that a session can go
-back to it.
-
-**To decide first:** it changes which sessions the macOS driver accepts. The
-Manager adds a listed session with the domain of the list, so one on another
-domain than 0 would then be refused by the two profiles that fix the domain at 0
-(`CompatibilityProfile::validate`), and, where the installation requires PTP
-lock, would be silent until that domain locks (`StreamManager`) and not until
-domain 0 does. Sessions heard over RTSP are treated that way already.
-
 ## A session withdrawn over SAP stays in the directory
 
 **Where:** `SAPListener`, which takes a session off its own list on a deletion
@@ -314,9 +304,59 @@ request. The RTSP client escapes its path; this one does not.
 - `SDPWriter.cpp` writes `a=source-filter: incl IN IP4` for an IPv6 session too.
 - The linear-time case of `TestSDPStandards.cpp` measures wall-clock time in a
   suite labelled `unit` only; it belongs in one labelled `timing`.
-- `SAPListener` reads `s=`, `c=` and `m=` itself, through two functions
-  `SDPParser` exposes only for that. One function that returns what could be
-  read of a refused description would do.
+- A session known only by NMOS is listed with PTP domain 0 whatever its
+  transport file states (`SessionList.merge`, in both places where it makes an
+  entry from an NMOS candidate alone). `SDPClock.domain(in:)` reads it.
+- `SDPParser` reads the domain of `a=ts-refclk:ptp=IEEE1588-2008:` only. It takes
+  `a=clock-domain:PTPv2 <n>` without a reference clock, which our own `SDPWriter`
+  writes, and `IEEE1588-2019:<gmid>:<n>` as domain 0.
+- The first steps of the Manager (`QuickStartView.swift`) search for streams and
+  never find any: `discoveredStreams` is only ever emptied, so the list, its row
+  and `addDiscoveredStream` cannot be reached. Show the sessions that the driver
+  has heard, as `DiscoveredSessionsView` does, or take that tab out.
+- The TTL of a stream added in the Manager is lost at the next start:
+  `StreamConfig`, what `config.json` holds of each, has no field for it. It goes
+  with that file when the list comes from the driver.
+- `SDPLines.swift` and `SDPImport.swift` take addresses and numbers that the
+  driver refuses: `239.1.1.999`, `239.01.1.1`, port `+5004`, and whatever follows
+  the `/` of a port or of a TTL. Numbers have to be digits only, and an address
+  what `isInternetAddress` of `SDPFields.cpp` takes.
+- `SDPLines.swift` checks only `c=`, `m=` and `a=rtpmap`, so it also takes a
+  description that the driver refuses for having no `s=`, `v=1`, a bad `o=`,
+  `t=`, `a=ptime`, `a=framecount` or `a=source-filter`, or an address that is not
+  of the family stated. With several audios the two can choose different ones.
+- `SDPLinesTests.swift` repeats by hand the cases of `TestSDPStandards.cpp` on
+  which audio is chosen. One file of cases that both suites read would keep the
+  two readers together.
+- `SDPImport.swift` adds a session without a description as L24, 48 kHz and 2
+  channels. The one way there is a description that is not UTF-8:
+  `SetCFString` in `AES67Device.cpp` leaves it out. Refuse an empty one, and
+  give the text to the Manager whatever its encoding.
+- `StreamInfo.swift`: `refusal` looks at the sample rate before the 128 channels,
+  so the device can be asked to change its rate for a stream that does not fit.
+- `StreamInfo.swift`: nothing reaches `AddStreamResult.noChannels` any more.
+- `DiscoveredSessionsView.swift` and `StreamListView.swift` each have the question
+  about the sample rate and the second try. One view modifier that holds the
+  pending `ParsedSDPInfo` would serve both.
+- `SDPClock.swift` keeps a flag and a reset that the split of `SDPLines` into
+  session and audio makes unnecessary.
+- `SDPParser.cpp`: `readSections` gives its error through a parameter that
+  `parseReadable` throws away, and `SAPListener.cpp` reads a refused description
+  twice. One result with the session and the refusal would do.
+- `aes67-macos-manager/build.sh` compiles again for a newer `*.swift` only, not
+  when `build.sh` itself, with its flags and list of sources, is newer.
+- `build-dmg.sh`, run on its own, packs an installer older than the Manager or the
+  Controller. The `dmg` target builds them first.
+- `aes67-macos-controller/README.md` does not list `SDPLines.swift` and
+  `NoticeView.swift` among the files it compiles from the Manager, and
+  `aes67-macos-manager/README.md` does not say that the disk image needs the
+  driver built first.
+- `SDPImport.swift` puts the whole address in the text of
+  `invalidMulticastAddress`, however long. The other errors cut it at 120
+  characters.
+- `SDPImport.swift` and `SDPLines.isUsable` each have the list of what makes an
+  audio usable. One property of `SDPLines` that says the problem would serve both.
+- `SDPImport.swift`: `invalidSampleRate` carries a rate that can only be 0.
 - The `generate*` helpers are declared in `SDPParser.h` though only
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
@@ -332,13 +372,6 @@ request. The RTSP client escapes its path; this one does not.
   with one that is not.
 - The Manager installs the driver with `ditto` over the bundle that is there,
   which leaves the files that the new version no longer has.
-- `packages/aes67-macos-manager/build.sh`, as its `CMakeLists.txt` calls it,
-  leaves an app that is newer than the Swift files as it is, with the driver it
-  carries, though `VERSION.txt` or the driver changed since; `build-dmg.sh` names
-  the image by `VERSION.txt` all the same. Build a release from a clean checkout
-  or with `--force`. Comparing the driver and the daemon as well settles it.
-- `packages/aes67-macos-driver/CMakeLists.txt` reads `VERSION.txt` without naming
-  it in `CMAKE_CONFIGURE_DEPENDS`, as the Linux audio package does.
 - `SettingsView.swift` shows the Manager's own version as the driver's;
   `DriverVersion` reads the driver's.
 - `DriverManager.swift` goes on growing, and no test sees the order in which it
@@ -568,6 +601,23 @@ Core Audio restarts.
 
 **Suggested fix:** fail the start when an interface is named and has no address.
 The attempt every five seconds does the rest.
+
+### An installation that requires a PTP lock never starts the clock it waits for
+
+**Where:** `StreamManager::canCarry` and `ensurePTPClockForDomain`
+(`packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`).
+
+**What happens:** the clock of a domain is started when a stream on that domain
+is accepted, and with "require PTP lock" a stream is accepted only when that
+clock is locked. Nothing else starts it, so the refusal, "is not locked yet",
+does not end by waiting, and no first stream of any domain is ever accepted. A
+stream to send and one restored from `streams.json` are refused in the same way.
+Only one that states that it has no PTP, domain -1, gets in.
+
+**Suggested fix:** start the clock of the domain that is asked for before
+refusing, and stop it when nothing has used it for a while. That is not enough
+for the saved streams, which are tried once, when the driver starts and no clock
+can be locked yet: the refused ones have to stay pending until the lock comes.
 
 ### Smaller ones in PTP
 

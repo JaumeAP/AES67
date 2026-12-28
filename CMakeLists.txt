@@ -49,22 +49,21 @@ endif()
 
 add_subdirectory(packages/aes67-macos-driver)
 
-# The app embeds what the driver's build produced, so it is told where that
-# is: this build's binary directory for the driver, not the driver package's
-# own build/, which a root build never fills.
+# The Manager embeds what the driver's build produced and the Controller links
+# its network library, so both are told where that is: this build's binary
+# directory for the driver, not the driver package's own build/, which a root
+# build never fills.
 set(AES67_MACOS_DRIVER_BUILD_DIR "${CMAKE_BINARY_DIR}/packages/aes67-macos-driver"
     CACHE PATH "Directory holding the built driver bundle and PTP daemon" FORCE)
-add_subdirectory(packages/aes67-macos-manager)
 
 # The controller application: the crosspoint matrix and the session list, for
 # routing a plant from a machine that need not have the driver installed. It
-# links the driver's network library through a C bridge, so it is told where
-# this build put it.
-set(AES67_MACOS_CONTROLLER_DRIVER_BUILD_DIR "${CMAKE_BINARY_DIR}/packages/aes67-macos-driver"
-    CACHE PATH "Directory holding the built driver libraries for the controller" FORCE)
-set(AES67_MACOS_DRIVER_BUILD_DIR "${AES67_MACOS_CONTROLLER_DRIVER_BUILD_DIR}"
-    CACHE PATH "Directory holding the built driver bundle and PTP daemon" FORCE)
+# links the driver's network library through a C bridge.
 add_subdirectory(packages/aes67-macos-controller)
+
+# After the controller: the installer and the disk image carry both apps, and
+# this package waits for that one only when it is a target already.
+add_subdirectory(packages/aes67-macos-manager)
 
 # After the driver, because it defines aes67_core and aes67_profiles and both
 # of these guard on the targets already existing. On a Mac this gives the PTP

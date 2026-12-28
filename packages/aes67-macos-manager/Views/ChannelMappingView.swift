@@ -442,7 +442,7 @@ struct ChannelMappingView: View {
                     Text("Current Mapping:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    Text("Device Ch \(mapping.deviceChannelStart)-\(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                    Text("Device Ch \(mapping.deviceChannelStart)-\(mapping.lastDeviceChannel)")
                         .font(.system(.body, design: .monospaced))
                 }
                 .padding(8)
@@ -608,7 +608,7 @@ struct SimpleStreamRow: View {
 
                     // Mapping status
                     if let mapping = stream.mapping {
-                        Label("Ch \(mapping.deviceChannelStart + 1)-\(mapping.deviceChannelStart + mapping.deviceChannelCount)",
+                        Label("Ch \(Int(mapping.deviceChannelStart) + 1)-\(mapping.lastDeviceChannel + 1)",
                               systemImage: "checkmark.circle.fill")
                             .font(.caption)
                             .foregroundColor(.green)
@@ -721,7 +721,7 @@ struct StreamMappingRow: View {
                     .lineLimit(1)
 
                 if let mapping = stream.mapping {
-                    Text("Ch \(mapping.deviceChannelStart)-\(mapping.deviceChannelStart + mapping.deviceChannelCount - 1)")
+                    Text("Ch \(mapping.deviceChannelStart)-\(mapping.lastDeviceChannel)")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {

@@ -12,21 +12,10 @@ set -e
 
 cd "$(dirname "$0")"
 
-FORCE=0
-if [ "$1" = "--force" ]; then
-    FORCE=1
-fi
-
 CONTROLLER_APP=../aes67-macos-controller/AES67Controller.app
 
-BINARY="AES67Install.app/Contents/MacOS/AES67Install"
-if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ]; then
-    CHANGED=$(find Installer Uninstaller Models/PrivilegedScript.swift -name '*.swift' -newer "$BINARY" 2>/dev/null)
-    if [ -z "$CHANGED" ]; then
-        echo "AES67 Install: Up to date"
-        exit 0
-    fi
-fi
+mkdir -p AES67Install.app/Contents/MacOS
+mkdir -p AES67Install.app/Contents/Resources
 
 echo "Building AES67 Install..."
 
@@ -43,20 +32,18 @@ swiftc -o AES67Install \
   Installer/InstallerView.swift \
   Installer/AES67InstallApp.swift
 
-echo "Creating app bundle..."
-mkdir -p AES67Install.app/Contents/MacOS
-mkdir -p AES67Install.app/Contents/Resources
 mv AES67Install AES67Install.app/Contents/MacOS/
+
 cp Resources/InstallInfo.plist AES67Install.app/Contents/Info.plist
 cp Resources/AES67Install.icns AES67Install.app/Contents/Resources/
 
 # What it installs, carried inside it. Missing is a warning and not a failure:
 # the installer still builds, and says which tick will not be able to do
-# anything.
+# anything. The one of an earlier build does not stay in its place.
 for app in AES67Manager.app "$CONTROLLER_APP"; do
     name="$(basename "$app")"
+    rm -rf "AES67Install.app/Contents/Resources/$name"
     if [ -d "$app" ]; then
-        rm -rf "AES67Install.app/Contents/Resources/$name"
         ditto "$app" "AES67Install.app/Contents/Resources/$name"
     else
         echo "WARNING: $app not found — the installer will carry no $name."
