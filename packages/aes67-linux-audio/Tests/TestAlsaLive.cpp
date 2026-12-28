@@ -379,7 +379,7 @@ void checkInterruptions(const Diary& diary, const StallRecorder& stalls, double 
             continue;
         }
         FAIL_CHECK("interrupted without a stall: " << one.what << ", " << one.at - from
-                                                   << " s after the start of the part");
+                                                   << " s after the nominal part began");
     }
     if (caused > 0) std::cout << "interrupted by stalls: " << caused << std::endl;
 }
@@ -391,6 +391,11 @@ void checkInterruptions(const Diary& diary, const StallRecorder& stalls, double 
 /// that jumped, or for a machine that stood still: a gliding tone is a little
 /// off any sine.
 constexpr double kWhole = -45.0;
+
+/// A stream that started again turns its loop quick, which then follows what a
+/// machine that stands still does to the level. The drift it has found is judged
+/// when that is at least this long ago.
+constexpr double kDriftSettles = 60.0;
 
 /// How much of a part has to be away from stalls for the part to be judged.
 constexpr double kLeastJudged = 0.5;
@@ -493,13 +498,14 @@ TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulle
         double sender;    ///< the drift found, in ppm
         double receiver;
         double expected;  ///< of the sender; the receiver's is the opposite
+        double ended;
     };
     std::vector<Part> parts;
     const auto record = [&](const std::string& name, double length, double expected) {
         const size_t from = recorder.frames();
         rig.run(length);
         parts.push_back({name, from, recorder.frames(), rig.sender().driftPpm,
-                         rig.receiver().driftPpm, expected});
+                         rig.receiver().driftPpm, expected, secondsNow()});
     };
     const double cpu = processSeconds();
     const double began = secondsNow();
@@ -529,6 +535,14 @@ TEST_CASE("A tone in is the same tone out, for minutes and with the clocks pulle
                   << " ppm, by the receiver " << part.receiver << std::endl;
         checkTones(recorder, stalls, part.from, part.to, part.name);
         if (part.expected == 0.0 || shifted < 180.0) continue;
+        const auto interruptions = rig.interruptions.all();
+        const bool settled =
+            std::none_of(interruptions.begin(), interruptions.end(), [&](const auto& one) {
+                return one.at > part.ended - kDriftSettles && one.at < part.ended;
+            });
+        CHECK_MESSAGE(settled, part.name << ": the drift is not judged, a stream was "
+                                         << "interrupted in the last minute");
+        if (!settled) continue;
         // Three times what is left in simulated time.
         CHECK(std::abs(part.sender - part.expected) < 30.0);
         CHECK(std::abs(part.receiver + part.expected) < 30.0);
