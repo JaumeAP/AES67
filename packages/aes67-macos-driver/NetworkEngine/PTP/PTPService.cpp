@@ -331,18 +331,6 @@ uint8_t PTPServiceClient::getClockClass() const {
     return haveStatus_ ? status_.clockClass : 255;
 }
 
-std::string PTPServiceClient::getGrandmasterID() const {
-    std::lock_guard<std::mutex> lock(statusMutex_);
-    if (!haveStatus_) return "";
-    char text[32];
-    (void)std::snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x:%02x:%02x",
-                  status_.grandmasterIdentity[0], status_.grandmasterIdentity[1],
-                  status_.grandmasterIdentity[2], status_.grandmasterIdentity[3],
-                  status_.grandmasterIdentity[4], status_.grandmasterIdentity[5],
-                  status_.grandmasterIdentity[6], status_.grandmasterIdentity[7]);
-    return text;
-}
-
 bool PTPServiceClient::lastStatus(PTPServiceStatus* out) const {
     std::lock_guard<std::mutex> lock(statusMutex_);
     if (!haveStatus_ || out == nullptr) return false;

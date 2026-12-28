@@ -122,7 +122,7 @@ notes, on macOS 26:
 **What has NOT been tested:**
 
 - TX path (sending audio to AES67 devices) — code written but not verified with real hardware
-- PTP synchronization with any real network clock source — the PTP slave code has been written but never run against a real grandmaster
+- PTP synchronization with a hardware network clock source — the PTP slave has locked to `ptp4l`, but has never been tested against a hardware PTP grandmaster
 - The configurable jitter buffer under varied network jitter conditions
 - Long-term stability under real workloads
 - Multi-device synchronisation
@@ -173,7 +173,7 @@ AES67Driver/
 │   │   └── LockFreeCircularJitterBuffer
 │   ├── PTP/
 │   │   ├── PTPClock         # Media clock recovery (AES67 Section 8.2)
-│   │   ├── PTPSlave         # IEEE 1588 slave-only (written, untested)
+│   │   ├── PTPSlave         # IEEE 1588 slave-only (software grandmasters only)
 │   │   ├── PhaseLockedLoop  # Audio clock drift tracking
 │   │   ├── PTPDInterface    # PTP interface (stub fallback available)
 │   ├── StreamManager        # RX/TX stream lifecycle, IO-gated start/stop
@@ -213,7 +213,7 @@ These describe what the code is written to target, not what has been verified wi
 | IO Lifecycle | RTP threads start/stop with Core Audio IO | Implemented, verified in DAW |
 | RT-Safe Boundary | Compile-time separation of RT/non-RT paths | Implemented |
 | Media Clock Recovery | RTP↔time correlation, PLL, drift tracking | Implemented, uses local clock fallback |
-| PTP Network Sync | IEEE 1588 slave-only (PTPSlave) | Code written, never tested against real grandmaster |
+| PTP Network Sync | IEEE 1588 slave-only (PTPSlave) | Has locked to `ptp4l`, never tested against a hardware PTP grandmaster |
 | Stream Persistence | JSON config in /Library/Application Support/ | Implemented, survives reboot |
 | Interface Config | Name ("en0"), IP, or auto-detect | **Implemented** |
 | Driver Transport | AudioServerPlugIn | Loads into coreaudiod |

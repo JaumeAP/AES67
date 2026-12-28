@@ -159,6 +159,7 @@ if(AES67_CORE_TESTS)
 
     # The ring buffer has two suites: what it does, and what it does under two
     # threads and a clock. The second is labelled for what it is, so a consumer
-    # that wants only the deterministic ones can exclude it.
-    set_tests_properties(RingBufferTiming PROPERTIES LABELS "unit;timing")
+    # that wants only the deterministic ones can exclude it. The locked offset
+    # has one suite, and its last case is of that kind.
+    set_tests_properties(RingBufferTiming PTPLockedOffset PROPERTIES LABELS "unit;timing")
 endif()

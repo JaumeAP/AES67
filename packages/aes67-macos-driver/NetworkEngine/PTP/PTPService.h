@@ -93,7 +93,6 @@ public:
     int64_t getPathDelayNs() const;
     double getFrequencyDriftPpb() const;
     uint8_t getClockClass() const;
-    std::string getGrandmasterID() const;
 
     // Copy of the last status, whether fresh or not, with `valid` false when
     // nothing has ever arrived.

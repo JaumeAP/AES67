@@ -78,10 +78,10 @@ TEST_CASE("A Published Status Reaches The Reader") {
     CHECK(client.getPathDelayNs() == 54321);
     CHECK(client.getClockClass() == 6);
     CHECK(client.getFrequencyDriftPpb() == doctest::Approx(17.5));
-    CHECK(client.getGrandmasterID() == "01:02:03:04:05:06:07:08");
 
     PTPServiceStatus copy;
     CHECK(client.lastStatus(&copy));
+    for (int i = 0; i < 8; ++i) CHECK(copy.grandmasterIdentity[i] == i + 1);
     CHECK(copy.sequence > 0);
     CHECK(copy.length == sizeof(PTPServiceStatus));
 
