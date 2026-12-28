@@ -113,8 +113,13 @@ uint64_t untilFirstDelayReq(PTPSlave& slave) {
 /// A station of the segment that is neither our master nor our slave.
 class Station {
 public:
-    explicit Station(uint16_t eventPort)
-        : eventPort_(eventPort), socket_(::socket(AF_INET, SOCK_DGRAM, 0)) {
+    enum class Hears { General, Event };
+
+    explicit Station(uint16_t eventPort, const char* group = "224.0.1.129",
+                     Hears hears = Hears::General)
+        : eventPort_(eventPort),
+          group_(::inet_addr(group)),
+          socket_(::socket(AF_INET, SOCK_DGRAM, 0)) {
         REQUIRE(socket_ >= 0);
         const int on = 1;
         ::setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
@@ -122,15 +127,16 @@ public:
         struct timeval wait {0, 100000};
         ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
 
-        // Bound to the general port: what it listens for is there.
+        // Bound to one of the two ports: what it listens for is there.
         struct sockaddr_in local {};
         local.sin_family = AF_INET;
         local.sin_addr.s_addr = htonl(INADDR_ANY);
-        local.sin_port = htons(static_cast<uint16_t>(eventPort + 1));
+        local.sin_port =
+            htons(static_cast<uint16_t>(hears == Hears::Event ? eventPort : eventPort + 1));
         REQUIRE(::bind(socket_, reinterpret_cast<struct sockaddr*>(&local), sizeof(local)) == 0);
 
         struct ip_mreq join {};
-        join.imr_multiaddr.s_addr = ::inet_addr("224.0.1.129");
+        join.imr_multiaddr.s_addr = group_;
         join.imr_interface.s_addr = ::inet_addr("127.0.0.1");
         REQUIRE(::setsockopt(socket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &join, sizeof(join)) == 0);
         ::setsockopt(socket_, IPPROTO_IP, IP_MULTICAST_IF, &join.imr_interface,
@@ -143,15 +149,15 @@ public:
     void send(const Message& m, bool event) {
         struct sockaddr_in to {};
         to.sin_family = AF_INET;
-        to.sin_addr.s_addr = ::inet_addr("224.0.1.129");
+        to.sin_addr.s_addr = group_;
         to.sin_port = htons(static_cast<uint16_t>(event ? eventPort_ : eventPort_ + 1));
         REQUIRE(::sendto(socket_, m.data(), m.size(), 0,
                          reinterpret_cast<struct sockaddr*>(&to), sizeof(to)) ==
                 static_cast<ssize_t>(m.size()));
     }
 
-    /// The next general message of that type on the segment, or nothing within
-    /// the time given.
+    /// The next message of that type on the port it hears, or nothing within the
+    /// time given.
     Message next(PTPMessageType type, int milliseconds) {
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
@@ -167,6 +173,7 @@ public:
 
 private:
     uint16_t eventPort_;
+    in_addr_t group_;
     int socket_;
 };
 
@@ -374,6 +381,37 @@ TEST_CASE("The master returns the request's correctionField") {
     CHECK(Message(response.begin() + 8, response.begin() + 16) ==
           Message(request.begin() + 8, request.begin() + 16));
     master.stop();
+}
+
+TEST_CASE("The answer to a Pdelay_Req returns its correctionField once") {
+    // sec 11.4.3. The requester takes the corrections of both answers off, so
+    // it is in the Follow_Up and the Pdelay_Resp has none.
+    PTPSlaveConfig config = slaveOn(10479);
+    config.delayMechanism = DelayMechanism::PeerToPeer;
+    config.multicastLoopback = true;
+    PTPSlave slave(config);
+    Station event(config.eventPort, "224.0.0.107", Station::Hears::Event);
+    Station general(config.eventPort, "224.0.0.107");
+    REQUIRE(slave.start());
+
+    // -2.5 ns, to see the sign and the fraction travel.
+    Message request = commonHeader(2, 54, 5, 41, kStranger);
+    for (size_t i = 8; i < 13; ++i) request[i] = 0xFF;
+    request[13] = 0xFD;
+    request[14] = 0x80;
+    event.send(request, true);
+
+    const Message response = event.next(PTPMessageType::Pdelay_Resp, 5000);
+    REQUIRE(response.size() == 54);
+    CHECK(response[31] == 41);
+    CHECK(Message(response.begin() + 8, response.begin() + 16) == Message(8, 0));
+    const Message followUp = general.next(PTPMessageType::Pdelay_Resp_FU, 5000);
+    REQUIRE(followUp.size() == 54);
+    CHECK(followUp[31] == 41);
+    CHECK(followUp[51] == kStranger[7]);
+    CHECK(Message(followUp.begin() + 8, followUp.begin() + 16) ==
+          Message(request.begin() + 8, request.begin() + 16));
+    slave.stop();
 }
 
 TEST_CASE("A master whose wait fails for a while hears again afterwards") {

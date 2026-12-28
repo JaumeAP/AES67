@@ -743,6 +743,11 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     BuildPeerHeader(followUp, PTPMessageType::Pdelay_Resp_FU, sizeof(followUp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
                     request.sequenceId, false);
+    // The request's correctionField comes back (sec 11.4.3): it is what the
+    // transparent clocks on its way here measured, and the requester has no
+    // other way to learn it. In this one of the two answers only, because the
+    // requester takes the sum of both.
+    ptpWriteCorrectionField(followUp, request.correctionField);
     WriteTimestamp(followUp, kTimestampOffset, t3);
     WritePortIdentity(followUp, kRequestingPortOffset,
                       request.sourcePortIdentity);
