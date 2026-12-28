@@ -239,6 +239,43 @@ TEST_CASE("A step that looks like a queue is told at the eighth") {
     CHECK(tracker.locked());
 }
 
+TEST_CASE("With Syncs far apart the first one left out is a doubt already") {
+    // Three would be 1.5 s at two a second, and 3 s at one.
+    struct Kind {
+        int64_t interval;
+        int doubtAt;
+    };
+    for (const Kind kind : {Kind{kSecond / 8, 3}, Kind{199 * kMs, 3}, Kind{200 * kMs, 1},
+                            Kind{kSecond / 2, 1}, Kind{kSecond, 1}, Kind{2 * kSecond, 1}}) {
+        CAPTURE(kind.interval);
+        PTPOffsetTracker tracker;
+        Clocks clocks{-37 * kSecond, 100.0, kind.interval};
+        // Not locked yet, there is nothing to doubt.
+        for (int i = 0; i < 6; ++i) clocks.next(tracker);
+        CHECK(clocks.next(tracker, 5 * kMs) == Outcome::LeftOut);
+        CHECK_FALSE(tracker.inDoubt());
+        REQUIRE(untilLocked(tracker, clocks) > 0);
+        CHECK_FALSE(tracker.inDoubt());
+
+        clocks.offset += 5 * kMs;
+        for (int i = 1; i <= 7; ++i) {
+            CHECK(clocks.next(tracker) == Outcome::LeftOut);
+            CHECK(tracker.locked());
+            CHECK(tracker.inDoubt() == (i >= kind.doubtAt));
+        }
+        CHECK(clocks.next(tracker) == Outcome::Restarted);
+        CHECK_FALSE(tracker.inDoubt());
+
+        // One that was only late: the next that is not ends the doubt.
+        REQUIRE(untilLocked(tracker, clocks) > 0);
+        CHECK(clocks.next(tracker, 5 * kMs) == Outcome::LeftOut);
+        CHECK(tracker.inDoubt() == (kind.doubtAt == 1));
+        CHECK(clocks.next(tracker) == Outcome::Agreed);
+        CHECK_FALSE(tracker.inDoubt());
+        CHECK(tracker.locked());
+    }
+}
+
 TEST_CASE("Three late in a row are a step only while there is no lock to lose") {
     PTPOffsetTracker locked;
     Clocks a{-37 * kSecond};
@@ -328,6 +365,29 @@ TEST_CASE("Far between, Syncs lose the lock to neither the drift nor the queues"
             }
         }
     }
+}
+
+TEST_CASE("The rate the clocks had does not cost the lock once they have another") {
+    // The frequency of one of them is corrected, behind the same master, with
+    // 0.5 ms of queues and one Sync a second.
+    Lateness late;
+    int locked = 0;
+    constexpr int kRuns = 100;
+    constexpr int kAfter = 600;
+    for (int run = 0; run < kRuns; ++run) {
+        PTPOffsetTracker tracker;
+        Clocks clocks{-37 * kSecond, 500.0, kSecond};
+        for (int i = 0; i < 1000; ++i) clocks.next(tracker, late.queue(500.0 * kUs));
+        clocks.offset = clocks.truth();
+        clocks.elapsed = 0;
+        clocks.ppm = 0.0;
+        for (int i = 0; i < kAfter; ++i) {
+            clocks.next(tracker, late.queue(500.0 * kUs));
+            locked += tracker.locked() ? 1 : 0;
+        }
+    }
+    // 94 % with a mean that keeps the old one until it has forgotten it.
+    CHECK(static_cast<double>(locked) / (kRuns * kAfter) >= 0.97);
 }
 
 TEST_CASE("A first measurement that was wrong does not hold it up") {

@@ -28,9 +28,10 @@
 //     are a step only when there have been kLoseAfter of them. The same goes
 //     for early ones that the line's own error explains, which on a line
 //     without jitter are none.
-//   - From the third of those until it is settled the offset is in doubt. The
-//     lock stays, as nothing says yet that it is wrong, and whoever would act
-//     on a change of the offset waits.
+//   - From the third of those until it is settled the offset is in doubt, and
+//     from the first when Syncs are kFarApartNs apart or more: there a third is
+//     seconds away. The lock stays, as nothing says yet that it is wrong, and
+//     whoever would act on a change of the offset waits.
 //
 // Freestanding: no clock, no lock, no allocation. One thread at a time.
 //
@@ -107,7 +108,7 @@ public:
             line_.add(timeNs, offsetNs);
             elsewhere_.clear();
             learnRate();
-            count(line_.count() < kWindow || line_.leastSlope() <= kMaxRate);
+            count(line_.count() < kWindow || std::abs(line_.slopeNear(0.0)) <= kMaxRate);
             return Outcome::Agreed;
         }
 
@@ -139,9 +140,13 @@ public:
 
     /// Locked, and the last kStepAfter or more agree with each other on another
     /// offset: all held up, or a clock was set. Until it is known which, the
-    /// offset is not one to correct anything by.
+    /// offset is not one to correct anything by. With Syncs far apart the last
+    /// one is enough: a late one costs whoever waits a Sync or two, and
+    /// waiting for the third would take longer than they allow
+    /// (SenderTimestamp.h).
     bool inDoubt() const {
-        return locked() && elsewhere_.count() >= static_cast<size_t>(kStepAfter);
+        return locked() &&
+               elsewhere_.count() >= static_cast<size_t>(line_.farApart() ? 1 : kStepAfter);
     }
 
     /// The filtered offset at the last measurement that agreed; 0 before any.
@@ -166,8 +171,13 @@ private:
         void clear() { *this = Line{}; }
         size_t count() const { return count_; }
         double slope() const { return slope_; }
-        /// The least the slope can be, either way, allowing for its error.
-        double leastSlope() const { return std::max(0.0, std::abs(slope_) - kErrors * slopeError_); }
+        /// Of the slopes the line can have, allowing for its error, the one
+        /// closest to `rate`.
+        double slopeNear(double rate) const {
+            return std::clamp(rate, slope_ - kErrors * slopeError_, slope_ + kErrors * slopeError_);
+        }
+        /// Whether its Syncs are kFarApartNs apart or more.
+        bool farApart() const { return spacingNs_ >= kFarApartNs; }
         double deviation() const { return deviation_; }
         /// The standard error of where the line is at `timeNs`, which grows
         /// with the distance from the middle of its points.
@@ -206,10 +216,8 @@ private:
             // tilts the line, and an end of it drawn out by that tilt leaves the
             // measurements it has to agree with.
             // Of those, the one closest to the usual rate, or to none.
-            const double wanted = spacingNs_ >= kFarApartNs ? usualRate : 0.0;
-            const double error = kErrors * slopeError_;
-            const double slope = std::clamp(std::clamp(wanted, slope_ - error, slope_ + error),
-                                            -kMaxRate, kMaxRate);
+            const double slope =
+                std::clamp(slopeNear(farApart() ? usualRate : 0.0), -kMaxRate, kMaxRate);
             return static_cast<double>(dv) - fitted_ - slope * static_cast<double>(dt);
         }
 
@@ -295,8 +303,15 @@ private:
     /// The mean of the slopes of all full lines, until there are kRateMemory of
     /// them, and then one that forgets. A step leaves it as it is: a clock that
     /// was set runs on the same crystal.
+    ///
+    /// A rate the line rules out is not remembered: a clock whose frequency was
+    /// corrected has another one from then on, and the mean would hold on to
+    /// the old one for kRateMemory lines. With 0.5 ms of queues that is 4 % of
+    /// the lock in the ten minutes after a change of 500 ppm at one Sync a
+    /// second; while the rate stays it costs less than 0.1 %, and 2 % with 1 ms.
     void learnRate() {
         if (line_.count() < kWindow) return;
+        usualRate_ = std::clamp(line_.slopeNear(usualRate_), -kMaxRate, kMaxRate);
         if (ratesSeen_ < kRateMemory) ++ratesSeen_;
         usualRate_ += (std::clamp(line_.slope(), -kMaxRate, kMaxRate) - usualRate_) / ratesSeen_;
     }
