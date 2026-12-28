@@ -137,7 +137,12 @@ bool sounds(const std::vector<float>& signal) {
 
 }  // namespace
 
-TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrupts it") {
+/// Simulated minutes or hours in one thread. The thread sanitizer has nothing to
+/// find there and takes half an hour over it, so CMakeLists.txt leaves them out
+/// of its build and of no other.
+const doctest::test_suite kLong("simulated-long");
+
+TEST_CASE("Ten minutes at 100 ppm: the sine comes out whole and nothing interrupts it" * kLong) {
     for (const double ppm : {100.0, -100.0}) {
         auto rings = makeRings();
         const CardFormat card = cardOf(48000, 4, 256);
@@ -394,7 +399,7 @@ TEST_CASE("There is room for a stream on every channel a card can have") {
     CHECK(slots.add(&oneMore));
 }
 
-TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm") {
+TEST_CASE("What the card captures is sent whole, ten minutes at 100 ppm" * kLong) {
     for (const double ppm : {100.0, -100.0}) {
         auto rings = makeRings();
         Transmitter transmitter{*rings, 8, 2, 48, ppm};
@@ -591,7 +596,7 @@ void wholeGrid(size_t packet, unsigned cardRate) {
 
 }  // namespace
 
-TEST_CASE("A clock that steps 200 ppm interrupts nothing") {
+TEST_CASE("A clock that steps 200 ppm interrupts nothing" * kLong) {
     // Out of the grid below: the short rings, the long packets, a level that
     // stands half a packet high for minutes, and rates that are not the card's.
     checkStep(6, 64, 100.0, kLateness[2]);
@@ -634,7 +639,7 @@ double longestStart(const Conditions& with) {
 
 }  // namespace
 
-TEST_CASE("Every stream that is not refused starts within a bounded time, and goes on") {
+TEST_CASE("Every stream that is not refused starts within a bounded time, and goes on" * kLong) {
     int refused = 0;
     for (const unsigned rate : kStreamRates) {
         for (const unsigned cardRate : kCardRates) {
@@ -754,7 +759,7 @@ TEST_CASE("The start, look by look") {
     }
 }
 
-TEST_CASE("THD+N with the loop at work, by packet, drift and how late the thread wakes") {
+TEST_CASE("THD+N with the loop at work, by packet, drift and how late the thread wakes" * kLong) {
     // The worst tenth of a second of the eleventh and twelfth minute, as in the
     // README. Two, because at 3 ppm the level steps every 111 seconds only.
     struct Case {
@@ -775,7 +780,7 @@ TEST_CASE("THD+N with the loop at work, by packet, drift and how late the thread
     }
 }
 
-TEST_CASE("A period that is nearly a number of packets does not keep the loop quick") {
+TEST_CASE("A period that is nearly a number of packets does not keep the loop quick" * kLong) {
     // The level is a sawtooth of nearly a packet then, seconds long, which is
     // not the drift of a clock: with only what the two have exactly in common,
     // 0.2 frames, it was -62 dB for the first of these and -86 for the second.

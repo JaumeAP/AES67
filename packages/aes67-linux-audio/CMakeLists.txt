@@ -153,7 +153,7 @@ if(BUILD_TESTS)
             target_include_directories(TestAudiod${suite} PRIVATE Tests ../aes67-core/Tests)
             target_link_libraries(TestAudiod${suite} PRIVATE ${library} doctest_headers)
             target_compile_options(TestAudiod${suite} PRIVATE -Wall -Wextra)
-            add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite})
+            add_test(NAME Audiod.${suite} COMMAND TestAudiod${suite} ${ARGN})
             # They take seconds, but the simulated hours of audio take many
             # minutes under a sanitizer.
             set_tests_properties(Audiod.${suite} PROPERTIES LABELS ${label} TIMEOUT 1800)
@@ -161,9 +161,14 @@ if(BUILD_TESTS)
 
         # On its library alone, which has to do without the rest.
         add_audiod_test(Resampler unit aes67_resampler)
-        foreach(suite SampleFormat RateLoop Streams Settings DescriptionSource Status)
+        foreach(suite SampleFormat RateLoop Settings DescriptionSource Status)
             add_audiod_test(${suite} unit aes67_linux_audio)
         endforeach()
+        set(left_out)
+        if(AES67_SANITIZE MATCHES "thread")
+            set(left_out -tse=simulated-long)
+        endif()
+        add_audiod_test(Streams unit aes67_linux_audio ${left_out})
         target_compile_definitions(TestAudiodSettings PRIVATE
             AES67_EXAMPLE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/examples/aes67-audiod.json")
         # Real sockets, over the loopback. On Linux it carries multicast after
