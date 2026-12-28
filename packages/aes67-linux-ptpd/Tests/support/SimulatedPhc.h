@@ -151,8 +151,8 @@ private:
     void mainEdge() {
         lastIdealEdge_ = static_cast<double>(now_) - edgeJitter_;
         ideal_ += periodNs;
-        std::normal_distribution<double> jitter(0, jitterNs);
-        edgeJitter_ = jitterNs > 0 ? jitter(random_) : 0;
+        // Not made with a deviation of zero, which the standard does not allow.
+        edgeJitter_ = jitterNs > 0 ? std::normal_distribution<double>(0, jitterNs)(random_) : 0;
         edgeJitter_ += static_cast<double>(displaceNextNs);
         displaceNextNs = 0;
         edgeAt_ = static_cast<int64_t>(ideal_ + edgeJitter_);

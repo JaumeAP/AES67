@@ -50,11 +50,13 @@ struct Bench {
     }
 
     void run(int64_t ms) {
-        for (int64_t i = 0; i < ms && running; ++i) {
-            ++net.nowMs;
-            clock.nowNs += 1000000;
-            running = port.tick(at(net.nowMs), error);
-        }
+        for (int64_t i = 0; i < ms && running; ++i) tick(1);
+    }
+
+    void tick(int64_t ms) {
+        net.nowMs += ms;
+        clock.nowNs += static_cast<uint64_t>(ms) * 1000000;
+        running = port.tick(at(net.nowMs), error);
     }
 };
 
@@ -148,13 +150,14 @@ struct Pair {
     int bothMs = 0;    ///< of the last run(), with two masters
     int nobodyMs = 0;  ///< and with none
 
-    void run(int64_t ms, bool mainAlive = true) {
+    /// `tickMs` is how often each is called: longer for hours of nothing.
+    void run(int64_t ms, bool mainAlive = true, int tickMs = 1) {
         bothMs = nobodyMs = 0;
-        for (int64_t i = 0; i < ms; ++i) {
+        for (int64_t i = 0; i < ms; i += tickMs) {
             const size_t fromMain = main.net.sent.size();
             const size_t fromStandby = standby.net.sent.size();
-            if (mainAlive) main.run(1);
-            standby.run(1);
+            if (mainAlive) main.tick(tickMs);
+            standby.tick(tickMs);
             for (size_t j = fromMain; j < main.net.sent.size(); ++j) {
                 standby.net.deliver(Channel::General, main.net.sent[j].bytes);
             }
@@ -163,8 +166,8 @@ struct Pair {
             }
             const bool mainSends = mainAlive && main.port.role() == PortRole::Master;
             const bool standbySends = standby.port.role() == PortRole::Master;
-            bothMs += mainSends && standbySends ? 1 : 0;
-            nobodyMs += !mainSends && !standbySends ? 1 : 0;
+            bothMs += mainSends && standbySends ? tickMs : 0;
+            nobodyMs += !mainSends && !standbySends ? tickMs : 0;
         }
     }
 
@@ -649,7 +652,7 @@ TEST_CASE("A main box that lost its timestamps for a moment takes its place back
     CHECK(boxes.main.port.role() == PortRole::Master);
     CHECK(boxes.standby.port.role() == PortRole::Passive);
     CHECK(boxes.bothMs <= 1002);
-    boxes.run(600000);
+    boxes.run(600000, true, 25);
     CHECK(boxes.nobodyMs == 0);
     CHECK(boxes.bothMs == 0);
 
@@ -673,8 +676,8 @@ TEST_CASE("A main box whose timestamps are gone for good tries ever less often")
     while (tries.size() < 8) {
         int64_t waited = 8000;  // the 10 s from the start of the last, less its 2 s
         while (boxes.main.port.role() != PortRole::Master) {
-            boxes.run(1);
-            ++waited;
+            boxes.run(25, true, 25);
+            waited += 25;
             REQUIRE(waited < 3700000);
         }
         tries.push_back((waited + 30000) / 60000);
@@ -688,7 +691,7 @@ TEST_CASE("A main box whose timestamps are gone for good tries ever less often")
 
     // With its stamps again it does not need more than the longest.
     boxes.main.net.stamps = true;
-    boxes.run(3600000);
+    boxes.run(3600000, true, 25);
     CHECK(boxes.main.port.role() == PortRole::Master);
     CHECK_FALSE(boxes.main.port.status().transmitTimestampsMissing);
 }
