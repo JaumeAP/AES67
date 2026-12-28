@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <iosfwd>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -180,7 +181,8 @@ public:
 
 private:
     // Socket management
-    bool createSockets();
+    /// Says what went wrong to `errorsOut`.
+    bool createSockets(std::ostream& errorsOut);
     void closeSockets();
 
     // Main receive thread
@@ -286,6 +288,7 @@ private:
     std::thread receiveThread_;
     std::thread delayReqThread_;
     std::atomic<bool> running_{false};
+    bool startFailed_{false};  // the last start(), so the reason has been said
 
     // Measurement callback
     PTPMeasurementCallback measurementCallback_;

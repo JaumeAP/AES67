@@ -131,13 +131,18 @@ bool PTPSlave::start() {
         return false;
     }
 
+    // Whoever starts this may try every few seconds until it can, so what is
+    // wrong is said the first time only. A stream with no buffer drops it.
+    std::ostream nowhere(nullptr);
+    std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
+
     // Build our clock identity from the interface MAC
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
         selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
     } else {
         // Fallback: use random-ish identity
-        std::cerr << "[PTPSlave] Warning: Could not get MAC for "
+        errorsOut << "[PTPSlave] Warning: Could not get MAC for "
                   << config_.interfaceName << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i) {
@@ -147,8 +152,9 @@ bool PTPSlave::start() {
     selfPortId_.portNumber = config_.portNumber;
 
     // Create multicast sockets
-    if (!createSockets()) {
-        std::cerr << "[PTPSlave] Failed to create PTP sockets on "
+    startFailed_ = !createSockets(errorsOut);
+    if (startFailed_) {
+        errorsOut << "[PTPSlave] Failed to create PTP sockets on "
                   << config_.interfaceName << '\n';
         return false;
     }
@@ -281,11 +287,11 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
 // Socket Management
 // ============================================================================
 
-bool PTPSlave::createSockets() {
+bool PTPSlave::createSockets(std::ostream& errorsOut) {
     // --- Event socket (port 319) ---
     eventSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (eventSocket_ < 0) {
-        std::cerr << "[PTPSlave] Failed to create event socket: "
+        errorsOut << "[PTPSlave] Failed to create event socket: "
                   << strerror(errno) << '\n';
         return false;
     }
@@ -313,7 +319,7 @@ bool PTPSlave::createSockets() {
     addr.sin_port = htons(config_.eventPort);
 
     if (bind(eventSocket_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        std::cerr << "[PTPSlave] Failed to bind event socket to port "
+        errorsOut << "[PTPSlave] Failed to bind event socket to port "
                   << config_.eventPort << ": " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -340,7 +346,7 @@ bool PTPSlave::createSockets() {
     }
 
     if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        std::cerr << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
+        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
                   << " on event socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -353,7 +359,7 @@ bool PTPSlave::createSockets() {
         peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
         if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
                        sizeof(peerMreq)) < 0) {
-            std::cerr << "[PTPSlave] Failed to join multicast "
+            errorsOut << "[PTPSlave] Failed to join multicast "
                       << kPTPPeerDelayMulticast << " on event socket: "
                       << strerror(errno) << '\n';
             closeSockets();
@@ -383,7 +389,7 @@ bool PTPSlave::createSockets() {
     // --- General socket (port 320) ---
     generalSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
     if (generalSocket_ < 0) {
-        std::cerr << "[PTPSlave] Failed to create general socket: "
+        errorsOut << "[PTPSlave] Failed to create general socket: "
                   << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -407,7 +413,7 @@ bool PTPSlave::createSockets() {
     gaddr.sin_port = htons(config_.generalPort);
 
     if (bind(generalSocket_, reinterpret_cast<struct sockaddr*>(&gaddr), sizeof(gaddr)) < 0) {
-        std::cerr << "[PTPSlave] Failed to bind general socket to port "
+        errorsOut << "[PTPSlave] Failed to bind general socket to port "
                   << config_.generalPort << ": " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -416,7 +422,7 @@ bool PTPSlave::createSockets() {
     // Join multicast on general socket too
     hearOwnMulticastOnly(generalSocket_);
     if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        std::cerr << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
+        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
                   << " on general socket: " << strerror(errno) << '\n';
         closeSockets();
         return false;
@@ -429,7 +435,7 @@ bool PTPSlave::createSockets() {
         peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
         if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
                        sizeof(peerMreq)) < 0) {
-            std::cerr << "[PTPSlave] Failed to join multicast "
+            errorsOut << "[PTPSlave] Failed to join multicast "
                       << kPTPPeerDelayMulticast << " on general socket: "
                       << strerror(errno) << '\n';
             closeSockets();
