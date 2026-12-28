@@ -383,9 +383,10 @@ changes.
 `packages/aes67-macos-driver`.
 
 **What happens:** the test prints from its main thread while the slave's
-receive thread logs the master it follows, with `std::hex` and `std::dec`. The
-stream's formatting state is shared and has no lock, so ThreadSanitizer reports
-three races. None is on the engine's data; at worst a number is printed in the
+receive thread logs the master it follows, with `std::hex` and `std::dec`, and
+that it has locked. The stream's formatting state is shared and has no lock, so
+ThreadSanitizer reports three or four races, by how the threads fall. All are on
+`std::cout` and none on the engine's data; at worst a number is printed in the
 wrong base.
 
 **Suggested fix:** log through one place that takes a finished line, or build
