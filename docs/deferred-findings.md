@@ -6,6 +6,15 @@ fixes it.
 
 ## Streams and clocks
 
+- **A stream added in the Manager never reaches the driver.**
+  `DriverManager.addStream` writes its list to
+  `~/Library/Application Support/AES67Driver/config.json`, and nothing in the
+  driver reads that file. The driver restores its streams from `streams.json`
+  and takes new ones over IS-05 only. So Add, an import and a dropped file show
+  a stream that nobody receives, and removing one or changing its channels does
+  nothing either. The Manager has to ask the driver, as a controller does over
+  IS-05, and show the streams that the driver has.
+
 - **Sending is paced by the host clock.** `RTPTransmitter` counts packet times
   on the host's steady clock and only its timestamp follows PTP. With the host
   50 ppm off the master and packets of 1 ms, the two are three packets apart
@@ -72,8 +81,12 @@ fixes it.
 - **Saving loses the streams that were not loaded.**
   `StreamManager::loadSavedStreams` passes over a stream that is disabled or
   that it cannot use, and `saveAllStreamsInternal` writes
-  only the ones that run, so the next save removes it from the file. What was
-  not loaded has to be kept and written back.
+  only the ones that run, so the next save removes it from the file. It needs
+  nobody to change anything: when no stream at all loads,
+  `AES67Device::Initialize` adds its two test streams, and the automatic save
+  after the first of them writes over the file in that same start. What was
+  not loaded has to be kept and written back, and test streams must not stand
+  in for a list that is there and could not be used.
 
 - **`AES67_CONFIG_PATH` is not used while its file does not exist.** When it
   names a file still to be made and another settings file exists in one of the
@@ -275,6 +288,12 @@ request. The RTSP client escapes its path; this one does not.
 - `SDPWriter.cpp` writes `a=source-filter: incl IN IP4` for an IPv6 session too.
 - The linear-time case of `TestSDPStandards.cpp` measures wall-clock time in a
   suite labelled `unit` only; it belongs in one labelled `timing`.
+- A session known only by NMOS is listed with PTP domain 0 whatever its
+  transport file states (`SessionList.merge`, in both places where it makes an
+  entry from an NMOS candidate alone). `SDPClock.domain(in:)` reads it.
+- `SDPParser` reads the domain of `a=ts-refclk:ptp=IEEE1588-2008:` only. It takes
+  `a=clock-domain:PTPv2 <n>` without a reference clock, which our own `SDPWriter`
+  writes, and `IEEE1588-2019:<gmid>:<n>` as domain 0.
 - The `generate*` helpers are declared in `SDPParser.h` though only
   `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
   `toLower()`, and nothing in production reads the path that
@@ -527,12 +546,15 @@ The attempt every five seconds does the rest.
 
 **What happens:** the clock of a domain is started when a stream on that domain
 is accepted, and with "require PTP lock" a stream is accepted only when that
-clock is locked. Without another stream on the domain nothing starts it, so the
-refusal, "is not locked yet", does not end by waiting. It is so for domain 0
-and for any other.
+clock is locked. Nothing else starts it, so the refusal, "is not locked yet",
+does not end by waiting, and no first stream of any domain is ever accepted. A
+stream to send and one restored from `streams.json` are refused in the same way.
+Only one that states that it has no PTP, domain -1, gets in.
 
 **Suggested fix:** start the clock of the domain that is asked for before
-refusing, and stop it when nothing has used it for a while.
+refusing, and stop it when nothing has used it for a while. That is not enough
+for the saved streams, which are tried once, when the driver starts and no clock
+can be locked yet: the refused ones have to stay pending until the lock comes.
 
 ### Smaller ones in PTP
 

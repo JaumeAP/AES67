@@ -588,8 +588,9 @@ TEST_CASE("Streams With No Meaningful Name Go By Where They Listen") {
 }
 
 TEST_CASE("A Session Heard Over SAP Is Taken Or Refused By The PTP Domain It States") {
-    // From the datagram to the question the Manager's Add button ends in: the
-    // stream it asks for has the domain that is listed.
+    // From the datagram to a stream made with the domain that is listed. Nobody
+    // makes that stream from the list yet: what the Manager's Add button adds
+    // stays in the Manager (docs/deferred-findings.md).
     const auto listed = [](const std::string& clock) {
         const std::string packet = TestSupport::sapPacket(
             7, "v=0\r\no=- 77 1 IN IP4 127.0.0.1\r\ns=Stage\r\nc=IN IP4 239.69.1.1/32\r\n"
