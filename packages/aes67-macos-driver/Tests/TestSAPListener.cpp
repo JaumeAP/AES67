@@ -412,9 +412,9 @@ TEST_CASE("What another host sends touches nobody's entry") {
     }
     SUBCASE("a goodbye in its name") {
         list.take(real);
-        list.take(parse(buildSAP("", 0, /*deletion=*/true), "198.51.100.9"));
+        list.withdraw(parse(buildSAP("", 0, /*deletion=*/true), "198.51.100.9"));
         CHECK(isListed(list));
-        list.take(parse(buildSAP("", 0, /*deletion=*/true), "192.168.1.50"));
+        list.withdraw(parse(buildSAP("", 0, /*deletion=*/true), "192.168.1.50"));
         CHECK_FALSE(isListed(list));
     }
     SUBCASE("a repeat is still no news") {

@@ -50,9 +50,11 @@ struct SAPAnnouncement {
     /// this is the stable key the listener matches on, so a deletion — or a
     /// session with no SDP `s=` name — is still identified exactly, rather
     /// than by the optional, editable session name. A hash of 0 means the sender
-    /// didn't supply a hash, in which case the listener falls back to
-    /// (sessionName, sourceAddress), and for a session with no name to the
-    /// user, session id and address of its `o=` line.
+    /// didn't supply a hash, in which case the listener falls back, for an
+    /// announcement, to (sessionName, sourceAddress), and for a session with no
+    /// name to the user, session id and address of its `o=` line. A deletion
+    /// has no name, and goes by that line and its version: see
+    /// SAPSessionList::withdraw().
     ///
     /// The source is an IPv6 address in network order. That of an IPv4
     /// announcer (the header's A bit clear) is written the IPv4-mapped way,
@@ -70,9 +72,10 @@ struct SAPAnnouncement {
     /// another description. See SAPSessionList::take().
     bool isOvertaken{false};
 
-    /// Of a listed session with an id of 0 or with no `o=` line: its host has announced another one
-    /// since at the same address and port, and SessionDirectory has one entry
-    /// for both.
+    /// Of a listed session: its host has announced another description since
+    /// that is one entry of the SessionDirectory with it, so this one is not
+    /// what the entry shows. With an id of 0 or with no `o=` line that goes by
+    /// the address and port, and isOvertaken by the name.
     bool isReplaced{false};
 
     SAPAnnouncement()  {}

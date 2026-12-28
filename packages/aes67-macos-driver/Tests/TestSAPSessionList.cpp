@@ -32,7 +32,8 @@
 //
 // A deletion, and what is listed of the same host:
 //
-//   both have a hash | they agree        | it goes
+//   both have a hash | they agree        | it goes, and with an id that is not 0
+//                    |                   |  any version before it
 //   both have a hash | they do not       | nothing goes
 //   one has none     | one o= line, an   | that version goes, and any before it
 //                    |  id that is not 0 |
@@ -122,14 +123,14 @@ TEST_CASE("A sender that withdraws a change and goes back is followed back") {
         SAPSessionList list;
         CHECK(list.take(heard(0, 1, sdp(1, id))));
         CHECK(list.take(heard(30, 2, sdp(9, id))));
-        CHECK_FALSE(list.take(heard(40, 2, "")));
+        list.withdraw(heard(40, 2, ""));
         CHECK(list.take(heard(60, 1, sdp(1, id))));
         CHECK_FALSE(list.take(heard(90, 1, sdp(1, id))));
         // The first one withdrawn, and then the second: neither is there.
         CHECK(list.take(heard(100, 2, sdp(9, id))));
-        CHECK_FALSE(list.take(heard(110, 1, "")));
+        list.withdraw(heard(110, 1, ""));
         CHECK_FALSE(list.take(heard(120, 2, sdp(9, id))));
-        CHECK_FALSE(list.take(heard(130, 2, "")));
+        list.withdraw(heard(130, 2, ""));
         CHECK(list.current(kBegun + std::chrono::seconds(130)).empty());
         CHECK(list.take(heard(140, 1, sdp(1, id))));
     }
@@ -192,7 +193,7 @@ TEST_CASE("With no session id, a new name that is withdrawn is followed back") {
         SAPSessionList list;
         CHECK(list.take(heard(0, 1, sdp(1, id))));
         CHECK(list.take(heard(30, 2, sdp(1, id, "Studio Mic 2"))));
-        CHECK_FALSE(list.take(heard(40, 2, "")));
+        list.withdraw(heard(40, 2, ""));
         CHECK(list.take(heard(60, 1, sdp(1, id))));
         CHECK_FALSE(list.take(heard(90, 1, sdp(1, id))));
     }
@@ -348,9 +349,41 @@ TEST_CASE("A deletion removes the version it names and tells what ended") {
     SUBCASE("withdrawn after a change, though the one before was not") {
         CHECK(list.take(heard(0, 1, version(1, 1))));
         CHECK(list.take(heard(30, 2, version(2, 9))));
-        const auto ended = list.withdraw(goodbye(2, line2));
-        REQUIRE(ended.size() == 1);
-        CHECK(ended.front().multicastAddress == "239.1.1.9");
+        // By its hash or by its o= line, it is one session that ended.
+        for (const uint8_t hash : {uint8_t{2}, uint8_t{0}}) {
+            CAPTURE(hash);
+            SAPSessionList one = list;
+            const auto ended = one.withdraw(goodbye(hash, line2));
+            REQUIRE(ended.size() == 1);
+            CHECK(ended.front().multicastAddress == "239.1.1.9");
+            CHECK(left(one) == 0);
+        }
+    }
+    SUBCASE("by its hash, with an older version and a newer one listed") {
+        CHECK(list.take(heard(0, 1, version(1, 1))));
+        CHECK(list.take(heard(10, 2, version(2, 5))));
+        CHECK(list.take(heard(20, 3, version(3, 9))));
+        CHECK(list.withdraw(goodbye(2, line2)).empty());
+        const auto still = list.current(kBegun + std::chrono::seconds(60));
+        REQUIRE(still.size() == 1);
+        CHECK(still.front().sessionDescription == version(3, 9));
+    }
+    SUBCASE("with an id of 0, two names at one address and port are one entry") {
+        const std::string mic1 = sdp(1, "0");
+        const std::string mic2 = sdp(1, "0", "Studio Mic 2");
+        CHECK(list.take(heard(0, 1, mic1)));
+        CHECK(list.take(heard(1, 2, mic2)));
+        SUBCASE("which goes on when the first name is withdrawn") {
+            CHECK(list.withdraw(goodbye(1, "")).empty());
+            CHECK(left(list) == 1);
+        }
+        SUBCASE("which ends with the last name, until the first is said again") {
+            const auto ended = list.withdraw(goodbye(2, ""));
+            REQUIRE(ended.size() == 1);
+            CHECK(ended.front().sessionDescription == mic2);
+            CHECK(left(list) == 1);
+            CHECK(list.take(heard(70, 1, mic1)));
+        }
     }
 }
 
@@ -361,13 +394,13 @@ TEST_CASE("With a session id of 0, a session of another name changes nothing") {
     CHECK(list.take(heard(0, 1, mic1)));
     CHECK(list.take(heard(1, 2, mic2)));
     SUBCASE("when it ends") {
-        CHECK_FALSE(list.take(heard(10, 2, "")));
+        list.withdraw(heard(10, 2, ""));
         CHECK_FALSE(list.take(heard(30, 1, mic1)));
     }
     SUBCASE("while it is there and the first one changes and goes back") {
         CHECK(list.take(heard(30, 3, sdp(9, "0"))));
         CHECK_FALSE(list.take(heard(31, 2, mic2)));
-        CHECK_FALSE(list.take(heard(40, 3, "")));
+        list.withdraw(heard(40, 3, ""));
         CHECK(list.take(heard(60, 1, mic1)));
         CHECK_FALSE(list.take(heard(61, 2, mic2)));
         CHECK_FALSE(list.take(heard(90, 1, mic1)));

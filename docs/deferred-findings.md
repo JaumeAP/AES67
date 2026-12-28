@@ -412,7 +412,11 @@ request. The RTSP client escapes its path; this one does not.
   more than once, which nobody reads there but the list itself. Nor are
   `isOvertaken` and `isReplaced` anybody else's: all three are notes of
   `SAPSessionList` on the public type of a packet, and belong in an entry of its
-  own.
+  own. The last two are both needed. They say the same of a session with an id,
+  but with an id of 0 or no `o=` line the list knows a session by its name and
+  the directory by its address and port: one that changes its group is overtaken
+  and its entry still shows it, and one of another name at the same address and
+  port replaces it there without being the same session.
 - `ConnectionAPIServer::serve` and `HttpServer` still write the same exchange:
   receive, refuse, parse, OPTIONS, the handler, send, finish.
 - Three cases about what `SAPSessionList` keeps are still in

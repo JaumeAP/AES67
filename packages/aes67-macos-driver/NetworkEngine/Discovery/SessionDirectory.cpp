@@ -85,8 +85,12 @@ SessionOrigin SessionDirectory::originOf(const std::string& sdp) {
 
 std::string SessionDirectory::identityOf(const std::string& sdp,
                                          const std::string& multicastAddress, int port) {
+    return identityOf(originOf(sdp), multicastAddress, port);
+}
+
+std::string SessionDirectory::identityOf(const SessionOrigin& origin,
+                                         const std::string& multicastAddress, int port) {
     const std::string destination = "c:" + multicastAddress + ":" + std::to_string(port);
-    const SessionOrigin origin = originOf(sdp);
     if (origin.isEmpty()) return destination;
     const std::string named = "o:" + origin.user + " " + origin.sessionId + " " + origin.address;
     return origin.hasSessionId() ? named : named + " " + destination;

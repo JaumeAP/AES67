@@ -127,6 +127,9 @@ public:
     /// it was stays listed for its time.
     static std::string identityOf(const std::string& sdp,
                                   const std::string& multicastAddress, int port);
+    /// The same, of a description whose origin has been read already.
+    static std::string identityOf(const SessionOrigin& origin,
+                                  const std::string& multicastAddress, int port);
 
     static SessionOrigin originOf(const std::string& sdp);
 
@@ -156,7 +159,7 @@ public:
     /// whether anything was removed.
     ///
     /// `sourceAddress` is the host that says so. It has to be the listed one or
-    /// the one that the `o=` line names: anybody can withdraw what is not his.
+    /// the one that the `o=` line names, or anybody could remove any session.
     /// The entry goes whole, whatever else knew of it. A device that still
     /// serves the session over RTSP is asked again, and it is back.
     bool forget(const std::string& identity, const std::string& sourceAddress);
