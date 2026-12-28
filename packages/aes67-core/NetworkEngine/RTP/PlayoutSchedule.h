@@ -30,12 +30,29 @@ public:
     /// `cushion` and `capacity` as PlayoutCursor takes them; `packetTime` is
     /// how long one packet lasts.
     PlayoutSchedule(uint64_t cushion, uint64_t capacity, std::chrono::nanoseconds packetTime)
-        : cursor_(cushion, capacity), rate_(cushion), packetTime_(packetTime) {}
+        : cursor_(cushion, capacity),
+          rate_(cushion),
+          cushion_(cushion),
+          capacity_(capacity),
+          packetTime_(packetTime) {}
 
     /// `newest` and `runStart` as PlayoutCursor::next() takes them.
     Turn next(uint64_t newest, uint64_t runStart) {
         Turn turn;
         turn.step = cursor_.next(newest, runStart);
+        // A turn that found nothing leaves the ring a packet short. When the
+        // packets then come all at once, as after a machine stood still, that
+        // many are played at once. Half a per cent faster would do the same in
+        // ten seconds for 50 ms, and a reader that resamples for the difference
+        // of two crystals can neither follow that nor tell it from a drift.
+        if (turn.step.action == PlayoutCursor::Action::Underrun) {
+            owed_ = std::min(owed_ + 1, capacity_);
+        } else if (turn.step.waiting <= cushion_) {
+            owed_ = 0;
+        } else if (owed_ > 0) {
+            --owed_;
+            return turn;  // the next turn is due when this one was
+        }
         // A cushion that is still filling says nothing about the rate.
         if (turn.step.action != PlayoutCursor::Action::Wait) rate_.observe(turn.step.waiting);
         turn.untilNext = std::chrono::nanoseconds(static_cast<int64_t>(
@@ -49,6 +66,9 @@ public:
 private:
     PlayoutCursor cursor_;
     RateMatcher rate_;
+    uint64_t cushion_;
+    uint64_t capacity_;
+    uint64_t owed_{0};  ///< turns that found nothing, since the cushion was last right
     std::chrono::nanoseconds packetTime_;
 };
 

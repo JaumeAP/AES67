@@ -386,6 +386,55 @@ TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
 // All of it together
 // ============================================================================
 
+TEST_CASE("After the machine stood still the packets that wait are played at once") {
+    // 50 ms, and the playing thread is the first to run again: fifty turns
+    // find nothing, and then there are fifty packets.
+    for (const uint64_t cushion : {uint64_t{1}, kCushion}) {
+        CAPTURE(cushion);
+        const auto packetTime = std::chrono::nanoseconds(1'000'000);
+        PlayoutSchedule schedule(cushion, kSlots, packetTime);
+        uint64_t newest = cushion - 1;
+        std::chrono::nanoseconds due{0};
+        int played = 0;
+        const auto turn = [&] {
+            const PlayoutSchedule::Turn now = schedule.next(newest, 1);
+            due += now.untilNext;
+            played += now.step.action == PlayoutCursor::Action::Play;
+            return now;
+        };
+        for (int i = 0; i < 1000; ++i) {
+            ++newest;
+            turn();
+        }
+        REQUIRE(played == 1000);
+
+        const auto stalled = due;
+        for (int i = 0; i < 50; ++i) turn();
+        newest += 50;
+        for (int i = 0; i < 50; ++i) {
+            ++newest;
+            const auto before = due;
+            // All that is due now, and one that is not.
+            while (turn().untilNext == std::chrono::nanoseconds(0)) {}
+            CHECK(due > before);
+        }
+        // As many as in 100 ms without the stall, and in the same time but for
+        // what the turns without a packet slowed it down.
+        CHECK(played == 1100);
+        CHECK(due - stalled < 100 * packetTime + packetTime / 2);
+        CHECK(due - stalled >= 100 * packetTime);
+    }
+}
+
+TEST_CASE("Packets that are gone are not made good for by playing the others faster") {
+    // The sender stood still and leaves out what it did not send.
+    PlayoutSchedule schedule(1, kSlots, std::chrono::nanoseconds(1'000'000));
+    uint64_t newest = 0;
+    for (int i = 0; i < 10; ++i) schedule.next(++newest, 1);
+    for (int i = 0; i < 50; ++i) schedule.next(newest, 1);
+    for (int i = 0; i < 200; ++i) CHECK(schedule.next(++newest, 1).untilNext.count() > 0);
+}
+
 TEST_CASE("With one clock there is not a fault in ten minutes") {
     for (const int frames : {6, 48, 192}) {     // 125 us, 1 ms and 4 ms
         CAPTURE(frames);
