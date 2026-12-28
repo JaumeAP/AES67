@@ -595,7 +595,11 @@ TEST_CASE("Sixty-Four Channels Are Accepted At 125 us Under RAVENNA") {
     wide.framecount = 0; // derive from ptime, as an SDP without a=framecount does
     std::string error;
     CHECK(fixture.manager.canAddStream(wide, /*isTransmit=*/false, &error));
-    CHECK(error.empty());
+    // Nothing against the stream. What this Mac's routes are said to lack is
+    // another matter: it depends on whether a 239 group is in the table just
+    // now, and it refuses nothing.
+    CAPTURE(error);
+    CHECK((error.empty() || error.rfind("WARNING: Multicast routing not configured", 0) == 0));
     std::cout << "PASS" << std::endl;
 }
 
