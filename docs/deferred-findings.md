@@ -69,11 +69,25 @@ fixes it.
   the device itself. The id has to come from the stream's own, which is saved
   with it; ids that controllers already hold for existing streams change once.
 
-- **Saving loses the streams that were not loaded.**
-  `StreamManager::loadSavedStreams` passes over a stream that is disabled or
-  that it cannot use, and `saveAllStreamsInternal` writes
-  only the ones that run, so the next save removes it from the file. What was
-  not loaded has to be kept and written back.
+- **A saved stream that was not loaded is tried again only at the next start.**
+  `StreamManager` keeps it in the file and lists it in `getUnloadedStreams`, and
+  does nothing more with it when what was in its way changes: the device's
+  sample rate, the profile, the channels another stream had. The device starts
+  at 48 kHz, so one of 96 kHz is refused at every start. Try them again when one
+  of those changes.
+
+- **Nobody is told which streams wait or were not loaded.** The driver's PTP
+  property has the names of the streams that wait for a lock
+  (`waitingStreams`), and the Manager does not read it. Those that were not
+  loaded are only in the log, so a user cannot see them, nor remove them but by
+  editing the file. An entry with no id cannot be removed any other way at all:
+  `removeStream` takes an id.
+
+- **A stream that cannot start when its clock locks is silent until the audio
+  restarts.** `StreamManager::startLockedStreams` logs it and lists the stream as
+  one that no longer waits. Nobody tries again, as nobody does for a stream that
+  fails when the audio starts (`setIOActive`). Try both again, or say in
+  `StreamInfo` that the stream failed.
 
 - **`AES67_CONFIG_PATH` is not used while its file does not exist.** When it
   names a file still to be made and another settings file exists in one of the
@@ -95,13 +109,12 @@ fixes it.
   `streamsMutex_` held.
 
 - **A settings file edited by hand can still lose streams.** With a stray quote
-  and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
-  streams or none: the description `5" Mix 1]` gives 0 of 3 and counts as a
-  success, so no `.bak` is written and the next save replaces the file. Two stray
-  quotes on one line are not noticed either. The writer puts one field on each
-  line, so every bracket between the first and the last quote of a value can be
-  escaped, and a list that is not empty and yields no stream has to leave a
-  `.bak`.
+  and a bracket in one string, `StreamConfigManager::entriesFromJSON` takes the
+  bracket for the end of the list: the description `5" Mix 1]` hides its own
+  entry and the ones after it. The file is copied to `.bak`, but the next save
+  leaves them out of `streams.json`. Two stray quotes on one line are not
+  noticed at all. The writer puts one field on each line, so every bracket
+  between the first and the last quote of a value can be escaped.
 
 - **A source filter that cannot be read opens the stream to any source.** An
   entry of `sourceFilters` with a stray quote is dropped with nothing logged, and
@@ -257,8 +270,8 @@ back to it.
 Manager adds a listed session with the domain of the list, so one on another
 domain than 0 would then be refused by the two profiles that fix the domain at 0
 (`CompatibilityProfile::validate`), and, where the installation requires PTP
-lock, as long as that domain is not locked (`StreamManager`). Today both let it
-in. Sessions heard over RTSP are refused that way already.
+lock, would be silent until that domain locks (`StreamManager`) and not until
+domain 0 does. Sessions heard over RTSP are treated that way already.
 
 ## A session withdrawn over SAP stays in the directory
 

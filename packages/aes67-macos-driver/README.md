@@ -145,6 +145,11 @@ The PTP subsystem has two layers:
 
   Both delay mechanisms are implemented. End to end (Delay_Req/Delay_Resp with the master) stays the default, which is what an AES67 grandmaster expects; `PTPSlaveConfig::delayMechanism = DelayMechanism::PeerToPeer` switches to peer delay (IEEE 1588-2008 §11.4), where the port joins 224.0.0.107, measures the link to its neighbour with `Pdelay_Req`/`Pdelay_Resp`/`Pdelay_Resp_Follow_Up` and feeds that link delay into the same offset arithmetic. It also answers a neighbour's `Pdelay_Req` (`respondToPdelayReq`), since a peer-to-peer port that stays silent leaves the other end unable to measure anything, and it measures the link whether or not a grandmaster has been chosen.
 
+- **Requiring the lock:** with "Refuse audio until the clock locks" on, a stream whose domain's clock is not locked is taken and waits: it is listed, saved and can be moved or removed like any other, it carries no audio, and it starts by itself when the clock locks (`StreamManager::startLockedStreams`, which looks five times a second while a stream waits). This holds for saved streams at start-up too. The clock of a domain runs while a stream is on it, waiting or not (`StreamClocks`). A stream that has started goes on when the lock is lost later: a sender keeps counting its timestamps from the last ones, and an interruption would be worse than a clock that drifts slowly. The names of the streams that wait are in the driver's PTP diagnostics property (`waitingStreams`). IS-04 and IS-05 have no word for it, so there they are active, as the controller set them up.
+
+### Saved Streams
+Streams are saved in `streams.json` at every change. An entry that a start does not load (it is disabled, another stream has its channels or its id, the profile or the sample rate does not allow it, or it cannot be read) stays in the file as it was, through every later save, until its stream is removed; the next start tries it again. A file that cannot be read as a list of streams is left where it is and copied to `streams.json.bak`, and if that copy cannot be made nothing is saved over it. The two test streams are added only on a machine that has no such file.
+
 ### Audio Path — Exercised Synthetically Only
 The RTP receiver/transmitter, jitter buffer, IO handler, and ring buffers have been exercised with test sender/receiver tools over loopback, but never with real audio content or real AES67 network traffic. Codec paths (L16/L24) are covered by unit tests but not verified for audible correctness.
 
@@ -176,7 +181,9 @@ AES67Driver/
 │   │   ├── PTPSlave         # IEEE 1588 slave-only (software grandmasters only)
 │   │   ├── PhaseLockedLoop  # Audio clock drift tracking
 │   │   ├── PTPDInterface    # PTP interface (stub fallback available)
+│   │   └── StreamClocks     # Which clocks run, and which streams wait for one
 │   ├── StreamManager        # RX/TX stream lifecycle, IO-gated start/stop
+│   ├── RepeatingTask        # The thread that looks whether a clock has locked
 │   └── Discovery/           # Finding streams, and being found
 │       ├── SAPListener      # SAP announcements in (RFC 2974)
 │       ├── SAPAnnouncer     # our own transmit streams announced
