@@ -10,12 +10,15 @@
 #include "doctest.h"
 
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
+#include "NetworkEngine/Discovery/SAPSessionList.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/StreamManager.h"
 #include "support/ConfigFile.h"
 #include "support/ManagerFixture.h"
+#include "support/SapPacket.h"
 #include "support/SdpFixture.h"
 
+#include <chrono>
 #include <map>
 #include <string>
 #include <vector>
@@ -323,6 +326,50 @@ TEST_CASE("Sinks Of One Source Have All Moved When The First Is Reported") {
     session.connectionAddress = "239.69.6.2";
     CHECK(fixture.manager.updateReceiveStreamsFromAnnouncement(session) == 2);
     CHECK(moved == std::vector<int>{2, 2});
+}
+
+TEST_CASE("A Sink Follows A Sender Of Two Sessions Of Its Name Only To The One That Is There") {
+    // As the driver does it: what is news of what SAP brings moves the sink. When
+    // that is, is in TestSAPSessionList.
+    ManagerFixture fixture;
+    fixture.manager.setAutoSave(false);
+    SDPSession old = createTestSDP("Mix", 5004, 2, 48000);
+    old.originAddress = "192.168.1.50";
+    old.sessionID = 7;
+    old.connectionAddress = "239.69.6.1";
+    SDPSession fresh = old;
+    fresh.sessionID = 8;
+    fresh.connectionAddress = "239.69.6.2";
+    REQUIRE_FALSE(fixture.manager.addStream(old).isNull());
+
+    SAPSessionList list;
+    // Whether the sink moved.
+    const auto announce = [&](const SDPSession& session, int second) {
+        const std::string packet = TestSupport::sapPacket(
+            static_cast<uint8_t>(session.sessionID), SDPParser::generate(session));
+        SAPAnnouncement heard =
+            SAPListener::parseAnnouncement(packet.data(), packet.size(), "192.168.1.50");
+        heard.lastSeen = std::chrono::steady_clock::time_point{} + std::chrono::seconds(second);
+        const auto parsed = SDPParser::parseString(heard.sessionDescription);
+        REQUIRE(parsed);
+        return list.take(heard) &&
+               fixture.manager.updateReceiveStreamsFromAnnouncement(*parsed) == 1;
+    };
+    for (const int period : {30, 300}) {
+        CAPTURE(period);
+        list = {};
+        CHECK_FALSE(announce(old, 0));
+        CHECK(announce(fresh, period / 2));
+        int second = period;
+        for (int both = 0; both < 10; ++both, second += period) {
+            CHECK_FALSE(announce(old, second));
+            CHECK_FALSE(announce(fresh, second + period / 2));
+        }
+        // Back to the old one, without withdrawing the other: 3 periods and a half.
+        for (int alone = 0; alone < 3; ++alone, second += period) CHECK_FALSE(announce(old, second));
+        CHECK(announce(old, second));
+        CHECK_FALSE(announce(old, second + period));
+    }
 }
 
 TEST_CASE("A Source That Changes Its Channel Count Leaves The Sink As It Is") {

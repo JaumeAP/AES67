@@ -32,13 +32,16 @@ public:
 
     void add(const std::string& description) { bytes_ += kPacketOverhead + description.size(); }
 
-    std::chrono::seconds value() const {
-        const auto period = std::max(
-            kLeastPeriod, std::chrono::seconds(8 * bytes_ / kBandwidthLimit));
-        return std::clamp(std::chrono::seconds(10 * period), kLeast, kMost);
+    std::chrono::seconds value() const { return std::max(kLeast, kPeriods * period()); }
+
+    /// The announcement period that is predicted.
+    std::chrono::seconds period() const {
+        return std::clamp(std::chrono::seconds(8 * bytes_ / kBandwidthLimit), kLeastPeriod,
+                          std::chrono::seconds(kMost / kPeriods));
     }
 
 private:
+    static constexpr int kPeriods = 10;
     static constexpr std::chrono::seconds kLeastPeriod{300};
     static constexpr size_t kBandwidthLimit = 4000;  // bit/s
     /// The header with an IPv4 source, and "application/sdp" with its NUL.
@@ -46,5 +49,24 @@ private:
 
     size_t bytes_{0};
 };
+
+/// For how long a host may be silent about a session, while it announces
+/// another that may be there in its place, before it is taken to have given
+/// the first one up. Whoever receives that one cannot wait for its timeout.
+///
+/// Three times `interval`, which is what passed between the last two
+/// announcements of the session: a fixed time would give up, in turns, two
+/// sessions that are both announced less often. Three because sec 3.1 moves
+/// each announcement by up to a third of the period either way, so that one may
+/// take twice as long as the one before, and it may be late as well. And 90 s
+/// at least, which is that for the usual 30 s.
+///
+/// Before a session has been heard twice there is no interval to go by: the
+/// caller gives SAPSessionTimeout::period(), and that makes 900 s or more.
+inline std::chrono::steady_clock::duration sapSilenceLimit(
+    std::chrono::steady_clock::duration interval) {
+    constexpr std::chrono::steady_clock::duration kLeast = std::chrono::seconds(90);
+    return std::max(kLeast, 3 * interval);
+}
 
 } // namespace AES67

@@ -7,6 +7,7 @@
 //
 #pragma once
 
+#include "Driver/SDPFields.h"
 #include "NetworkEngine/Discovery/FullSessionList.h"
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "NetworkEngine/Discovery/SAPSessionTimeout.h"
@@ -38,11 +39,18 @@ public:
     /// is listed still: that one was overtaken, and stays so when the second is
     /// withdrawn or expires.
     ///
+    /// A host may also leave a session without withdrawing it, for another one
+    /// of its name. It cannot be told from two that are both there until the
+    /// host has been silent about the first for too long (sapSilenceLimit()).
+    /// Then that one is overtaken too, and the other is news, once: a receiver
+    /// goes by the name.
+    ///
     /// Every case is in the table of TestSAPSessionList.cpp.
     bool take(const SAPAnnouncement& heard) {
         assert(!heard.isDeletion);
         // Here too and not only on reading: the driver never reads the list.
         dropExpired(heard.lastSeen);
+        const bool isInstead = giveUpSilent(heard);
 
         const auto existing =
             std::find_if(sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& known) {
@@ -51,23 +59,29 @@ public:
 
         if (existing != sessions_.end()) {
             const bool isNews = existing->sessionDescription != heard.sessionDescription ||
-                                isBackAgain(*existing);
+                                isBackAgain(*existing) ||
+                                (isInstead && !existing->isOvertaken);
             const bool isOvertaken = !isNews && existing->isOvertaken;
             const bool isReplaced = !isNews && existing->isReplaced;
+            const auto passed = heard.lastSeen - existing->lastSeen;
+            const auto interval = passed < kOneAnnouncement ? existing->interval : passed;
             if (isNews) overtakeOthers(heard);
             // Refreshing lastSeen is what keeps a session from expiring.
             *existing = heard;
             existing->isRepeat = true;  // in the list: heard more than once
             existing->isOvertaken = isOvertaken;
             existing->isReplaced = isReplaced;
+            existing->interval = interval;
             return isNews;
         }
         overtakeOthers(heard);
+        const auto interval = intervalBefore(heard);
         if (sessions_.size() >= kMost) {
             sessions_.erase(firstToGo(
                 sessions_, [](const SAPAnnouncement& known) { return known.isRepeat; }));
         }
         sessions_.push_back(heard);
+        sessions_.back().interval = interval;
         return true;
     }
 
@@ -107,6 +121,12 @@ public:
         return sessions_;
     }
 
+private:
+    /// Two packets of a session that are closer than this are one announcement,
+    /// which some hosts send to each SAP group, and tell nothing of how often
+    /// it is made.
+    static constexpr std::chrono::seconds kOneAnnouncement{1};
+
     /// Whether the two are one session of one host. A session id of 0 names
     /// none, nor does a missing `o=` line, and there the name has to be the
     /// same too: "Mic 2" says nothing about "Mic 1".
@@ -115,15 +135,61 @@ public:
                (a.origin.hasSessionId() || a.sessionName == b.sessionName);
     }
 
-private:
+    /// Whether a receiver of the one may be meant to go to the other, both being
+    /// of one host: another description of the session, or a session of the same
+    /// name, which is what a sender has that chose a new id when it restarted.
+    static bool isOneForReceivers(const SAPAnnouncement& a, const SAPAnnouncement& b) {
+        return isOneSession(a, b) ||
+               (a.sourceAddress == b.sourceAddress && a.sessionName == b.sessionName &&
+                SDPFields::isMeaningfulSessionName(a.sessionName));
+    }
+
+    SAPSessionTimeout timeout() const {
+        SAPSessionTimeout all;
+        for (const SAPAnnouncement& session : sessions_) all.add(session.sessionDescription);
+        return all;
+    }
+
     void dropExpired(std::chrono::steady_clock::time_point now) {
-        SAPSessionTimeout timeout;
-        for (const SAPAnnouncement& session : sessions_) timeout.add(session.sessionDescription);
+        const auto allowed = timeout().value();
         sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
                                        [&](const SAPAnnouncement& session) {
-                                           return now - session.lastSeen > timeout.value();
+                                           return now - session.lastSeen > allowed;
                                        }),
                         sessions_.end());
+    }
+
+    /// The host announces `heard`: what may be there in its place, and what it
+    /// has been silent about for too long, counts no longer as announced. Gives
+    /// whether that left receivers without what they went by.
+    bool giveUpSilent(const SAPAnnouncement& heard) {
+        const auto period = timeout().period();
+        bool isAnyGivenUp = false;
+        for (SAPAnnouncement& known : sessions_) {
+            if (known.sourceAddress != heard.sourceAddress ||
+                known.sessionDescription == heard.sessionDescription) {
+                continue;
+            }
+            const auto interval = known.interval.count() > 0 ? known.interval : period;
+            if (heard.lastSeen - known.lastSeen <= sapSilenceLimit(interval)) continue;
+            if (!known.isOvertaken && isOneForReceivers(known, heard)) {
+                known.isOvertaken = true;
+                isAnyGivenUp = true;
+            }
+            if (isOneEntry(known, heard)) known.isReplaced = true;
+        }
+        return isAnyGivenUp;
+    }
+
+    /// The interval that a session starts with: that of what it came in place
+    /// of, the longest if there are several, or 0. A sender does not go slower
+    /// for changing what it says.
+    std::chrono::steady_clock::duration intervalBefore(const SAPAnnouncement& heard) const {
+        std::chrono::steady_clock::duration interval{0};
+        for (const SAPAnnouncement& known : sessions_) {
+            if (isOneForReceivers(known, heard)) interval = std::max(interval, known.interval);
+        }
+        return interval;
     }
 
     /// Removes those that are wanted and gives them, in the order of the list.
@@ -202,23 +268,28 @@ private:
         }
     }
 
-    /// Whether the host, announcing this one again, has gone back to it. With a
-    /// session id of 0 the one that came after may be a second session: while
-    /// that one is listed, the two are taken for two that are both there, or
-    /// they would each be news in turns. Once it is gone, the first of the
-    /// others to be heard has its place.
+    /// Whether the host, announcing this one again, has gone back to it. Of a
+    /// session with an id it has: the other description was of the same one.
+    /// Without, or when the other is a session of its own, that one may be there
+    /// as well. While it is announced, the two are taken for two that are both
+    /// there, or they would each be news in turns. Once it is gone or given up,
+    /// the first of the others to be heard has its place.
     bool isBackAgain(const SAPAnnouncement& known) const {
-        const auto isOver = [&](auto isThatOne) {
-            return std::none_of(
+        const auto isAnnounced = [&](auto isThatOne) {
+            return std::any_of(
                 sessions_.begin(), sessions_.end(), [&](const SAPAnnouncement& other) {
                     return other.sessionDescription != known.sessionDescription && isThatOne(other);
                 });
         };
+        const bool isOfOneSession =
+            known.origin.hasSessionId() && isAnnounced([&](const SAPAnnouncement& other) {
+                return !other.isOvertaken && isOneSession(other, known);
+            });
         return (known.isOvertaken &&
-                (known.origin.hasSessionId() || isOver([&](const SAPAnnouncement& other) {
-                     return !other.isOvertaken && isOneSession(other, known);
+                (isOfOneSession || !isAnnounced([&](const SAPAnnouncement& other) {
+                     return !other.isOvertaken && isOneForReceivers(other, known);
                  }))) ||
-               (known.isReplaced && isOver([&](const SAPAnnouncement& other) {
+               (known.isReplaced && !isAnnounced([&](const SAPAnnouncement& other) {
                     return !other.isReplaced && isOneEntry(other, known);
                 }));
     }

@@ -1,44 +1,8 @@
 #include "SessionBook.h"
 
-#include "Driver/SDPFields.h"
-#include "NetworkEngine/Discovery/SAPSessionList.h"
-#include "NetworkEngine/Discovery/SessionDirectory.h"
 #include "NetworkEngine/SinkFollow.h"
 
-#include <algorithm>
-
 namespace AES67::LinuxAudio {
-namespace {
-
-// The listener keeps a session for an hour or more (RFC 2974 sec 4). A receiver
-// goes by a name, and cannot wait that long to learn that it means another one
-// now: so a host that announces one of the same name has given up the one it is
-// silent about.
-constexpr auto kGivenUpAfter = SessionDirectory::kHostTimeout;
-
-// Whether the host of this session announces something else in its place.
-//
-// Another description of the same session is announced under another hash (RFC
-// 2974 sec 5), so the listener has the old one beside it. That one is
-// overtaken, unless its sender, with an id of 0, has gone back to it: the
-// listener cannot tell that from two sessions until the other is silent.
-//
-// Another session of the same name is what a sender has that chose a new id
-// when it restarted or was changed.
-bool isSuperseded(const SAPAnnouncement& one, const std::vector<SAPAnnouncement>& all) {
-    const bool isNamed = SDPFields::isMeaningfulSessionName(one.sessionName);
-    return std::any_of(all.begin(), all.end(), [&](const SAPAnnouncement& other) {
-        if (isNamed && other.lastSeen - one.lastSeen > kGivenUpAfter &&
-            other.sourceAddress == one.sourceAddress && other.sessionName == one.sessionName) {
-            return true;
-        }
-        return one.isOvertaken && !other.isOvertaken &&
-               one.lastSeen - other.lastSeen <= kGivenUpAfter &&
-               SAPSessionList::isOneSession(one, other);
-    });
-}
-
-}  // namespace
 
 void SessionBook::tick(Clock::time_point now) {
     if (!listening_ && now >= nextTry_) {
@@ -60,7 +24,9 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     sessions_.clear();
     refused_.clear();
     for (const SAPAnnouncement& one : heard) {
-        if (isSuperseded(one, heard)) continue;
+        // The listener keeps it for an hour or more (RFC 2974 sec 4), beside
+        // what its host announces now.
+        if (one.isOvertaken) continue;
         // The same text may come from two hosts, and only one is its origin.
         const std::string& text = one.sessionDescription;
         auto known = now.find(text);

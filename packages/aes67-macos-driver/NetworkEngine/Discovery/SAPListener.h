@@ -69,13 +69,19 @@ struct SAPAnnouncement {
     SessionOrigin origin;
 
     /// Of a listed session: its host has announced the same one since, with
-    /// another description. See SAPSessionList::take().
+    /// another description, or has given it up for another one of its name. It
+    /// is not what a receiver should go to. See SAPSessionList::take().
     bool isOvertaken{false};
 
     /// The directory's entry for this session shows a later description of the
     /// same host. isOvertaken goes by session and this one by directory entry;
-    /// they differ only with an id of 0 or no `o=` line.
+    /// they differ only with an id of 0 or no `o=` line, or when a session was
+    /// given up for another one.
     bool isReplaced{false};
+
+    /// Of a listed session: the time between its last two announcements. 0 while
+    /// it is not known. See sapSilenceLimit().
+    std::chrono::steady_clock::duration interval{0};
 
     SAPAnnouncement()  {}
 };

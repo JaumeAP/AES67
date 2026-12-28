@@ -140,8 +140,8 @@ TEST_CASE("Of one session what its host said last is listed, and all of two") {
 }
 
 TEST_CASE("A session its host is silent about gives way to another of its name") {
-    // RFC 2974 sec 4 keeps it for an hour. Three announcements at the usual
-    // 30 s are what a receiver waits.
+    // RFC 2974 sec 4 keeps it for an hour. Three of its own intervals are what a
+    // receiver waits, and which they are is in TestSAPSessionList.
     SDPSession gone = announcedAs("Studio A", "239.1.1.2");
     SDPSession now = announcedAs("Studio A", "239.1.1.3");
     now.sessionID = 78;  // chosen anew after a restart
@@ -152,12 +152,13 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         list.take(one);
         book.read(list.current(one.lastSeen));
     };
+    announce(gone, 1, -30);
     announce(gone, 1, 0);
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
     REQUIRE(inUse);
 
-    SUBCASE("of the same host") {
+    SUBCASE("of the same host, and back when that one is given up") {
         announce(now, 2, 90);
         CHECK_FALSE(source.poll(inUse, false, kNow));
         announce(now, 2, 91);
@@ -167,12 +168,31 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         const auto fresh = source.poll(std::nullopt, false, kNow);
         REQUIRE(fresh);
         CHECK(fresh->connectionAddress == "239.1.1.3");
+
+        announce(now, 2, 120);
+        for (const int second : {150, 180, 210}) {
+            announce(gone, 1, second);
+            CHECK_FALSE(source.poll(moved, false, kNow));
+        }
+        announce(gone, 1, 240);
+        const auto back = source.poll(moved, false, kNow);
+        REQUIRE(back);
+        CHECK(back->connectionAddress == "239.1.1.2");
+        CHECK_FALSE(source.poll(back, false, kNow));
     }
     SUBCASE("and not while both are announced") {
-        for (int second = 30; second < 600; second += 30) {
-            announce(now, 2, second);
-            announce(gone, 1, second + 1);
-            REQUIRE(book.sessions().size() == 2);
+        for (const int period : {30, 300}) {
+            CAPTURE(period);
+            list = {};
+            announce(gone, 1, 0);
+            for (int second = 0; second < 10 * period; second += period) {
+                announce(now, 2, second + period / 2);
+                REQUIRE(book.sessions().size() == 2);
+                CHECK_FALSE(source.poll(inUse, false, kNow));
+                announce(gone, 1, second + period);
+                REQUIRE(book.sessions().size() == 2);
+                CHECK_FALSE(source.poll(inUse, false, kNow));
+            }
         }
     }
     SUBCASE("and not to one of another name, nor of another host") {
@@ -186,6 +206,7 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
     SUBCASE("which its sender may go back to, having chosen no id") {
         list = {};
         gone.sessionID = now.sessionID = 0;
+        announce(gone, 1, -30);
         announce(gone, 1, 0);
         announce(now, 2, 30);
         for (int second = 60; second <= 120; second += 30) {
@@ -194,6 +215,21 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
             CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
         }
         announce(gone, 1, 150);
+        REQUIRE(book.sessions().size() == 1);
+        CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
+    }
+    SUBCASE("which, once withdrawn, leaves nothing until the old one is heard again") {
+        // The old one was left without a deletion: its group may be silent.
+        list = {};
+        gone.sessionID = now.sessionID = 0;
+        announce(gone, 1, 0);
+        announce(now, 2, 30);
+        SAPAnnouncement goodbye = announcementOf(now, 2, 40);
+        goodbye.isDeletion = true;
+        list.withdraw(goodbye);
+        book.read(list.current(goodbye.lastSeen));
+        CHECK(book.sessions().empty());
+        announce(gone, 1, 60);
         REQUIRE(book.sessions().size() == 1);
         CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
     }

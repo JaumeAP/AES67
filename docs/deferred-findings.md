@@ -243,20 +243,6 @@ fixes it.
   can be set in three ways that mean something and one that does not. One
   atomic enumeration (running, failed, stuck) says it.
 
-## With a session id of 0, the driver follows a sender back only after an hour
-
-**Where:** `SAPSessionList::isBackAgain`.
-
-**What happens:** a sender that writes a session id of 0, changes its
-description and goes back to the first one, without a deletion for the second,
-cannot be told from two sessions of one name. The driver's streams stay with the
-second as long as it is listed: an hour or more, as RFC 2974 sec 4 has it. The
-Linux receiver follows it after 90 s of silence (`isSuperseded` in
-`packages/aes67-linux-audio/src/SessionBook.cpp`).
-
-**Suggested fix:** the same 90 s there. Two sessions that are both announced,
-and less often than that, would then be news in turns.
-
 ## Two parts of the standards that are not implemented
 
 - **mDNS conflict defence (RFC 6762 sec 9).** `MdnsResponder`
@@ -393,9 +379,7 @@ request. The RTSP client escapes its path; this one does not.
 - An answer with two `Transfer-Encoding` lines is refused with the name of the
   first only, which may be `chunked`.
 - `Ravenna::headerValue()` is called by tests only.
-- `RTSPClient.h` does not list a transfer coding among the answers it refuses,
-  and two comments of `SAPSessionList.h` speak of a session id of 0 where no
-  `o=` line counts too.
+- `RTSPClient.h` does not list a transfer coding among the answers it refuses.
 - The three optionals of `PlaybackStream` and of `CaptureStream` that are set
   together could be one struct.
 - `SessionDirectory` and `SAPSessionList` each have the ageing of a list written
@@ -410,9 +394,9 @@ request. The RTSP client escapes its path; this one does not.
   announcement is about.
 - `SAPAnnouncement::isRepeat` has a second meaning in the listed copies, heard
   more than once, which nobody reads there but the list itself. Nor are
-  `isOvertaken` and `isReplaced` anybody else's: all three are notes of
-  `SAPSessionList` on the public type of a packet, and belong in an entry of its
-  own.
+  `isReplaced` and `interval` anybody else's, and `isOvertaken` is read by
+  `SessionBook` too: all four are notes of `SAPSessionList` on the public type of
+  a packet, and belong in an entry of its own.
 - `ConnectionAPIServer::serve` and `HttpServer` still write the same exchange:
   receive, refuse, parse, OPTIONS, the handler, send, finish.
 - Three cases about what `SAPSessionList` keeps are still in

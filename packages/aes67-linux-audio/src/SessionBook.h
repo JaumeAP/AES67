@@ -41,9 +41,9 @@ public:
     void reopen();
 
     /// Takes these for all there is. An announcement counts only when it came
-    /// from the host it names as its origin, and of one session's only the last
-    /// that its host sent. Nor does a session that its host has been silent
-    /// about for some announcements, while it announces another of that name.
+    /// from the host it names as its origin, and not when that host has gone on
+    /// to another one: which has is SAPSessionList::take()'s to say, for this
+    /// and for the driver's receive streams.
     void read(const std::vector<SAPAnnouncement>& heard);
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }
