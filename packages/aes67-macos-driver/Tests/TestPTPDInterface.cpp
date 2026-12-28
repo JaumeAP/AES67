@@ -80,6 +80,8 @@ private:
 };
 
 constexpr std::chrono::milliseconds kSoon{kPTPServiceStaleMs + 3000};
+/// Between two attempts to start, where that is what a case is about.
+constexpr std::chrono::milliseconds kRetryPause{500};
 
 PTPServiceStatus lockedStatus(int64_t offsetNs) {
     PTPServiceStatus status;
@@ -442,6 +444,7 @@ TEST_CASE("A slave that cannot start is tried again, and that is said once") {
     PTPDInterface ptp(false);
     ptp.setServiceSocketPath(path);
     ptp.setLoopbackPorts(kEvent, kEvent + 1);
+    ptp.setStartRetryPause(kRetryPause);
     REQUIRE(ptp.init("lo0"));
     ptp.start();
     const PTPServiceStatus status = lockedStatus(Grandmaster::kOffsetNs);
@@ -456,7 +459,7 @@ TEST_CASE("A slave that cannot start is tried again, and that is said once") {
     CHECK_FALSE(ptp.getDiagnostics().isConnected);
     // Time for two more attempts.
     CHECK_FALSE(sender.until([&] { return ptp.getState().offset.locked(); },
-                             std::chrono::milliseconds(11000)));
+                             kRetryPause * 5 / 2));
     CHECK_FALSE(ptp.isStubMode());
 
     holder.reset();
@@ -482,18 +485,25 @@ TEST_CASE("A clock that can be master and cannot start is tried again, and that 
     PTPDInterface ptp(false);
     ptp.enableMasterCapability(PTPClockSourceKind::Internal);
     ptp.setLoopbackPorts(kEvent, kEvent + 1);
+    ptp.setStartRetryPause(kRetryPause);
     CHECK(holder->holds());
     CHECK(ptp.init("lo0"));
     ptp.start();
-    CHECK(ptp.getDiagnostics().masterClockID == "STUB-LOCAL-CLOCK (PTP START FAILED)");
-    CHECK_FALSE(ptp.getDiagnostics().isLocked);
     CHECK_FALSE(ptp.isStubMode());
-    // Time for one more attempt.
-    std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+    // It says so all the time, also while it tries again. That takes a moment,
+    // so it is asked without a pause.
+    const auto failed = [&] {
+        return ptp.getDiagnostics().masterClockID == "STUB-LOCAL-CLOCK (PTP START FAILED)";
+    };
+    bool saidSo = true;
+    const auto end = std::chrono::steady_clock::now() + kRetryPause * 5 / 2;
+    while (std::chrono::steady_clock::now() < end) saidSo = saidSo && failed();
+    CHECK(saidSo);
     CHECK_FALSE(ptp.getDiagnostics().isLocked);
 
     // With the port free it starts, and is the master of a segment with none.
     holder.reset();
+    CHECK(waitFor([&] { return !failed(); }, kRetryPause * 4));
     CHECK(waitFor([&] { return ptp.getDiagnostics().isLocked; }, std::chrono::milliseconds(20000)));
     CHECK(ptp.getRole() == PTPRole::Master);
     ptp.stop();
@@ -504,6 +514,9 @@ TEST_CASE("A clock that can be master and cannot start is tried again, and that 
     holder = std::make_unique<PortHolder>(kEvent);
     ptp.start();
     ptp.stop();
+    holder.reset();
+    std::this_thread::sleep_for(kRetryPause * 5 / 2);
+    CHECK(isFree(kEvent));
     CHECK_FALSE(ptp.getDiagnostics().isLocked);
     std::cerr.rdbuf(before);
     // Once at each outage.

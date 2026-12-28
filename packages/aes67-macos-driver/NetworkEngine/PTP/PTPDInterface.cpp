@@ -149,38 +149,27 @@ void PTPDInterface::start() {
         return;
     }
 
-    if (ptpArbitrator_ && !startArbitrator()) {
-        reportStartFailed();
-        serviceRunning_.store(true);
-        serviceThread_ = std::thread(&PTPDInterface::arbitratorLoop, this);
+    if (!ptpArbitrator_) return;
+    clearLock();   // see startSlave()
+    if (!startArbitrator()) {
+        // Made for each start, as one that has been stopped does nothing more.
+        arbitratorRetry_.emplace([this] { return !startArbitrator(); }, startRetryPause_);
+        arbitratorRetry_->wake();
     }
 }
 
 bool PTPDInterface::startArbitrator() {
-    clearLock();   // see startSlave()
-    if (!noteStart("PTP arbitrator", ptpArbitrator_->start())) return false;
-    arbitratorRuns_.store(true);
-    return true;
-}
-
-void PTPDInterface::arbitratorLoop() {
-    using Clock = std::chrono::steady_clock;
-    Clock::time_point due = Clock::now() + kSlavePause;
-    while (serviceRunning_.load()) {
-        if (Clock::now() >= due) {
-            if (startArbitrator()) return;
-            reportStartFailed();
-            due = Clock::now() + kSlavePause;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(kPTPServiceHeartbeatMs / 2));
-    }
+    // Once it runs, getDiagnostics() has it write over what a failure says here.
+    if (noteStart("PTP arbitrator", ptpArbitrator_->start())) return true;
+    reportStartFailed();
+    return false;
 }
 
 bool PTPDInterface::noteStart(const char* what, bool started) {
     if (!started && !startFailed_) {
         std::cerr << "[PTPDInterface] Failed to start " << what << " on " << interfaceName_
-                  << " — using the local clock, and trying again every " << kSlavePause.count()
-                  << " s" << '\n';
+                  << " — using the local clock, and trying again every "
+                  << std::chrono::duration<double>(startRetryPause_).count() << " s" << '\n';
     }
     if (started) {
         std::cout << "[PTPDInterface] " << what << " started on " << interfaceName_
@@ -242,12 +231,12 @@ void PTPDInterface::serviceLoop() {
             stopSlave();
             source_.store(Source::Daemon);
             taken.reset();
-            slaveDue = now + kSlavePause;
+            slaveDue = now + startRetryPause_;
             std::cout << "[PTPDInterface] Reading PTP status from " << servicePath_ << '\n';
         }
 
         if (source_.load() == Source::Daemon) {
-            if (locked) slaveDue = now + kSlavePause;
+            if (locked) slaveDue = now + startRetryPause_;
             const uint32_t sequence = status.sequence;
             if (taken != sequence) {
                 taken = sequence;
@@ -268,7 +257,7 @@ void PTPDInterface::serviceLoop() {
         }
 
         if (source_.load() != Source::Slave && now >= slaveDue) {
-            slaveDue = now + kSlavePause;
+            slaveDue = now + startRetryPause_;
             if (!startSlave() && source_.load() == Source::None) reportStartFailed();
         }
         std::this_thread::sleep_for(
@@ -290,7 +279,7 @@ void PTPDInterface::stop() {
         stopSlave();
         source_.store(Source::None);
     } else if (ptpArbitrator_) {
-        arbitratorRuns_.store(false);
+        arbitratorRetry_.reset();   // before, or it would start it again
         ptpArbitrator_->stop();
     }
 
@@ -305,7 +294,7 @@ PTPState& PTPDInterface::getState() {
 
 PTPDiagnostics PTPDInterface::getDiagnostics() {
     std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    if (arbitratorRuns_.load()) {
+    if (ptpArbitrator_ && ptpArbitrator_->isRunning()) {
         ptpArbitrator_->updateDiagnostics(diagnostics_);
     } else if (source_.load() == Source::Slave) {
         ptpSlave_->updateDiagnostics(diagnostics_);
@@ -347,13 +336,9 @@ void PTPDInterface::takeMeasurement(const PTPMeasurement& m) {
     diagnostics_.lastMessageTime = std::chrono::steady_clock::now();
 }
 
-void PTPDInterface::reportStartFailed() {
-    clearLock();
-    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
-    diagnostics_.masterClockID = "STUB-LOCAL-CLOCK (PTP START FAILED)";
-}
+void PTPDInterface::reportStartFailed() { clearLock("STUB-LOCAL-CLOCK (PTP START FAILED)"); }
 
-void PTPDInterface::clearLock() {
+void PTPDInterface::clearLock(const char* master) {
     state_.offset.clear();
     state_.frequencyDrift.store(0.0);
     state_.clockClass.store(kPtpClockClassNoMaster);
@@ -365,7 +350,7 @@ void PTPDInterface::clearLock() {
     diagnostics_.offsetStdDev.reset();
     diagnostics_.offsetNs = 0;
     diagnostics_.frequencyOffset = 0.0;
-    diagnostics_.masterClockID.clear();
+    diagnostics_.masterClockID = master;
     diagnostics_.clockClass = kPtpClockClassNoMaster;
     diagnostics_.clockAccuracy = kPtpClockAccuracyUnknown;
 }
