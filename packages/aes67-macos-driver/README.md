@@ -29,8 +29,9 @@ supplies the three `NetworkUtils` symbols the core declares without
 implementing.
 
 Clone with `--recurse-submodules`, or run `git submodule update --init
---recursive` afterwards: doctest is the submodule the tests need, and it hangs
-off the root of the monorepo at `external/doctest`, shared with the core.
+--recursive` afterwards. Two submodules are needed, both from the root of the
+monorepo: `external/doctest` for the tests, shared with the core, and
+`packages/t41-ptp` for the core's `ptp-bmca.h` and the PTP fixtures.
 `scripts/gate.sh` runs the core's own contract check, so a platform header
 finding its way in fails here too.
 

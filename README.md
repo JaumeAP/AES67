@@ -92,11 +92,11 @@ ctest --test-dir build --output-on-failure
 
 That builds the driver, which pulls the core in with it, and the test suites of
 both, listed in `packages/aes67-macos-driver/Tests/CMakeLists.txt` and
-`packages/aes67-core/CMakeLists.txt`. `external/doctest` is the submodule those
-two share; the other
-is the Linux AES67 daemon, which brings the RAVENNA kernel module it drives
-along as a submodule of its own. Neither is read by anything on macOS, and
-both want `--recurse-submodules` to be on disk at all.
+`packages/aes67-core/CMakeLists.txt`. They need two submodules:
+`external/doctest`, and `packages/t41-ptp` for its `ptp-bmca.h` and the PTP
+fixtures. The third is the Linux AES67 daemon, which brings the RAVENNA kernel
+module it drives along as a submodule of its own and which nothing on macOS
+reads. All of them want `--recurse-submodules` to be on disk.
 
 `t41-ptp` is cross-compiled for an ARM Cortex-M7 and is not wired into the
 CMake tree. Its host tests run on the Mac; its board build needs PlatformIO.
