@@ -244,6 +244,8 @@ struct StreamInfo {
     // State
     bool isActive{false};
     bool isConnected{false};
+    /// The stream is there, and silent until the PTP clock of its domain locks.
+    bool waitingForLock{false};
     std::chrono::steady_clock::time_point startTime;
 
     bool isValid() const;

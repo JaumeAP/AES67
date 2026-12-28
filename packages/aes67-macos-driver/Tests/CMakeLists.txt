@@ -728,7 +728,7 @@ target_link_libraries(TestPTPDInterface PRIVATE doctest_headers)
 target_compile_features(TestPTPDInterface PRIVATE cxx_std_17)
 
 # The suites that make a StreamManager, with what the engine pulls in.
-foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
+foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream WaitingStreams SavedStreams)
     add_executable(Test${suite}
         Test${suite}.cpp
         ../NetworkEngine/PTP/PTPClock.cpp
@@ -749,6 +749,15 @@ foreach(suite StreamManager SinkRepoint SinkRepointNetwork MultiStream)
         # PCMCodec converts samples with vDSP.
         "-framework Accelerate"
     )
+    target_compile_features(Test${suite} PRIVATE cxx_std_17)
+endforeach()
+
+# What it takes from a class each: which clocks run for the streams, and the
+# thread that looks whether one has locked.
+foreach(suite StreamClocks RepeatingTask)
+    add_executable(Test${suite} Test${suite}.cpp)
+    target_include_directories(Test${suite} PRIVATE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(Test${suite} PRIVATE aes67_net doctest_headers)
     target_compile_features(Test${suite} PRIVATE cxx_std_17)
 endforeach()
 
@@ -962,6 +971,10 @@ add_test(NAME MulticastRejoiner COMMAND TestMulticastRejoiner)
 add_test(NAME StreamManager COMMAND TestStreamManager)
 add_test(NAME SinkRepoint COMMAND TestSinkRepoint)
 add_test(NAME SinkRepointNetwork COMMAND TestSinkRepointNetwork)
+add_test(NAME WaitingStreams COMMAND TestWaitingStreams)
+add_test(NAME SavedStreams COMMAND TestSavedStreams)
+add_test(NAME StreamClocks COMMAND TestStreamClocks)
+add_test(NAME RepeatingTask COMMAND TestRepeatingTask)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
@@ -1003,6 +1016,10 @@ set_tests_properties(DeviceActivation PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamManager PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepoint PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SinkRepointNetwork PROPERTIES LABELS "unit;network" TIMEOUT 60)
+set_tests_properties(WaitingStreams PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(SavedStreams PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(StreamClocks PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(RepeatingTask PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PCMCodec PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SDPFetcher PROPERTIES LABELS "unit;network" TIMEOUT 60)
 set_tests_properties(NetworkQoS PROPERTIES LABELS "unit" TIMEOUT 60)

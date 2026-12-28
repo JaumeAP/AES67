@@ -10,10 +10,13 @@
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/ProfileAdapter.h"
 #include "NetworkEngine/StreamChannelMapper.h"
+#include "NetworkEngine/RepeatingTask.h"
 #include "NetworkEngine/StreamConfig.h"
+#include "NetworkEngine/UnloadedStreams.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RTPTransmitter.h"
 #include "PTP/PTPClock.h"
+#include "PTP/StreamClocks.h"
 #include <map>
 #include <memory>
 #include <atomic>
@@ -36,6 +39,10 @@ public:
     /// @param inputChannels  Ring buffers written by RTP receivers (RX path).
     /// @param outputChannels Ring buffers read by RTP transmitters (TX path).
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels);
+    /// With other clocks than those of this host. A test gives clocks that lock
+    /// when it says so.
+    StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
+                  DomainClocks clocks);
     ~StreamManager();
 
     // Prevent copy/move
@@ -118,23 +125,40 @@ public:
     /// nothing in the driver path ever called
     /// PTPClockManager::getClockForDomain(), so the whole PTP subsystem —
     /// slave, master, BMCA, arbitrator — was compiled and never run.
+    /// The clock stops when the last stream of its domain goes.
     ///
     /// Off by default, deliberately. Starting PTP opens multicast sockets
     /// and threads on a path that has been verified against real hardware
     /// without them; this is the one change here that can't be checked by
     /// building and running the tests. Turn it on knowingly.
     void setPTPEnabled(bool enabled);
-    bool isPTPEnabled() const { return ptpEnabled_.load(std::memory_order_relaxed); }
+    bool isPTPEnabled() const { return clocks_.enabled(); }
 
-    /// Whether to refuse audio until the PTP clock has locked, the way the
-    /// AES67 Linux daemon does. Off by default even when PTP is enabled:
-    /// on a system that currently carries audio without any PTP at all,
-    /// switching this on can only ever take audio away. Meaningless unless
-    /// setPTPEnabled(true).
-    void setRequirePTPLock(bool require) {
-        requirePTPLock_.store(require, std::memory_order_relaxed);
-    }
-    bool getRequirePTPLock() const { return requirePTPLock_.load(std::memory_order_relaxed); }
+    /// Whether a stream carries no audio until the PTP clock of its domain has
+    /// locked. Off by default even when PTP is enabled: on a system that
+    /// currently carries audio without any PTP at all, switching this on can
+    /// only ever take audio away. Meaningless unless setPTPEnabled(true).
+    ///
+    /// A stream that has to wait is a stream like any other: it has its id and
+    /// its channels, it is listed, saved, moved and removed, and its clock
+    /// runs. StreamInfo::waitingForLock says that it is silent, and it starts
+    /// by itself when the clock locks.
+    ///
+    /// The lock is asked for once. When it is lost later the stream goes on: a
+    /// sender counts its timestamps on from where they were, and stopping for a
+    /// change of grandmaster would cost more than it saves.
+    void setRequirePTPLock(bool require) { clocks_.setRequireLock(require); }
+    bool getRequirePTPLock() const { return clocks_.requiresLock(); }
+
+    /// Keeps the clocks that run running for as long as what this returns is
+    /// kept, though no stream needs them. For who removes a stream to make it
+    /// again somewhere else: a clock started anew takes seconds to lock. Not to
+    /// outlive this object.
+    [[nodiscard]] std::shared_ptr<void> holdClocks();
+
+    /// No stream that waits starts any more, and no callback comes from that,
+    /// once this returns. For the owner of the callbacks, before it goes.
+    void stopLockWatch() { lockWatch_.stop(); }
 
     /// Whether to allow streams locked to different PTP grandmasters to
     /// coexist. Two streams disciplined by different grandmasters drift
@@ -184,7 +208,9 @@ public:
     /// why nothing came back.
     StreamID importSDPURL(const std::string& url, std::string* errorOut = nullptr);
 
-    // Remove stream
+    /// Removes a stream, from the settings file too. That goes for one of
+    /// getUnloadedStreams() as well. When both have the id, for the one that is
+    /// loaded.
     bool removeStream(const StreamID& id);
 
     // Remove all streams
@@ -274,7 +300,7 @@ public:
     // Query
     //
 
-    // Get all active streams
+    // Get all active streams, those that wait for a PTP lock among them
     std::vector<StreamInfo> getActiveStreams() const;
 
     // Full SDP of every TX stream - the sources this driver offers, for SAP
@@ -389,10 +415,20 @@ public:
     // Configuration Persistence
     //
 
-    /// Load saved stream configurations from /tmp/AES67Driver/streams.json.
+    /// Loads the streams of the settings file. Once, before any is added: one
+    /// that runs already would count as not loaded. False when none was loaded,
+    /// which does not say that none is saved: see getUnloadedStreams().
     bool loadSavedStreams();
 
-    /// Persist all current streams to disk.
+    /// Whether there is a settings file, also one that cannot be read.
+    bool hasSavedFile() const;
+
+    /// What loadSavedStreams() found in the file and did not load: what is
+    /// disabled, refused or cannot be read. It stays in the file, through every
+    /// save, until removeStream().
+    std::vector<UnloadedStream> getUnloadedStreams() const;
+
+    /// Persist all current streams to disk, and those that were not loaded.
     bool saveAllStreams();
 
     // Enable/disable auto-save (automatically save after add/remove/update)
@@ -499,9 +535,22 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void notifyStreamStatusChanged(const StreamInfo& info);
 
-    /// Starts (or joins) a PTP clock for this stream's domain when PTP is
-    /// enabled. No-op when it isn't, or for a stream that declares no PTP.
-    void ensurePTPClockForDomain(int domain);
+    /// Runs the PTP clocks that the streams need and no others, and has the
+    /// locks looked at while a stream waits for one. After any change to the
+    /// streams or to their domains, with streamsMutex_ held.
+    void settleClocks();
+
+    /// Whether `managed`, which has no audio yet, has to wait for its clock.
+    void waitForLockIfDue(ManagedStream& managed);
+
+    /// Starts its receiver or transmitter, unless no Core Audio client is
+    /// running or it waits for a lock. False when it should have started and
+    /// did not. With streamsMutex_ held.
+    bool startIfDue(ManagedStream& managed);
+
+    /// Starts the streams whose clock has locked by now, on the thread of
+    /// lockWatch_. Whether others still wait.
+    bool startLockedStreams();
 
     /// Records the grandmaster the first stream declares; later streams
     /// are checked against it by canAddStream(). A stream declaring none
@@ -565,8 +614,9 @@ private:
     // streamsMutex_ held (addStream/createTxStream) and without it
     // (getAddStreamError), so it can't take that lock itself.
     std::atomic<uint32_t> playoutDelaySamples_{0};
-    std::atomic<bool> ptpEnabled_{false};
-    std::atomic<bool> requirePTPLock_{false};
+
+    StreamClocks clocks_;
+    int clockHolds_{0};   // See holdClocks(); guarded by streamsMutex_
 
     mutable std::mutex refClockMutex_;
     std::string activeGrandmaster_;
@@ -576,6 +626,7 @@ private:
 
     // Configuration management
     std::unique_ptr<StreamConfigManager> configManager_;
+    UnloadedStreams unloaded_;   // Guarded by streamsMutex_
     bool autoSaveEnabled_{true};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
@@ -588,6 +639,9 @@ private:
     StreamCallback streamAddedCallback_;
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
+
+    // Last: its thread uses the others.
+    RepeatingTask lockWatch_;
 };
 
 } // namespace AES67

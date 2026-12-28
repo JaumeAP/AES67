@@ -719,10 +719,14 @@ void AES67Device::Initialize() {
 
     // Load saved stream configurations from disk
     AES67_LOG("AES67Device: Attempting to load saved stream configurations");
-    bool loadedSavedStreams = streamManager_->loadSavedStreams();
+    const bool neverSaved = !streamManager_->hasSavedFile();
+    streamManager_->loadSavedStreams();
 
-    // If no saved streams were loaded, create test streams for initial testing
-    if (!loadedSavedStreams) {
+    // Test streams for initial testing, on a machine that has never saved any.
+    // Adding one saves the file, so a file that is there is left alone though
+    // nothing came of it: the user removed every stream, or this start could
+    // not use them, or could not read them.
+    if (neverSaved) {
         // Create test RX stream (Network → Core Audio) on channels 0-7
         AES67_LOG("AES67Device: No saved streams found, adding test RX stream (239.1.1.1:5004, 8ch @ 48kHz)");
         SDPSession testSDP;
@@ -903,6 +907,10 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
     const uint16_t sourcePort = wasStopped
         ? stoppedSourcePort
         : streamManager_->getSourcePort(running->id).value_or(0);
+
+    // The clock goes on while the sender is neither here nor there: a new one
+    // would have to lock again before it sends.
+    const auto sameClock = streamManager_->holdClocks();
 
     if (!wasStopped && !streamManager_->removeStream(running->id)) return false;
 
@@ -1129,6 +1137,9 @@ std::vector<NMOSReceiverResource> AES67Device::nmosReceiverResources() {
         receiver.name = sdp.sessionName;
         receiver.description = sdp.sessionInfo;
         receiver.subscribedMulticastAddress = sdp.connectionAddress;
+        // One that waits for a PTP lock as well: IS-04 and IS-05 have no word
+        // for it, and what a controller set up is active, silent or not.
+        //
         // A receive stream that exists is a receiver that is taking
         // something -- the fallback answer when there is no Connection API
         // to ask, and `active` in its own right for a caller that only
@@ -1202,7 +1213,9 @@ AES67Device::~AES67Device() {
     // first. ~StreamManager clears these itself now, but it raises one per
     // open stream and the members it would reach are still alive at this
     // point, which is the only moment clearing them is free.
+    // Its thread that starts the streams that waited for a lock calls them too.
     if (streamManager_) {
+        streamManager_->stopLockWatch();
         streamManager_->setStreamAddedCallback(nullptr);
         streamManager_->setStreamRemovedCallback(nullptr);
         streamManager_->setStreamStatusCallback(nullptr);
@@ -1498,6 +1511,24 @@ void SetCFBool(CFMutableDictionaryRef dict, const char* key, bool value) {
     if (keyRef) CFRelease(keyRef);
 }
 
+void SetCFStrings(CFMutableDictionaryRef dict, const char* key,
+                  const std::vector<std::string>& values) {
+    CFStringRef keyRef = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
+    CFMutableArrayRef array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+    if (keyRef && array) {
+        for (const std::string& value : values) {
+            CFStringRef text =
+                CFStringCreateWithCString(kCFAllocatorDefault, value.c_str(), kCFStringEncodingUTF8);
+            if (!text) continue;
+            CFArrayAppendValue(array, text);
+            CFRelease(text);
+        }
+        CFDictionarySetValue(dict, keyRef, array);
+    }
+    if (keyRef) CFRelease(keyRef);
+    if (array) CFRelease(array);
+}
+
 } // namespace
 
 CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
@@ -1505,8 +1536,12 @@ CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
     // "Invoked by HAL on non-realtime thread" per aspl::Object) — safe to
     // go through StreamManager/PTPClockManager's own mutexes here.
     PTPDiagnostics diag;
+    std::vector<std::string> waiting;
     if (streamManager_) {
         diag = streamManager_->getPTPDiagnostics();
+        for (const StreamInfo& info : streamManager_->getActiveStreams()) {
+            if (info.waitingForLock) waiting.push_back(info.name);
+        }
     }
     // else: streamManager_ not created yet (queried before Initialize()) —
     // diag stays at PTPDiagnostics{}'s honest defaults (disconnected).
@@ -1533,6 +1568,7 @@ CFPropertyListRef AES67Device::GetPTPDiagnosticsProperty() const {
     SetCFInt64(dict, kPTPDiagKeyCompetitorPriority2, diag.competitorPriority2);
     SetCFInt64(dict, kPTPDiagKeySyncMessagesReceived, diag.syncMessagesReceived);
     SetCFInt64(dict, kPTPDiagKeyAnnounceMessagesReceived, diag.announceMessagesReceived);
+    SetCFStrings(dict, kPTPDiagKeyWaitingStreams, waiting);
 
     return dict; // +1 from CFDictionaryCreateMutable — caller CFReleases, per RegisterCustomProperty's contract
 }
