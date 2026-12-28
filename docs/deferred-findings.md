@@ -602,7 +602,7 @@ the doubt to end before its first packet.
 
 **What happens:** which of the daemon and the slave is the source is decided
 inside the loop that reads the socket. `TestPTPDInterface.cpp` covers the rules in
-about 80 s of real time, so the sanitizer runs take it and the plain gate, which
+about 70 s of real time, so the sanitizer runs take it and the plain gate, which
 leaves out `timing`, does not.
 
 **Suggested fix:** a small class with no clock and no sockets, given the time and
@@ -643,7 +643,9 @@ master capable. One that is may have other devices following it.
 - The slave says once why it cannot start, and `PTPDInterface` once that it could
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a
-  daemon has measured since.
+  daemon has measured since. `PTPMaster::start` has a copy of how the slave says
+  it once (`startFailed_`, and a stream that writes nowhere): let `createSockets`
+  of both give the reason back, and one shared helper log it.
 - The comment on `PTPDInterface` in its header says that a change of source needs
   a daemon that locks or loses its lock; one that goes silent changes it too, and
   a slave waits two seconds at the start if there is a socket.
@@ -653,7 +655,7 @@ master capable. One that is may have other devices following it.
   and a `REQUIRE` that fails in `TestPTPDInterface.cpp` while stderr is caught
   leaves it pointing at a buffer that is gone.
 - The comment on timeouts in the driver's `Tests/CMakeLists.txt` names a slowest
-  suite of 2.2 s; `PTPDInterface` takes about 80.
+  suite of 2.2 s; `PTPDInterface` takes about 70.
 - `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
   production, and does not lock to a clock seconds away: remove it.
 - `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
