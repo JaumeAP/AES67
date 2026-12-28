@@ -39,15 +39,17 @@ public:
     /// `newest` and `runStart` as PlayoutCursor::next() takes them.
     Turn next(uint64_t newest, uint64_t runStart) {
         Turn turn;
+        const bool played = cursor_.playing() > 1;
         turn.step = cursor_.next(newest, runStart);
-        // A turn that found nothing leaves the ring a packet short. When the
+        // A turn that played nothing leaves the ring a packet short, whether
+        // nothing was there or a new run's cushion was filling. When the
         // packets then come all at once, as after a machine stood still, that
         // many are played at once. Half a per cent faster would do the same in
         // ten seconds for 50 ms, and a reader that resamples for the difference
         // of two crystals can neither follow that nor tell it from a drift.
         // They may come in parts, so that the ring looks right in between; what
         // has not come after kLate is not taken for late any more.
-        if (turn.step.action == PlayoutCursor::Action::Underrun) {
+        if (played && turn.step.action != PlayoutCursor::Action::Play) {
             owed_ = std::min(owed_ + 1, capacity_);
             sinceEmpty_ = std::chrono::nanoseconds(0);
         } else if (owed_ > 0 && turn.step.waiting > cushion_) {
@@ -68,14 +70,14 @@ public:
     uint64_t playing() const { return cursor_.playing(); }
 
 private:
-    /// How long after a turn that found nothing its packet may still come.
+    /// How long after a turn that played nothing its packet may still come.
     static constexpr std::chrono::milliseconds kLate{100};
 
     PlayoutCursor cursor_;
     RateMatcher rate_;
     uint64_t cushion_;
     uint64_t capacity_;
-    uint64_t owed_{0};  ///< turns that found nothing and were not made up for
+    uint64_t owed_{0};  ///< turns that played nothing and were not made up for
     std::chrono::nanoseconds sinceEmpty_{0};  ///< since the last of them
     std::chrono::nanoseconds packetTime_;
 };

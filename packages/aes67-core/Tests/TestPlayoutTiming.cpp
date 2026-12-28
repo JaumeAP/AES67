@@ -446,6 +446,20 @@ TEST_CASE("Packets that come in parts after a stall are played at once too") {
     CHECK(turn() == 0);
 }
 
+TEST_CASE("After a stall long enough for a new run what waits is played at once too") {
+    // 100 ms: SequenceTracker starts a new run then, and its cushion has to
+    // fill. Sixty turns find nothing, and forty the first packet of the run.
+    PlayoutSchedule schedule(kCushion, kSlots, std::chrono::nanoseconds(1'000'000));
+    uint64_t newest = kCushion - 1;
+    for (int i = 0; i < 1000; ++i) schedule.next(++newest, 1);
+    for (uint64_t i = 0; i < kCushion + 60; ++i) schedule.next(newest, 1);
+    const uint64_t run = ++newest;
+    for (int i = 0; i < 40; ++i) schedule.next(newest, run);
+    newest += 99;
+    while (schedule.next(newest, run).untilNext.count() == 0) {}
+    CHECK(newest + 1 - schedule.playing() <= kCushion);
+}
+
 TEST_CASE("Packets that come late long after a stall are left to the rate") {
     PlayoutSchedule schedule(1, kSlots, std::chrono::nanoseconds(1'000'000));
     uint64_t newest = 0;
