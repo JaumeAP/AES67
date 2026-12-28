@@ -12,7 +12,7 @@ void usage() {
                  "usage: aes67-ptpd [--interface NAME] [--profile NAME]\n"
                  "                  [--priority1 N] [--priority2 N] [--utc-offset N]\n"
                  "                  [--phc /dev/ptpN] [--reference]\n"
-                 "                  [--reference-channel N]\n"
+                 "                  [--reference-channel N] [--reference-pin N]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
                  "profiles: aes67, aes67-tight, default1588, gptp\n"
@@ -53,6 +53,10 @@ CommandLineResult parseCommandLine(int argc, char** argv, CommandLine& out) {
             if (!needInt(argc, argv, i, 0, 4294967295LL)) return CommandLineResult::Bad;
             out.useReference = true;
             out.referenceChannel = static_cast<unsigned int>(number);
+        } else if (option == "--reference-pin") {
+            if (!needInt(argc, argv, i, 0, 4294967295LL)) return CommandLineResult::Bad;
+            out.useReference = true;
+            out.referencePin = static_cast<unsigned int>(number);
         } else if (option == "--interface") {
             if (!need(argc, argv, i)) return CommandLineResult::Bad;
             out.config.interfaceName = value;

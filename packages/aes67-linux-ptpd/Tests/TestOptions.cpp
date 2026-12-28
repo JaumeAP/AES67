@@ -151,6 +151,12 @@ TEST_CASE("Naming A Reference Channel Turns The Reference On") {
     REQUIRE(parse({"--reference-channel", "3"}, cli) == CommandLineResult::Ok);
     CHECK(cli.useReference);
     CHECK(cli.referenceChannel == 3);
+    CHECK(cli.referencePin == 0);
+
+    CommandLine pin;
+    REQUIRE(parse({"--reference-pin", "2"}, pin) == CommandLineResult::Ok);
+    CHECK(pin.useReference);
+    CHECK(pin.referencePin == 2);
 }
 
 TEST_CASE("Everything The Usage Text Lists Is Accepted Together") {

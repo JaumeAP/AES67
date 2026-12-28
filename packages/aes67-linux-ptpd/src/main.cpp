@@ -7,7 +7,7 @@
 // Usage:
 //   aes67-ptpd [--interface eth0] [--profile aes67] [--priority1 128]
 //              [--priority2 128] [--utc-offset 37] [--phc /dev/ptp0]
-//              [--reference] [--reference-channel 0]
+//              [--reference] [--reference-channel 0] [--reference-pin 0]
 //              [--allow-software-timestamps] [--verbose]
 //
 // It needs CAP_NET_ADMIN to turn the NIC's timestamping on and CAP_NET_BIND_SERVICE
@@ -19,16 +19,22 @@
 #include "Options.h"
 #include "PhcClock.h"
 #include "PtpSockets.h"
+#include "ReferenceLoop.h"
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
 
 namespace {
 
 std::atomic<bool> g_running{true};
+
+/// Inside this the clock counts as being on the pulse.
+constexpr int64_t kLockWindowNs = 100;
 
 void handleSignal(int) { g_running.store(false, std::memory_order_release); }
 
@@ -83,22 +89,23 @@ int main(int argc, char** argv) {
     // The reference is what turns a precise clock into a right one. Without
     // it every device on the network agrees with this one and the whole
     // network drifts together, away from the studio.
-    ExternalReference reference;
-    ExternalReference* referencePointer = nullptr;
+    ExternalReference pulse;
+    std::optional<ReferenceLoop> reference;
     if (useReference) {
-        if (!reference.enable(clock, referenceChannel, error)) {
+        if (!pulse.enable(clock, referenceChannel, cli.referencePin, error)) {
             std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
             std::fprintf(stderr,
                          "[ptpd] refusing to run disciplined when the reference "
                          "cannot be stamped by the clock that stamps the packets\n");
             return 1;
         }
-        referencePointer = &reference;
+        reference.emplace(pulse, kLockWindowNs, pulse.currentFrequency());
+        reference->restart(std::chrono::steady_clock::now(), pulse.mayBeArmed());
         std::printf("[ptpd] reference on channel %u of %s, free-running until it locks\n",
                     referenceChannel, clock.devicePath().c_str());
     }
 
-    Grandmaster grandmaster(sockets, clock, config, referencePointer);
+    Grandmaster grandmaster(sockets, clock, config, reference ? &*reference : nullptr);
     if (!grandmaster.start(error)) {
         std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
         return 1;

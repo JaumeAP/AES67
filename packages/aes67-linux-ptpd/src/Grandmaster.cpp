@@ -205,7 +205,7 @@ void Grandmaster::servicePort(int fd) {
 void Grandmaster::followTheReference() {
     if (reference_ == nullptr) return;
 
-    reference_->service();
+    reference_->service(Clock::now());
     const ReferenceStatus& status = reference_->status();
     if (status.locked == announcedLocked_) return;
 

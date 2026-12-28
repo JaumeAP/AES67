@@ -30,6 +30,7 @@ struct CommandLine {
     bool allowSoftwareTimestamps = false;
     bool useReference = false;
     unsigned int referenceChannel = 0;
+    unsigned int referencePin = 0;
 };
 
 enum class CommandLineResult {
