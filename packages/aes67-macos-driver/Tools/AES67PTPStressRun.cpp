@@ -32,6 +32,7 @@
 #include "Shared/ToolOptions.h"
 
 #include "NetworkEngine/PTP/PTPMaster.h"
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
 
@@ -128,6 +129,7 @@ int main(int argc, char** argv) {
 
     PTPSlaveConfig slaveConfig;
     slaveConfig.interfaceName = interfaceName;
+    slaveConfig.portNumber = kSlaveOnlyPortNumber;
     slaveConfig.eventPort = eventPort;
     slaveConfig.generalPort = generalPort;
     slaveConfig.announceIntervalMs = 250;

@@ -17,6 +17,7 @@
 #include "support/PtpMessages.h"
 
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
 #include <cmath>
@@ -759,6 +760,25 @@ TEST_CASE("What this port sent itself is not a master's") {
     CHECK(diagnosticsOf(slave).isConnected);
     deliverSyncPair(slave, own, 1, 1000000000ULL, 1000005000ULL, another);
     CHECK(slave.getOffsetNs() == 5000);
+}
+
+TEST_CASE("A slave beside this driver's master, of one MAC, follows it") {
+    // Both have the clock identity of the interface, which lo0 cannot show: it
+    // has no MAC, and each instance there makes up an identity.
+    const auto isFollowed = [](uint16_t slavePort) {
+        PTPSlaveConfig config = slaveConfig();
+        config.portNumber = slavePort;
+        PTPSlave slave(config);
+        ClockId shared{};
+        const PTPPortIdentity self = slave.getPortIdentity();
+        for (size_t i = 0; i < shared.size(); ++i) shared[i] = self.clockIdentity.id[i];
+        deliverMaster(slave, fromPort(announce(shared, 6), kMasterCapablePortNumber));
+        return diagnosticsOf(slave).isConnected;
+    };
+    CHECK(isFollowed(kSlaveOnlyPortNumber));
+    CHECK(isFollowed(kDaemonPortNumber));
+    // What a configuration that sets none has is the master's own.
+    CHECK_FALSE(isFollowed(PTPSlaveConfig{}.portNumber));
 }
 
 TEST_CASE("A message that is wrong about its length or its time is dropped") {

@@ -29,6 +29,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/PTP/PTPMaster.h"
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/RTP/SenderTimestamp.h"
@@ -73,6 +74,7 @@ TEST_CASE("Master And Slave Complete The Full Exchange Over Loopback") {
 
     PTPSlaveConfig slaveConfig;
     slaveConfig.interfaceName = kInterface;
+    slaveConfig.portNumber = kSlaveOnlyPortNumber;
     slaveConfig.eventPort = kTestEventPort;
     slaveConfig.generalPort = kTestGeneralPort;
     slaveConfig.announceIntervalMs = 250;
@@ -157,6 +159,7 @@ TEST_CASE("Sender Timestamps Count The Grandmaster's Own Timescale") {
     masterConfig.priority1 = 1;
     PTPSlaveConfig slaveConfig;
     slaveConfig.interfaceName = kInterface;
+    slaveConfig.portNumber = kSlaveOnlyPortNumber;
     slaveConfig.eventPort = 10321;
     slaveConfig.generalPort = 10322;
     slaveConfig.announceIntervalMs = 250;
@@ -217,6 +220,7 @@ TEST_CASE("Slave Follows The Intervals The Master Advertises") {
 
     PTPSlaveConfig slaveConfig;
     slaveConfig.interfaceName = kInterface;
+    slaveConfig.portNumber = kSlaveOnlyPortNumber;
     slaveConfig.eventPort = kTestEventPort + 2;
     slaveConfig.generalPort = kTestGeneralPort + 2;
     slaveConfig.announceIntervalMs = 1000;      // deliberately wrong

@@ -12,6 +12,7 @@
 
 #include "NetworkEngine/PTP/PTPDInterface.h"
 #include "NetworkEngine/PTP/PTPMaster.h"
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPService.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPTime.h"
@@ -353,6 +354,7 @@ TEST_CASE("No change of who measures moves the timestamp of a sender that is on 
 
     PTPSlaveConfig daemonConfig;
     daemonConfig.interfaceName = "lo0";
+    daemonConfig.portNumber = kDaemonPortNumber;
     daemonConfig.eventPort = kEvent;
     daemonConfig.generalPort = kEvent + 1;
     daemonConfig.multicastLoopback = true;
@@ -393,7 +395,7 @@ TEST_CASE("No change of who measures moves the timestamp of a sender that is on 
                                     ptp.getDiagnostics().delayRespMessagesReceived > answered + 2; },
                        std::chrono::milliseconds(15000)));
     CHECK(sender.until([&] { return asked.ports().size() >= 2; }, std::chrono::milliseconds(3000)));
-    CHECK(asked.ports() == std::set<int>{1, 2});
+    CHECK(asked.ports() == std::set<int>{kSlaveOnlyPortNumber, kDaemonPortNumber});
 
     // It says so, and takes the place of a slave that is locked too.
     const auto publish = [&] {

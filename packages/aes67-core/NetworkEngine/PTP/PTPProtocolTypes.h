@@ -311,9 +311,11 @@ struct PTPSlaveConfig {
     // has an effect in peer-to-peer mode.
     bool respondToPdelayReq = true;
 
-    // portNumber of this PTP port (IEEE 1588-2008 sec 7.5.2.3). One per
-    // physical port; it only needs setting when two ports share a clock
-    // identity, which is what happens with two instances on one host.
+    // portNumber of this PTP port (IEEE 1588-2008 sec 7.5.2.3). It must differ
+    // from that of every other port of the same clock identity, a master
+    // included: every instance on one interface has one identity, from its MAC,
+    // and a slave drops what comes with its own identity and number as its
+    // own. The default is what a master has, so a slave beside one sets this.
     uint16_t portNumber = 1;
 
     // IEEE 1588-2008 §13.1 ports; overridable for the unprivileged
