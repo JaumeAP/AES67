@@ -49,6 +49,9 @@ private:
     void start(Clock::time_point now);
     void stop();
 
+    /// The card as it is, or as it was asked for while it has never been open.
+    CardFormat card() const;
+
     /// What keeps this session from being played here, or nothing.
     std::optional<std::string> whyNot(const SDPSession& session) const;
 
@@ -64,6 +67,7 @@ private:
     Clock::time_point nextStart_{};
     std::unique_ptr<PlaybackStream> playback_;
     std::unique_ptr<RTPReceiver> receiver_;
+    RTP::RingLimits limits_;  ///< what the receiver was made with
 };
 
 }  // namespace AES67::LinuxAudio

@@ -369,10 +369,10 @@ TEST_CASE("A stream that does not go with what the card made of its period is re
     auto fast = sender("Fast", "239.255.80.12", {0, 1});
     fast.rate = 192000;
     const DescriptionFile file(fast);
-    bench.settings.playback->period = 128;
+    bench.settings.playback->period = 2048;
     bench.settings.playback->buffer = 0;
     bench.settings.receivers = {receiver("Back", file.path, {{0, 0}})};
-    bench.speakers->period.store(256);
+    bench.speakers->period.store(4096);
     bench.speakers->present.store(false);
     Service service(bench.settings, bench.parts());
     const auto tick = [&] { service.tick(Service::Clock::now()); };
@@ -385,7 +385,30 @@ TEST_CASE("A stream that does not go with what the card made of its period is re
     CHECK(within(2.0, tick, [&] {
         return stateOf(service.status().receivers, "Back") == "failed";
     }));
-    CHECK(service.status().receivers[0].error.find("a card period of 256") != std::string::npos);
+    CHECK(service.status().receivers[0].error.find("a card period of 4096") != std::string::npos);
+}
+
+TEST_CASE("A card that makes a much longer period of the one asked for is played on") {
+    // The receiver was made for the 64 that were asked for, and its ring would
+    // not let one of 4096 collect.
+    Bench bench;
+    const auto stereo = sender("Stereo", "239.255.80.22", {0, 1});
+    const DescriptionFile file(stereo);
+    bench.settings.senders = {stereo};
+    bench.settings.playback->period = 64;
+    bench.settings.playback->buffer = 0;
+    bench.settings.receivers = {receiver("Back", file.path, {{0, 0}})};
+    bench.speakers->period.store(4096);
+    bench.speakers->present.store(false);
+    Service service(bench.settings, bench.parts());
+    const auto tick = [&] { service.tick(Service::Clock::now()); };
+    const bool heard = within(5.0, tick, [&] {
+        return stateOf(service.status().receivers, "Back") == "receiving";
+    });
+    if (noMulticast()) return;
+    REQUIRE(heard);
+    bench.speakers->present.store(true);
+    CHECK(within(15.0, tick, [&] { return bench.plays(0, 0); }));
 }
 
 TEST_CASE("After a change of channels the two of a stream are still together") {

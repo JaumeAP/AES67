@@ -22,6 +22,10 @@ namespace AES67::LinuxAudio {
 
 /// What the configuration asks for.
 struct CardSettings {
+    /// What "period" may be.
+    static constexpr unsigned kLeastPeriod = 16;
+    static constexpr unsigned kMostPeriod = 4096;
+
     std::string device{"default"};
     unsigned rate{48000};
     unsigned channels{2};

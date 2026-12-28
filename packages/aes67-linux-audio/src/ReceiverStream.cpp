@@ -84,8 +84,12 @@ std::optional<std::string> ReceiverStream::whyNot(const SDPSession& session) con
                    std::to_string(route.streamChannel + 1);
         }
     }
+    return PlaybackStream::whyNot(session.sampleRate, frames, card());
+}
+
+CardFormat ReceiverStream::card() const {
     const CardFormat real = engine_.status().format;
-    return PlaybackStream::whyNot(session.sampleRate, frames, real.period != 0 ? real : asked_);
+    return real.period != 0 ? real : asked_;
 }
 
 void ReceiverStream::start(Clock::time_point now) {
@@ -110,10 +114,11 @@ void ReceiverStream::start(Clock::time_point now) {
     mapping.streamChannelCount = session_->numChannels;
     mapping.deviceChannelCount = session_->numChannels;
     mapping.routes = settings_.routes;
+    limits_ = PlaybackStream::limitsFor(session_->sampleRate, frames, card());
     const uint32_t delayFrames = settings_.delayMs * session_->sampleRate / 1000;
     receiver_ = std::make_unique<RTPReceiver>(*session_, mapping, rings_,
                                               jitterSlots(delayFrames, frames), interfaceIP_,
-                                              delayFrames);
+                                              delayFrames, limits_);
     if (!receiver_->start()) {
         stop();
         error_ = "cannot receive " + session_->connectionAddress + ":" +
@@ -140,6 +145,11 @@ void ReceiverStream::tick(Clock::time_point now) {
         error_ = std::move(*reason);
         nextStart_ = now;
         return;
+    }
+    // Made for the card that was asked for, and this is another.
+    if (receiver_ && limits_ != PlaybackStream::limitsFor(session_->sampleRate,
+                                                          packetFrames(*session_), card())) {
+        restart();
     }
     if (!receiver_ && now >= nextStart_) start(now);
 }

@@ -47,7 +47,8 @@ CardSettings cardFrom(const JsonValue& json, const std::string& path) {
                                 "has to be S32_LE, S24_3LE, S24_LE, FLOAT_LE, S16_LE or auto");
         }
     }
-    card.period = static_cast<unsigned>(keys.number("period", 16, 4096, 256));
+    card.period = static_cast<unsigned>(keys.number("period", CardSettings::kLeastPeriod,
+                                                     CardSettings::kMostPeriod, 256));
     if (keys.has("buffer")) {
         card.buffer = static_cast<unsigned>(keys.number("buffer", 32, 65536, 0));
         if (card.buffer < 2 * card.period) {

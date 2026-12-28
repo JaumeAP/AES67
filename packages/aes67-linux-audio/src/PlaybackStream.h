@@ -22,6 +22,7 @@
 #include "AudioCard.h"
 #include "BlockResampler.h"
 #include "LevelWatch.h"
+#include "NetworkEngine/RTP/RingGuard.h"
 #include "RateLoop.h"
 #include "Rings.h"
 #include "StartGate.h"
@@ -40,10 +41,14 @@ public:
     PlaybackStream(Rings& rings, std::vector<size_t> channels, unsigned rate,
                    size_t packetFrames);
 
-    /// Why this stream cannot be played on such a card: RingGuard, on the
-    /// other side of the ring, lets no more than this wait there.
+    /// Why this stream cannot be played on such a card: a ring does not hold
+    /// what has to wait there.
     static std::optional<std::string> whyNot(unsigned rate, size_t packetFrames,
                                              const CardFormat& card);
+
+    /// What the ring's other side has to know of this one, for RTPReceiver.
+    static RTP::RingLimits limitsFor(unsigned rate, size_t packetFrames,
+                                            const CardFormat& card);
 
     /// For this card. Allocates; while the audio thread does not know the
     /// stream yet, or does not run. On a card that whyNot() refuses the stream

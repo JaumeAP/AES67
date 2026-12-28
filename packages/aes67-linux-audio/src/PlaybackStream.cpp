@@ -1,8 +1,8 @@
 #include "PlaybackStream.h"
 
-#include "NetworkEngine/RTP/RingGuard.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <utility>
@@ -13,31 +13,42 @@ namespace {
 /// How late the receiver's thread may be while a clock steps.
 constexpr double kLateSeconds = 0.0007;
 
+/// All in the stream's frames.
 struct Levels {
+    double step;       ///< RateLoop::stepFor()
+    size_t block;      ///< a period of the card's
     size_t left;       ///< in the ring after a read, on average
-    size_t block;      ///< a period of the card's, in the stream's frames
-    size_t mostExtra;  ///< above the target, before RingGuard leaves packets out
+    size_t mostExtra;  ///< above the target, before that is worth an interruption
+    size_t target;     ///< in ring and card together, before a read
+    size_t room;       ///< what the ring may hold
 };
 
 std::optional<Levels> levelsFor(unsigned rate, size_t packetFrames, const CardFormat& card) {
-    // The level goes half a packet up and down around its mean, and the mean
-    // moves when a clock steps. With packets of 1 ms or less the usual margin is
-    // enough for that; longer ones need more, and where RingGuard has no room
-    // for the usual one it may be less, down to that.
-    const auto moves = static_cast<size_t>(std::ceil(RateLoop::furthest(
-        rate, RateLoop::stepFor(packetFrames, rate, card.period, card.rate))));
-    const size_t swing = packetFrames / 2 + moves;
-    const size_t least = swing + static_cast<size_t>(kLateSeconds * rate);
-    const auto usual = static_cast<size_t>(LevelWatch::kMarginSeconds * rate);
+    const double inPerOut = static_cast<double>(rate) / card.rate;
     Levels levels{};
-    levels.block = static_cast<size_t>(
-        std::ceil(static_cast<double>(card.period) * rate / card.rate));
-    const size_t room = RTP::RingGuard::roomFor(levels.block);
-    const size_t others = packetFrames + levels.block + swing;
-    if (others + least > room || room > kRingFrames) return std::nullopt;
-    levels.left = packetFrames + std::max(least, std::min(usual, room - others));
-    const size_t before = levels.left + levels.block;
-    levels.mostExtra = std::max(moves, (room - before - packetFrames / 2) / 2);
+    levels.step = RateLoop::stepFor(packetFrames, rate, card.period, card.rate);
+    levels.block = static_cast<size_t>(std::ceil(static_cast<double>(card.period) * inPerOut));
+
+    // How far the level may be from the target with nothing wrong: half a
+    // packet up and down, its mean when a clock steps, and a thread that is
+    // late. As much is kept free below and above. With packets of 1 ms or less
+    // the usual margins are more than that.
+    const size_t swing = packetFrames / 2 +
+                         static_cast<size_t>(std::ceil(RateLoop::furthest(rate, levels.step))) +
+                         static_cast<size_t>(kLateSeconds * rate);
+    levels.left =
+        packetFrames + std::max(swing, static_cast<size_t>(LevelWatch::kMarginSeconds * rate));
+    levels.mostExtra =
+        std::max(swing, static_cast<size_t>(LevelWatch::kMostExtraSeconds * rate));
+    levels.target = levels.left + static_cast<size_t>(static_cast<double>(card.buffer) * inPerOut);
+
+    // While the card's thread is late, what the card has played is in the ring
+    // instead, up to all of it. A larger buffer than there is room for only
+    // makes that less.
+    const size_t least = levels.left + levels.block + levels.mostExtra + packetFrames;
+    if (least > kRingFrames) return std::nullopt;
+    levels.room =
+        std::min(kRingFrames, levels.target + levels.block + levels.mostExtra + packetFrames);
     return levels;
 }
 
@@ -56,12 +67,21 @@ std::optional<std::string> PlaybackStream::whyNot(unsigned rate, size_t packetFr
     std::string reason = "packets of " + std::to_string(packetFrames) +
                          " frames and a card period of " + std::to_string(card.period) +
                          " do not go together: the ring between them is too short";
+    // The nearest one: only a period that is too long is refused.
     CardFormat other = card;
-    for (other.period = 1024; other.period >= 16; other.period /= 2) {
+    for (other.period = std::bit_floor(card.period); other.period >= CardSettings::kLeastPeriod;
+         other.period /= 2) {
         if (!levelsFor(rate, packetFrames, other)) continue;
         return reason + ". A \"period\" of " + std::to_string(other.period) + " would do";
     }
     return reason;
+}
+
+RTP::RingLimits PlaybackStream::limitsFor(unsigned rate, size_t packetFrames,
+                                                 const CardFormat& card) {
+    const auto levels = levelsFor(rate, packetFrames, card);
+    if (!levels) return {};
+    return {levels->left, levels->room};
 }
 
 void PlaybackStream::prepare(const CardFormat& card) {
@@ -72,14 +92,10 @@ void PlaybackStream::prepare(const CardFormat& card) {
     const auto levels = levelsFor(rate_, packetFrames_, card);
     if (!levels || channels_.empty()) return;  // render() is silence from here on
 
-    const double target =
-        static_cast<double>(levels->left) + static_cast<double>(card.buffer) * inPerOut_;
-    const double mostExtra = std::min(static_cast<double>(levels->mostExtra),
-                                      LevelWatch::kMostExtraSeconds * rate_);
+    const auto target = static_cast<double>(levels->target);
     resampler_ = BlockResampler::toCard(card.period, inPerOut_, channels_.size());
-    loop_.emplace(rate_, target,
-                  RateLoop::stepFor(packetFrames_, rate_, card.period, card.rate));
-    watch_.emplace(card, target + mostExtra);
+    loop_.emplace(rate_, target, levels->step);
+    watch_.emplace(card, target + static_cast<double>(levels->mostExtra));
     gate_.emplace(card, levels->block, levels->left);
     meter_.target.store(static_cast<uint32_t>(levels->left + levels->block));
 }
