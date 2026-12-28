@@ -78,6 +78,40 @@ bool isForPort(const PTPHeader& header, const PortContext& port) {
            header.sourcePortIdentity.clockIdentity != port.clockIdentity;
 }
 
+PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& dataset) {
+    PTPAnnounceData data{};
+    PTPPortIdentity self;
+    self.clockIdentity = port.clockIdentity;
+    self.portNumber = port.portNumber;
+    data.setSourcePort(self);
+    data.setGrandmasterId(dataset.clockIdentity);
+    data.dataset.priority1 = dataset.priority1;
+    data.dataset.clockClass = dataset.clockClass;
+    data.dataset.clockAccuracy = dataset.clockAccuracy;
+    data.dataset.offsetScaledLogVariance = dataset.offsetScaledLogVariance;
+    data.dataset.priority2 = dataset.priority2;
+    data.dataset.stepsRemoved = dataset.stepsRemoved;
+    data.timeSource = dataset.timeSource;
+    return data;
+}
+
+PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header) {
+    PTPAnnounceData announce{};
+    announce.setSourcePort(header.sourcePortIdentity);
+    announce.dataset.priority1 = data[47];
+    announce.dataset.clockClass = data[48];
+    announce.dataset.clockAccuracy = data[49];
+    announce.dataset.offsetScaledLogVariance = get16(data + 50);
+    announce.dataset.priority2 = data[52];
+    PTPClockIdentity grandmaster;
+    std::memcpy(grandmaster.id.data(), data + 53, 8);
+    announce.setGrandmasterId(grandmaster);
+    announce.dataset.stepsRemoved = get16(data + 61);
+    announce.timeSource = data[63];
+    announce.logAnnounceInterval = header.logMessageInterval;
+    return announce;
+}
+
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      const AnnounceDataset& dataset, uint16_t sequenceId,
                      int8_t logAnnounceInterval, uint64_t originTimeNs) {
@@ -90,9 +124,8 @@ size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
               static_cast<uint16_t>(kAnnounceSize), flags, sequenceId,
               kControlOther, logAnnounceInterval);
 
-    // sec 13.5. The originTimestamp of an Announce is not used for
-    // synchronisation and is sent as the current time rather than as zero,
-    // which is what every implementation on the wire does.
+    // sec 13.5.2.1. The originTimestamp of an Announce is not used for
+    // synchronisation: zero, or the current time to within a second.
     putTimestamp(out + 34, originTimeNs);
     put16(out + 44, static_cast<uint16_t>(dataset.currentUtcOffset));
     out[46] = 0;  // reserved

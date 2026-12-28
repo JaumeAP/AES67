@@ -182,10 +182,9 @@ TEST_CASE("The module takes what the daemon puts on the wire") {
     const pid_t daemon = startDaemon();
     REQUIRE(daemon > 0);
 
-    // Long enough for an announce and several sync pairs at any profile this
-    // daemon serves: the AES67 profiles are eight syncs a second and the
-    // 1588 default one a second.
-    const std::vector<Captured> heard = capture(eventFd, generalFd, 4000);
+    // It listens for three seconds before its first message. After them, long
+    // enough for an announce and several sync pairs.
+    const std::vector<Captured> heard = capture(eventFd, generalFd, 8000);
 
     stopDaemon(daemon);
     ::close(eventFd);

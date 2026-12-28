@@ -19,8 +19,9 @@ namespace AES67::LinuxPtpd {
 struct GrandmasterConfig {
     std::string interfaceName = "eth0";
     /// The name of a profile in packages/aes67-profiles: "aes67",
-    /// "aes67-tight", "default1588" or "gptp". The five numbers it fixes are
-    /// not repeated here.
+    /// "aes67-tight" or "default1588". The five numbers it fixes are not
+    /// repeated here. Not "gptp": it measures the peer delay, and this port
+    /// does the end-to-end one only.
     std::string profileName = "aes67";
     uint8_t priority1 = 128;
     uint8_t priority2 = 128;

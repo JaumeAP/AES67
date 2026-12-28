@@ -25,6 +25,9 @@ namespace {
 const PTPClockIdentity kSlave = PTPClockIdentity::fromMAC(
     std::array<uint8_t, 6>{0x02, 0x00, 0x00, 0x00, 0x00, 0x99}.data());
 
+/// Three intervals of one second (sec 9.2.6.11, announceReceiptTimeout 3).
+constexpr int64_t kListeningMs = 3000;
+
 struct Bench {
     explicit Bench(const GrandmasterConfig& config = {})
         : net(clock), port(net, clock, config) {}
@@ -39,7 +42,12 @@ struct Bench {
         return Grandmaster::TimePoint{} + std::chrono::hours(1) + std::chrono::milliseconds(ms);
     }
 
-    bool start() { return port.start(at(net.nowMs), error); }
+    /// Until the moment before it would send its first message.
+    bool start() {
+        if (!port.start(at(net.nowMs), error)) return false;
+        run(kListeningMs - 1);
+        return running && net.sent.empty() && port.role() == PortRole::Listening;
+    }
 
     void run(int64_t ms) {
         for (int64_t i = 0; i < ms && running; ++i) {
@@ -89,6 +97,38 @@ std::vector<uint8_t> request(PTPMessageType type, uint16_t sequence, uint8_t min
     message[31] = static_cast<uint8_t>(sequence);
     return message;
 }
+
+/// Another master of the segment. It is heard only while it announces.
+struct OtherMaster {
+    uint8_t lastOctet = 0x50;
+    uint8_t priority1 = 128;
+    uint8_t clockClass = 248;
+    uint8_t domain = 0;
+    int8_t logInterval = 0;
+    uint16_t sequence = 0;
+
+    std::vector<uint8_t> announce() {
+        PortContext context;
+        const std::array<uint8_t, 6> address{0x02, 0x00, 0x00, 0x00, 0x00, lastOctet};
+        context.clockIdentity = PTPClockIdentity::fromMAC(address.data());
+        context.domainNumber = domain;
+        AnnounceDataset dataset;
+        dataset.clockIdentity = context.clockIdentity;
+        dataset.priority1 = priority1;
+        dataset.clockClass = clockClass;
+        std::vector<uint8_t> message(kAnnounceSize);
+        buildAnnounce(message.data(), message.size(), context, dataset, sequence++, logInterval, 0);
+        return message;
+    }
+
+    /// For `seconds`, one a second.
+    void over(Bench& bench, int seconds) {
+        for (int i = 0; i < seconds; ++i) {
+            bench.net.deliver(Channel::General, announce());
+            bench.run(1000);
+        }
+    }
+};
 
 }  // namespace
 
@@ -249,10 +289,227 @@ TEST_CASE("Nothing is sent without a link, and all of it again with one") {
     CHECK(bench.net.sent.size() == before);
     bench.net.stampingWorks = true;
     const size_t syncs = bench.net.count(PTPMessageType::Sync);
-    bench.run(3900);
+    // It listens first, as it did when it started.
+    bench.run(kListeningMs - 100);
+    CHECK(bench.net.sent.size() == before);
+    bench.run(4000);
     CHECK(bench.net.count(PTPMessageType::Sync) >= syncs + 28);
     CHECK(bench.net.count(PTPMessageType::Delay_Resp) == 0);
     CHECK(bench.net.count(PTPMessageType::Announce) >= 8);
+}
+
+TEST_CASE("A better master is given way to, and what it leaves is taken") {
+    Bench bench;
+    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    OtherMaster other;
+    other.priority1 = 127;
+    other.over(bench, 20);
+    CHECK(bench.net.sent.empty());
+    CHECK(bench.port.role() == PortRole::Passive);
+    REQUIRE(bench.port.inCharge());
+    CHECK(bench.port.inCharge()->dataset.priority1 == 127);
+
+    // Its last Announce was a second ago: three intervals after it.
+    bench.run(1990);
+    CHECK(bench.net.sent.empty());
+    bench.run(20);
+    CHECK(bench.port.role() == PortRole::Master);
+    CHECK(bench.net.count(PTPMessageType::Announce) == 1);
+    CHECK(bench.port.inCharge()->dataset.priority1 == 128);
+    bench.run(5000);
+
+    // Back: the second Announce makes it a master again (sec 9.3.2.5).
+    bench.net.deliver(Channel::General, other.announce());
+    bench.run(1000);
+    CHECK(bench.port.role() == PortRole::Master);
+    bench.net.deliver(Channel::General, other.announce());
+    bench.run(2);
+    CHECK(bench.port.role() == PortRole::Passive);
+    const size_t before = bench.net.sent.size();
+    bench.net.deliver(Channel::Event, request(PTPMessageType::Delay_Req, 1));
+    other.over(bench, 10);
+    CHECK(bench.net.sent.size() == before);
+}
+
+TEST_CASE("A worse master is not given way to") {
+    for (const bool heardFirst : {true, false}) {
+        Bench bench;
+        REQUIRE(bench.port.start(Bench::at(0), bench.error));
+        OtherMaster other;
+        other.priority1 = 129;
+        if (!heardFirst) bench.run(5000);
+        other.over(bench, 10);
+        CHECK(bench.port.role() == PortRole::Master);
+        CHECK(bench.net.count(PTPMessageType::Announce) >= 8);
+    }
+}
+
+TEST_CASE("Of two alike the lower identity is the master") {
+    // Ours is b8:27:eb:ff:fe:01:02:03 and theirs begins with 02.
+    Bench bench;
+    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    OtherMaster{}.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Passive);
+
+    Bench lower;
+    lower.net.address = {0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
+    REQUIRE(lower.port.start(Bench::at(0), lower.error));
+    OtherMaster{}.over(lower, 5);
+    CHECK(lower.port.role() == PortRole::Master);
+}
+
+TEST_CASE("One Announce silences nobody, and is waited for only a little") {
+    OtherMaster other;
+    other.priority1 = 1;
+
+    Bench master;
+    REQUIRE(master.start());
+    master.run(1000);
+    master.net.deliver(Channel::General, other.announce());
+    master.run(5000);
+    CHECK(master.net.count(PTPMessageType::Announce) == 6);
+
+    // Heard just before it would have started: its second is waited for.
+    Bench listening;
+    REQUIRE(listening.start());
+    listening.net.deliver(Channel::General, other.announce());
+    listening.run(1400);
+    CHECK(listening.net.sent.empty());
+    listening.run(200);
+    CHECK(listening.port.role() == PortRole::Master);
+}
+
+TEST_CASE("A master of another domain, and our own Announce, are no competitors") {
+    Bench bench;
+    REQUIRE(bench.start());
+    OtherMaster elsewhere;
+    elsewhere.priority1 = 1;
+    elsewhere.domain = 1;
+    elsewhere.over(bench, 5);
+    CHECK(bench.port.role() == PortRole::Master);
+
+    // Ours, come back through a boundary clock with a better priority.
+    OtherMaster relay;
+    for (int i = 0; i < 5; ++i) {
+        std::vector<uint8_t> message = relay.announce();
+        message[47] = 1;
+        std::memcpy(message.data() + 53, bench.port.inCharge()->dataset.grandmasterIdentity, 8);
+        bench.net.deliver(Channel::General, message);
+        bench.run(1000);
+    }
+    CHECK(bench.port.role() == PortRole::Master);
+}
+
+TEST_CASE("A master that announces less often is waited for as long as it says") {
+    Bench bench;
+    REQUIRE(bench.port.start(Bench::at(0), bench.error));
+    OtherMaster slow;
+    slow.priority1 = 1;
+    slow.logInterval = 1;
+    for (int i = 0; i < 3; ++i) {
+        bench.net.deliver(Channel::General, slow.announce());
+        bench.run(2000);
+    }
+    bench.run(3900);
+    CHECK(bench.port.role() == PortRole::Passive);
+    bench.run(200);
+    CHECK(bench.port.role() == PortRole::Master);
+}
+
+TEST_CASE("The Sync of a master that gives way gets no Follow_Up") {
+    Bench bench;
+    bench.net.stampDelayMs = 100;
+    REQUIRE(bench.start());
+    bench.run(1);
+    OtherMaster other;
+    other.priority1 = 1;
+    REQUIRE(bench.net.count(PTPMessageType::Sync) == 1);
+    bench.net.deliver(Channel::General, other.announce());
+    bench.net.deliver(Channel::General, other.announce());
+    bench.run(500);
+    CHECK(bench.port.role() == PortRole::Passive);
+    CHECK(bench.net.count(PTPMessageType::Follow_Up) == 0);
+}
+
+TEST_CASE("The lock decides between two of the same priority") {
+    // clockClass comes before the identity: 13 against 248.
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    OtherMaster other;
+    for (int second = 0; second < 60; ++second) {
+        bench.net.deliver(Channel::General, other.announce());
+        bench.run(1);
+        CHECK((bench.port.role() == PortRole::Master) == (bench.announcedClass() == 13));
+    }
+    // The pulse is followed while another master is in charge.
+    CHECK(bench.port.role() == PortRole::Master);
+
+    bench.phc.pulse = false;
+    for (int second = 0; second < 10; ++second) {
+        bench.net.deliver(Channel::General, other.announce());
+        bench.run(1);
+    }
+    CHECK(bench.port.role() == PortRole::Passive);
+}
+
+TEST_CASE("A standby takes over and gives back") {
+    GrandmasterConfig standbyConfig;
+    standbyConfig.priority1 = 200;
+    Bench main;
+    Bench standby(standbyConfig);
+    standby.net.address[5] = 0x04;
+    REQUIRE(main.port.start(Bench::at(0), main.error));
+    REQUIRE(standby.port.start(Bench::at(0), standby.error));
+
+    int bothMs = 0;
+    int nobodyMs = 0;
+    const auto run = [&](int64_t ms, bool mainAlive) {
+        bothMs = nobodyMs = 0;
+        for (int64_t i = 0; i < ms; ++i) {
+            const size_t fromMain = main.net.sent.size();
+            const size_t fromStandby = standby.net.sent.size();
+            if (mainAlive) main.run(1);
+            standby.run(1);
+            for (size_t j = fromMain; j < main.net.sent.size(); ++j) {
+                standby.net.deliver(Channel::General, main.net.sent[j].bytes);
+            }
+            for (size_t j = fromStandby; mainAlive && j < standby.net.sent.size(); ++j) {
+                main.net.deliver(Channel::General, standby.net.sent[j].bytes);
+            }
+            const bool mainSends = mainAlive && main.port.role() == PortRole::Master;
+            const bool standbySends = standby.port.role() == PortRole::Master;
+            bothMs += mainSends && standbySends ? 1 : 0;
+            nobodyMs += !mainSends && !standbySends ? 1 : 0;
+        }
+    };
+
+    // Switched on at the same instant, which is the worst case: both have
+    // heard nobody when they begin.
+    run(20000, true);
+    CHECK(main.port.role() == PortRole::Master);
+    CHECK(standby.port.role() == PortRole::Passive);
+    CHECK(standby.net.count(PTPMessageType::Announce) <= 2);
+    CHECK(bothMs <= 1002);
+
+    run(20000, false);
+    CHECK(standby.port.role() == PortRole::Master);
+    CHECK(nobodyMs <= 3001);
+
+    REQUIRE(main.port.start(Bench::at(main.net.nowMs), main.error));
+    run(20000, true);
+    CHECK(main.port.role() == PortRole::Master);
+    CHECK(standby.port.role() == PortRole::Passive);
+    CHECK(nobodyMs == 0);
+    // Until its second Announce.
+    CHECK(bothMs <= 1002);
+}
+
+TEST_CASE("A profile of the peer delay is refused") {
+    GrandmasterConfig config;
+    config.profileName = "gptp";
+    Bench bench(config);
+    CHECK_FALSE(bench.port.start(Bench::at(0), bench.error));
+    CHECK(bench.error.find("end-to-end") != std::string::npos);
 }
 
 TEST_CASE("Another clock behind the same interface is noticed when the link returns") {
@@ -263,7 +520,7 @@ TEST_CASE("Another clock behind the same interface is noticed when the link retu
     bench.run(1000);
     bench.net.stampOffsetNs = 5000000000LL;
     bench.net.link = true;
-    bench.run(1000);
+    bench.run(kListeningMs + 1000);
     CHECK_FALSE(bench.running);
 }
 

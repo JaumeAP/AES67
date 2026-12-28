@@ -23,6 +23,14 @@ constexpr uint8_t kTimeSourceFree = 0xA0;    // INTERNAL_OSCILLATOR
 
 constexpr std::chrono::milliseconds kLinkCheckPeriod{100};
 
+/// announceReceiptTimeout, in announce intervals (sec 7.7.3.1): how long a
+/// master may be silent, and how long to listen before being one.
+constexpr int kAnnounceReceiptTimeout = 3;
+
+/// How much longer to listen when a better master has been heard once and its
+/// second Announce is due: starting now would make every slave follow twice.
+constexpr std::chrono::seconds kMaxExtraListening{3};
+
 /// A log2-second interval as a duration. The conversion itself is the shared
 /// one (Profiles/PtpIntervals.h): two implementations here already disagreed
 /// about it once, and a third rule was not going to help.
@@ -49,24 +57,53 @@ unsigned long long printable(uint64_t count) { return static_cast<unsigned long 
 
 }  // namespace
 
-bool Grandmaster::start(TimePoint now, std::string& error) {
-    profile_ = ptpProfileByName(config_.profileName.c_str());
-    if (profile_ == nullptr) {
-        error = "no profile called " + config_.profileName +
-                " (the table is packages/aes67-profiles)";
-        return false;
+const char* nameOf(PortRole role) {
+    switch (role) {
+        case PortRole::NoLink: return "nolink";
+        case PortRole::Listening: return "listening";
+        case PortRole::Master: return "master";
+        case PortRole::Passive: return "passive";
+    }
+    return "unknown";
+}
+
+/// The profile to run, or nullptr and why not.
+const PtpProfile* Grandmaster::usableProfile(const std::string& name, std::string& error) {
+    const PtpProfile* profile = ptpProfileByName(name.c_str());
+    if (profile == nullptr) {
+        error = "no profile called " + name + " (the table is packages/aes67-profiles)";
+        return nullptr;
     }
 
     // Zero is what the shared conversion returns for an exponent outside the
     // range 1588 allows. Pacing a send loop by it would mean sending as fast
     // as the loop turns, so it is refused here rather than discovered on the
     // wire.
-    if (ptpLogIntervalToNanoseconds(profile_->settings.logSyncInterval) == 0 ||
-        ptpLogIntervalToNanoseconds(profile_->settings.logAnnounceInterval) == 0) {
-        error = std::string("profile ") + profile_->name +
+    if (ptpLogIntervalToNanoseconds(profile->settings.logSyncInterval) == 0 ||
+        ptpLogIntervalToNanoseconds(profile->settings.logAnnounceInterval) == 0) {
+        error = std::string("profile ") + profile->name +
                 " carries an interval outside the range this daemon can send at";
-        return false;
+        return nullptr;
     }
+    if (profile->settings.majorSdoId != 0) {
+        error = std::string("profile ") + profile->name +
+                " measures the peer delay, and this port does the end-to-end one only";
+        return nullptr;
+    }
+    return profile;
+}
+
+bool Grandmaster::run(const std::atomic<bool>& running, std::string& error) {
+    while (running.load(std::memory_order_acquire)) {
+        if (!tick(Clock::now(), error)) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(500));
+    }
+    return true;
+}
+
+bool Grandmaster::start(TimePoint now, std::string& error) {
+    profile_ = usableProfile(config_.profileName, error);
+    if (profile_ == nullptr) return false;
 
     port_.clockIdentity = PTPClockIdentity::fromMAC(transport_.mac().data());
     port_.portNumber = 1;
@@ -85,11 +122,9 @@ bool Grandmaster::start(TimePoint now, std::string& error) {
     // it from somewhere it can trust.
     dataset_.currentUtcOffsetValid = false;
 
-    nextAnnounce_ = now;
-    nextSync_ = now;
     nextStatus_ = now + std::chrono::seconds(1);
     nextLinkCheck_ = now + kLinkCheckPeriod;
-    linked_ = transport_.linkUp();
+    if (transport_.linkUp()) listen(now);
 
     std::printf("[ptpd] %s on %s: domain %u, sync log %d, announce log %d, "
                 "delayreq log %d, clock %s, %s timestamps\n",
@@ -101,6 +136,74 @@ bool Grandmaster::start(TimePoint now, std::string& error) {
                 clock_.name().c_str(),
                 transport_.hardwareTimestamps() ? "hardware" : "software");
     return true;
+}
+
+std::chrono::nanoseconds Grandmaster::announceInterval() const {
+    return intervalFrom(profile_->settings.logAnnounceInterval);
+}
+
+void Grandmaster::listen(TimePoint now) {
+    role_ = PortRole::Listening;
+    listeningSince_ = now;
+    masters_.clear();
+}
+
+/// Who is to announce on this segment (IEEE 1588-2008 sec 9.3). A tie cannot
+/// be: the last thing compared is the identity.
+void Grandmaster::elect(TimePoint now) {
+    const PTPAnnounceData ours = announceDataOf(port_, dataset_);
+    const std::optional<PTPAnnounceData> best = masters_.best(now);
+    if (best && isBetterMaster(best->dataset, ours.dataset)) {
+        giveWayTo(*best);
+        return;
+    }
+    if (role_ == PortRole::Master) return;
+
+    if (role_ == PortRole::Listening) {
+        const auto listened = now - listeningSince_;
+        const auto window = announceInterval() * kAnnounceReceiptTimeout;
+        if (!best && listened < window) return;
+        if (listened < window + kMaxExtraListening &&
+            masters_.expectsBetterThan(ours.dataset, now)) {
+            return;
+        }
+    }
+    role_ = PortRole::Master;
+    better_.reset();
+    nextAnnounce_ = now;
+    nextSync_ = now;
+    std::printf("[ptpd] master\n");
+}
+
+void Grandmaster::giveWayTo(const PTPAnnounceData& better) {
+    const bool news = role_ != PortRole::Passive || !better_ ||
+                      better_->grandmasterId() != better.grandmasterId();
+    role_ = PortRole::Passive;
+    better_ = better;
+    // Its Follow_Up would be a message of a master that no longer is one.
+    pendingSync_.reset();
+    if (!news) return;
+    std::printf("[ptpd] passive: %s is in charge, priority1 %u, clockClass %u\n",
+                better.grandmasterId().toString().c_str(),
+                static_cast<unsigned>(better.dataset.priority1),
+                static_cast<unsigned>(better.dataset.clockClass));
+}
+
+void Grandmaster::hear(const PTPHeader& header, const uint8_t* message, TimePoint now) {
+    PTPAnnounceData announce = parseAnnounce(message, header);
+    // Ourselves, relayed by a boundary clock.
+    if (announce.grandmasterId() == port_.clockIdentity) return;
+    announce.lastReceived = now;
+    masters_.record(announce,
+                    announceIntervalOf(announce.logAnnounceInterval, kPtpMinUsableLogInterval,
+                                       kPtpMaxUsableLogInterval, announceInterval()),
+                    kAnnounceReceiptTimeout);
+}
+
+std::optional<PTPAnnounceData> Grandmaster::inCharge() const {
+    if (role_ == PortRole::Master) return announceDataOf(port_, dataset_);
+    if (role_ == PortRole::Passive) return better_;
+    return std::nullopt;
 }
 
 void Grandmaster::sendAnnounce() {
@@ -234,7 +337,7 @@ void Grandmaster::handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs
     ++counters_.delayResponses;
 }
 
-void Grandmaster::servicePort(PtpTransport::Channel channel) {
+void Grandmaster::servicePort(PtpTransport::Channel channel, TimePoint now) {
     uint8_t buffer[kMaxMessageSize];
     size_t length = 0;
     uint64_t receiveTimeNs = 0;
@@ -262,7 +365,7 @@ void Grandmaster::servicePort(PtpTransport::Channel channel) {
 
         switch (header.getMessageType()) {
             case PTPMessageType::Delay_Req:
-                handleDelayReq(header, receiveTimeNs);
+                if (role_ == PortRole::Master) handleDelayReq(header, receiveTimeNs);
                 break;
 
             case PTPMessageType::Pdelay_Req:
@@ -275,16 +378,7 @@ void Grandmaster::servicePort(PtpTransport::Channel channel) {
                 break;
 
             case PTPMessageType::Announce:
-                // Another master is announcing on our domain. This daemon
-                // does not arbitrate; it says so and keeps going, which is
-                // the honest behaviour for something with no BMCA.
-                if (config_.verbose) {
-                    std::fprintf(stderr,
-                                 "[ptpd] another Announce on domain %u from %s\n",
-                                 static_cast<unsigned>(header.domainNumber),
-                                 header.sourcePortIdentity.clockIdentity
-                                     .toString().c_str());
-                }
+                hear(header, buffer, now);
                 break;
 
             default:
@@ -324,16 +418,17 @@ void Grandmaster::reportStatus() {
     // One line a second, whatever is happening, because a daemon that only
     // speaks when something is wrong is a daemon nobody can tell apart from a
     // stopped one. Counters and not rates: a rate averages a gap away.
-    // Three states, and the first word of the line is which one: internal is
+    // Three states, and the second word of the line is which one: internal is
     // the NIC's own crystal, external is the pulse arriving on the PHC's
     // input, waiting is a reference that is configured and not being
     // followed -- no edge yet, the servo still settling, or the edges gone.
     const ReferenceStatus reference =
         reference_ != nullptr ? reference_->status() : ReferenceStatus{};
 
-    std::printf("[ptpd] %-8s  clockClass %u  announce %llu  sync %llu  delay_resp %llu"
+    // Before it, what the port is doing (PortRole): only a master sends.
+    std::printf("[ptpd] %-9s  %-8s  clockClass %u  announce %llu  sync %llu  delay_resp %llu"
                 "  no-followup %llu  %s",
-                nameOf(reference.state()),
+                nameOf(role_), nameOf(reference.state()),
                 static_cast<unsigned>(dataset_.clockClass),
                 printable(counters_.announces), printable(counters_.syncs),
                 printable(counters_.delayResponses), printable(counters_.syncsWithoutFollowUp),
@@ -355,10 +450,11 @@ void Grandmaster::checkLink(TimePoint now) {
     if (now < nextLinkCheck_) return;
     advance(nextLinkCheck_, kLinkCheckPeriod, now);
     const bool up = transport_.linkUp();
-    if (up == linked_) return;
+    if (up == (role_ != PortRole::NoLink)) return;
 
     if (!up) {
-        linked_ = false;
+        role_ = PortRole::NoLink;
+        better_.reset();
         pendingSync_.reset();
         std::printf("[ptpd] no link on %s\n", config_.interfaceName.c_str());
         if (reference_ == nullptr) return;
@@ -376,10 +472,8 @@ void Grandmaster::checkLink(TimePoint now) {
     stampingRefused_ = false;
     std::printf("[ptpd] link on %s\n", config_.interfaceName.c_str());
     discardAll(now);
-    linked_ = true;
     clockChecked_ = false;
-    nextAnnounce_ = now;
-    nextSync_ = now;
+    listen(now);
     // The driver may have been told to forget the pulse as well.
     if (reference_ != nullptr) reference_->restart(now, true);
 }
@@ -405,31 +499,25 @@ bool Grandmaster::tick(TimePoint now, std::string& error) {
         reportStatus();
         advance(nextStatus_, std::chrono::seconds(1), now);
     }
-    if (!linked_) {
+    if (role_ == PortRole::NoLink) {
         discardAll(now);
         return true;
     }
 
     followTheReference(now);
-    servicePort(PtpTransport::Channel::Event);
-    servicePort(PtpTransport::Channel::General);
+    servicePort(PtpTransport::Channel::General, now);
+    elect(now);
+    servicePort(PtpTransport::Channel::Event, now);
     if (!followUpPendingSync(now, error)) return false;
+    if (role_ != PortRole::Master) return true;
 
     if (now >= nextAnnounce_) {
         sendAnnounce();
-        advance(nextAnnounce_, intervalFrom(profile_->settings.logAnnounceInterval), now);
+        advance(nextAnnounce_, announceInterval(), now);
     }
     if (now >= nextSync_ && !pendingSync_) {
         sendSync(now);
         advance(nextSync_, intervalFrom(profile_->settings.logSyncInterval), now);
-    }
-    return true;
-}
-
-bool Grandmaster::run(const std::atomic<bool>& running, std::string& error) {
-    while (running.load(std::memory_order_acquire)) {
-        if (!tick(Clock::now(), error)) return false;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
     return true;
 }

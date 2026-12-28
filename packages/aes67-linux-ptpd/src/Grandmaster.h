@@ -3,11 +3,11 @@
 // AES67 Linux PTP daemon
 // The port itself: what it sends, when, and what it answers.
 //
-// One role and one only. This announces itself as the grandmaster and never
-// becomes a slave: there is no BMCA here, and a second master on the segment
-// is a fault to report rather than a negotiation to enter. That is the same
-// scope the Teensy box has, and the same honesty -- what is not implemented
-// is not half implemented.
+// A master and never a slave. It listens before it says anything, gives way to
+// a better master (IEEE 1588-2008 sec 9.3, with the comparison and the table
+// of masters that the rest of the repository uses) and comes back when that
+// one is gone. While another is in charge it sends nothing, and goes on
+// following its own reference: it does not follow the other master.
 //
 // Platform-free: the network, the clock and the pulse are interfaces, and the
 // time it works by is handed to it.
@@ -20,6 +20,7 @@
 #include "ReferenceLoop.h"
 
 #include "NetworkEngine/PTP/PTPClockSource.h"
+#include "NetworkEngine/PTP/PTPForeignMasterTable.h"
 #include "Profiles/PtpProfiles.h"
 
 #include <atomic>
@@ -29,6 +30,15 @@
 #include <string>
 
 namespace AES67::LinuxPtpd {
+
+enum class PortRole {
+    NoLink,     ///< the interface is down or has no carrier
+    Listening,  ///< finding out who else is there; nothing sent yet
+    Master,
+    Passive,  ///< a better master is in charge; nothing sent
+};
+
+const char* nameOf(PortRole role);
 
 class Grandmaster {
 public:
@@ -66,6 +76,11 @@ public:
     bool tick(TimePoint now, std::string& error);
 
     const Counters& counters() const { return counters_; }
+    PortRole role() const { return role_; }
+
+    /// What is announced by the grandmaster in charge: this one, the better
+    /// one it gives way to, or nobody while there is no telling.
+    std::optional<PTPAnnounceData> inCharge() const;
 
 private:
     /// A Sync that has gone out and whose time of departure is awaited.
@@ -74,16 +89,22 @@ private:
         TimePoint sentAt;
     };
 
+    static const PtpProfile* usableProfile(const std::string& name, std::string& error);
     void checkLink(TimePoint now);
     void discardAll(TimePoint now);
     void announceLockState();
+    void listen(TimePoint now);
+    void elect(TimePoint now);
+    void giveWayTo(const PTPAnnounceData& better);
+    void hear(const PTPHeader& header, const uint8_t* message, TimePoint now);
+    std::chrono::nanoseconds announceInterval() const;
     void sendAnnounce();
     void sendSync(TimePoint now);
     void sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs);
     bool followUpPendingSync(TimePoint now, std::string& error);
     void followTheReference(TimePoint now);
     void reportStatus();
-    void servicePort(PtpTransport::Channel channel);
+    void servicePort(PtpTransport::Channel channel, TimePoint now);
     void handleDelayReq(const PTPHeader& header, uint64_t receiveTimeNs);
     bool clockStampsPackets(uint64_t transmitTimeNs, std::string& error) const;
 
@@ -101,7 +122,10 @@ private:
     TimePoint nextSync_{};
     TimePoint nextStatus_{};
     TimePoint nextLinkCheck_{};
-    bool linked_ = false;
+    PortRole role_ = PortRole::NoLink;
+    TimePoint listeningSince_{};
+    PTPForeignMasterTable masters_;
+    std::optional<PTPAnnounceData> better_;  ///< who is given way to, while Passive
     bool stampingRefused_ = false;
     std::optional<PendingSync> pendingSync_;
     bool clockChecked_ = false;

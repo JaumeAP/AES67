@@ -17,7 +17,7 @@ void usage() {
                  "                  [--ingress-latency NS] [--egress-latency NS]\n"
                  "                  [--allow-software-timestamps] [--verbose]\n"
                  "\n"
-                 "profiles: aes67, aes67-tight, default1588, gptp\n"
+                 "profiles: aes67, aes67-tight, default1588\n"
                  "          (packages/aes67-profiles holds the numbers)\n");
 }
 

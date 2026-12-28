@@ -90,6 +90,13 @@ bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out);
 /// (ptpIsForMasterOf) and not of its own clock.
 bool isForPort(const PTPHeader& header, const PortContext& port);
 
+/// What this port announces, and what another one did, as the dataset that the
+/// shared comparison reads (NetworkEngine/PTP/PTPForeignMasterTable.h). The
+/// message must have passed ptpCheckMessage(), and when it was received is for
+/// the caller to fill in.
+PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& dataset);
+PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header);
+
 /// The requesting port identity of a Delay_Req is its source port identity,
 /// so parseHeader is all a Delay_Resp needs. These four return the number of
 /// bytes written, which is the message's own size, and write nothing if the
