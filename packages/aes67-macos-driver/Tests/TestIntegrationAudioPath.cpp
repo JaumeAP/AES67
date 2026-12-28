@@ -311,7 +311,7 @@ TEST_CASE("Ring Buffer To RTP Transmit") {
     StreamID txID = StreamID::generate();
     ChannelMapping txMapping = createTestMapping(txID, "TX Test", txChannels, 8);
 
-    // Pre-fill the output ring buffers with known data at device channels 8-9
+    // Known data for the output ring buffers at device channels 8-9
     // Channel 8: sine wave at 0.75f amplitude
     // Channel 9: constant -0.25f
     const size_t prefillFrames = 480; // 10 packets worth @ 48 samples
@@ -322,11 +322,6 @@ TEST_CASE("Ring Buffer To RTP Transmit") {
         ch9Data[i] = -0.25f;
     }
 
-    size_t written8 = deviceBuffers[8].write(ch8Data.data(), prefillFrames);
-    size_t written9 = deviceBuffers[9].write(ch9Data.data(), prefillFrames);
-    CHECK(written8 == prefillFrames);
-    CHECK(written9 == prefillFrames);
-
     // Create transmitter
     RTPTransmitter transmitter(txSDP, txMapping, deviceBuffers, kTestInterfaceIP);
     CHECK(!transmitter.isRunning());
@@ -334,6 +329,12 @@ TEST_CASE("Ring Buffer To RTP Transmit") {
     bool started = transmitter.start();
     CHECK(started);
     CHECK(transmitter.isRunning());
+
+    // Written once it runs: start() discards what the rings held before it.
+    size_t written8 = deviceBuffers[8].write(ch8Data.data(), prefillFrames);
+    size_t written9 = deviceBuffers[9].write(ch9Data.data(), prefillFrames);
+    CHECK(written8 == prefillFrames);
+    CHECK(written9 == prefillFrames);
 
     // Let the transmitter send packets for a brief period
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -380,13 +381,16 @@ TEST_CASE("Full Loopback") {
     StreamID rxID = StreamID::generate();
     ChannelMapping rxMapping = createTestMapping(rxID, "Loopback RX", channels, 0);
 
-    // Pre-fill TX buffers with a recognizable pattern
+    // A recognizable pattern for the TX buffers
     // Channel 0: constant 0.25f, Channel 1: constant -0.75f
-    const size_t prefillFrames = 960; // 20 packets
-    std::vector<float> txCh0(prefillFrames, 0.25f);
-    std::vector<float> txCh1(prefillFrames, -0.75f);
-    txBuffers[0].write(txCh0.data(), prefillFrames);
-    txBuffers[1].write(txCh1.data(), prefillFrames);
+    const size_t patternFrames = 960; // 20 packets
+    std::vector<float> txCh0(patternFrames, 0.25f);
+    std::vector<float> txCh1(patternFrames, -0.75f);
+
+    // Left from before the start, so it must never be heard.
+    const std::vector<float> oldAudio(480, 0.5f);
+    txBuffers[0].write(oldAudio.data(), oldAudio.size());
+    txBuffers[1].write(oldAudio.data(), oldAudio.size());
 
     // Start receiver first so it binds to the multicast group
     RTPReceiver receiver(rxSDP, rxMapping, rxBuffers, 0, kTestInterfaceIP);
@@ -400,6 +404,8 @@ TEST_CASE("Full Loopback") {
     RTPTransmitter transmitter(txSDP, txMapping, txBuffers, kTestInterfaceIP);
     bool txStarted = transmitter.start();
     CHECK(txStarted);
+    CHECK(txBuffers[0].write(txCh0.data(), patternFrames) == patternFrames);
+    CHECK(txBuffers[1].write(txCh1.data(), patternFrames) == patternFrames);
 
     // Let the loopback run for enough time for packets to flow
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -429,36 +435,22 @@ TEST_CASE("Full Loopback") {
     rxBuffers[1].read(rxCh1Data.data(), rxCh1Available);
 
     // Check that received values match sent values within L24 precision
-    // (L24 round-trip tolerance ~0.001). Only the first prefillFrames
-    // samples carry the pattern: the transmitter keeps sending after the
-    // TX ring runs dry, silence-filling as AES67's continuous-flow rule
-    // requires (see the "Continuous Packet Flow (silence on empty)"
-    // case, which asserts exactly that). This test predated that
-    // behavior and demanded pattern everywhere, so it failed on the
-    // silence tail with zero actual corruption (diagnosed 2026-08-31:
-    // 960 pattern samples bit-exact, then only zeros).
-    bool ch0Correct = true;
-    for (size_t i = 0; i < rxCh0Available; ++i) {
-        const float expected = i < prefillFrames ? 0.25f : 0.0f;
-        if (std::abs(rxCh0Data[i] - expected) > 0.01f) {
-            ch0Correct = false;
-            break;
-        }
-    }
-    CHECK(ch0Correct);
-    // The pattern must actually have arrived, not just silence.
-    CHECK(rxCh0Available >= prefillFrames);
-
-    bool ch1Correct = true;
-    for (size_t i = 0; i < rxCh1Available; ++i) {
-        const float expected = i < prefillFrames ? -0.75f : 0.0f;
-        if (std::abs(rxCh1Data[i] - expected) > 0.01f) {
-            ch1Correct = false;
-            break;
-        }
-    }
-    CHECK(ch1Correct);
-    CHECK(rxCh1Available >= prefillFrames);
+    // (L24 round-trip tolerance ~0.001). The transmitter sends silence
+    // whenever the TX ring is empty, as AES67's continuous-flow rule
+    // requires (see the "Transmitter Continuous Flow" case), so what
+    // arrives is silence, the whole pattern in one piece, and silence.
+    const auto isPatternBetweenSilence = [](const std::vector<float>& heard, float value,
+                                            size_t length) {
+        const auto differs = [](float expected) {
+            return [expected](float sample) { return std::abs(sample - expected) > 0.01f; };
+        };
+        const auto begin = std::find_if(heard.begin(), heard.end(), differs(0.0f));
+        const auto end = std::find_if(begin, heard.end(), differs(value));
+        return static_cast<size_t>(end - begin) == length &&
+               std::none_of(end, heard.end(), differs(0.0f));
+    };
+    CHECK(isPatternBetweenSilence(rxCh0Data, 0.25f, patternFrames));
+    CHECK(isPatternBetweenSilence(rxCh1Data, -0.75f, patternFrames));
 
     std::cout << "PASS" << std::endl;
 }
