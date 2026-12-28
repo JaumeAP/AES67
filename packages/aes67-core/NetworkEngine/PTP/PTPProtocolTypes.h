@@ -129,7 +129,9 @@ struct PTPPortIdentity {
 
 struct PTPHeader {
     uint8_t transportAndType;     // transportSpecific (4 bits) | messageType (4 bits)
-    uint8_t versionPTP;           // Reserved (4 bits) | versionPTP (4 bits)
+    uint8_t versionPTP;           // the low 4 bits of octet 1. The high 4, minorVersionPTP in
+                                  // 1588-2019 and reserved in 1588-2008, are left out: a
+                                  // 2.1 message is read as a 2.0 one
     uint16_t messageLength;
     uint8_t domainNumber;
     uint8_t reserved1;
@@ -154,6 +156,10 @@ struct PTPHeader {
         return static_cast<uint8_t>((transportAndType >> 4) & 0x0F);
     }
 };
+
+/// The header a message starts with, unjudged: whether it is ours is for the
+/// caller. `message` has the 34 octets of a header at least.
+PTPHeader ptpReadHeader(const uint8_t* message);
 
 // ============================================================================
 // What every receiver has to check, and the correctionField

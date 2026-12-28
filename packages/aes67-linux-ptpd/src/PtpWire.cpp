@@ -17,10 +17,6 @@ void put32(uint8_t* p, uint32_t v) {
     p[3] = static_cast<uint8_t>(v & 0xFF);
 }
 
-uint16_t get16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
 /// sec 5.3.3: six octets of seconds and four of nanoseconds, both unsigned
 /// and both big-endian.
 void putTimestamp(uint8_t* p, uint64_t timeNs) {
@@ -57,18 +53,7 @@ void putHeader(uint8_t* out, const PortContext& port, PTPMessageType type,
 bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
     if (data == nullptr || length < kHeaderSize) return false;
 
-    out = PTPHeader{};
-    out.transportAndType = data[0];
-    out.versionPTP = data[1];
-    out.messageLength = get16(data + 2);
-    out.domainNumber = data[4];
-    out.flagField = get16(data + 6);
-    out.correctionField = ptpReadCorrectionField(data);
-    std::memcpy(out.sourcePortIdentity.clockIdentity.id.data(), data + 20, 8);
-    out.sourcePortIdentity.portNumber = get16(data + 28);
-    out.sequenceId = get16(data + 30);
-    out.controlField = data[32];
-    out.logMessageInterval = static_cast<int8_t>(data[33]);
+    out = ptpReadHeader(data);
     return true;
 }
 

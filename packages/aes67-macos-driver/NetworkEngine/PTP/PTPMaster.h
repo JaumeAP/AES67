@@ -84,7 +84,7 @@ private:
     // master half of the delay exchange (2026-08-31; until then the
     // master never listened on the event port at all, so no slave could
     // ever measure path delay against us).
-    void handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uint64_t t4Ns);
+    void handleDelayReq(const PTPHeader& header, uint64_t t4Ns);
     void evaluateBMCA();
     /// Whether a clock better than `ours` has been heard once and its second
     /// Announce is due. Takes competitorMutex_.

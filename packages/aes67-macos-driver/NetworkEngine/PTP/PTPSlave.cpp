@@ -872,32 +872,10 @@ int PTPSlave::logIntervalToMs(int8_t logInterval) const {
 bool PTPSlave::parseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
     if (len < kPTPHeaderSize) return false;
 
-    header.transportAndType = data[0];
-    header.versionPTP = data[1] & 0x0F;
+    header = ptpReadHeader(data);
 
     // Verify PTP version
-    if (header.versionPTP != kPTPVersion) return false;
-
-    header.messageLength = (static_cast<uint16_t>(data[2]) << 8) | data[3];
-    header.domainNumber = data[4];
-    header.reserved1 = data[5];
-    header.flagField = (static_cast<uint16_t>(data[6]) << 8) | data[7];
-
-    // Correction field: 8 bytes, signed, nanoseconds * 2^16
-    header.correctionField = ptpReadCorrectionField(data);
-
-    header.reserved2 = 0;
-    for (int i = 0; i < 4; ++i) {
-        header.reserved2 = (header.reserved2 << 8) | data[16 + i];
-    }
-
-    parsePortIdentity(data, 20, header.sourcePortIdentity);
-
-    header.sequenceId = (static_cast<uint16_t>(data[30]) << 8) | data[31];
-    header.controlField = data[32];
-    header.logMessageInterval = static_cast<int8_t>(data[33]);
-
-    return true;
+    return header.versionPTP == kPTPVersion;
 }
 
 bool PTPSlave::parseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts) {

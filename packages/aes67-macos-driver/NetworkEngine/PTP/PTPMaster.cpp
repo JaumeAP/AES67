@@ -78,24 +78,6 @@ double PeriodMs(std::chrono::nanoseconds period) {
     return std::chrono::duration<double, std::milli>(period).count();
 }
 
-/// The header at the start of a message, which has kHeaderSize octets at least.
-PTPHeader HeaderOf(const uint8_t* message) {
-    PTPHeader header{};
-    header.transportAndType = message[0];
-    header.versionPTP = message[1];
-    header.messageLength = static_cast<uint16_t>((message[2] << 8) | message[3]);
-    header.domainNumber = message[4];
-    header.flagField = static_cast<uint16_t>((message[6] << 8) | message[7]);
-    header.correctionField = ptpReadCorrectionField(message);
-    std::copy_n(message + 20, 8, header.sourcePortIdentity.clockIdentity.id.begin());
-    header.sourcePortIdentity.portNumber =
-        static_cast<uint16_t>((message[28] << 8) | message[29]);
-    header.sequenceId = static_cast<uint16_t>((message[30] << 8) | message[31]);
-    header.controlField = message[32];
-    header.logMessageInterval = static_cast<int8_t>(message[33]);
-    return header;
-}
-
 }  // namespace
 
 // ============================================================================
@@ -402,7 +384,7 @@ void PTPMaster::receiveThread() {
             // whole header there is no domain to go by.
             const auto length = static_cast<size_t>(received);
             if (length < kHeaderSize) continue;
-            const PTPHeader header = HeaderOf(buf);
+            const PTPHeader header = ptpReadHeader(buf);
             if (header.domainNumber != static_cast<uint8_t>(config_.domain)) continue;
             // Nor are another profile's.
             if (!ptpIsForMasterOf(kMajorSdoId, header.getMessageType(), header.getMajorSdoId())) {
@@ -424,7 +406,7 @@ void PTPMaster::receiveThread() {
                 handleForeignAnnounce(header, buf);
             } else if (header.getMessageType() == PTPMessageType::Delay_Req) {
                 if (role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
-                    handleDelayReq(header, header.sequenceId, receiptNs);
+                    handleDelayReq(header, receiptNs);
                 }
             }
         }
@@ -628,7 +610,7 @@ bool PTPMaster::sendSyncAndFollowUp() {
     return true;
 }
 
-void PTPMaster::handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uint64_t t4Ns) {
+void PTPMaster::handleDelayReq(const PTPHeader& header, uint64_t t4Ns) {
     if (generalSocket_ < 0) return;
 
     uint8_t msg[kDelayRespMessageSize];
@@ -647,8 +629,8 @@ void PTPMaster::handleDelayReq(const PTPHeader& header, uint16_t sequenceId, uin
     msg[29] = static_cast<uint8_t>(selfPortId_.portNumber & 0xFF);
     // sequenceId echoes the Delay_Req's — that is how the slave matches
     // the answer to its own request (PTPSlave::handleDelayResp).
-    msg[30] = static_cast<uint8_t>((sequenceId >> 8) & 0xFF);
-    msg[31] = static_cast<uint8_t>(sequenceId & 0xFF);
+    msg[30] = static_cast<uint8_t>((header.sequenceId >> 8) & 0xFF);
+    msg[31] = static_cast<uint8_t>(header.sequenceId & 0xFF);
     msg[32] = 3; // controlField: Delay_Resp, IEEE 1588-2008 Table 23
     // logMinDelayReqInterval: the rate this master asks Delay_Req at.
     msg[33] = static_cast<uint8_t>(config_.logMinDelayReqInterval);

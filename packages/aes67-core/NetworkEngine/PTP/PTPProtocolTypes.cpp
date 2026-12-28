@@ -13,6 +13,7 @@
 //
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -64,6 +65,27 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
     cid.id[6] = mac[4];
     cid.id[7] = mac[5];
     return cid;
+}
+
+PTPHeader ptpReadHeader(const uint8_t* message) {
+    const auto read16 = [message](size_t at) {
+        return static_cast<uint16_t>((message[at] << 8) | message[at + 1]);
+    };
+    PTPHeader header{};
+    header.transportAndType = message[0];
+    header.versionPTP = message[1] & 0x0F;
+    header.messageLength = read16(2);
+    header.domainNumber = message[4];
+    header.reserved1 = message[5];
+    header.flagField = read16(6);
+    header.correctionField = ptpReadCorrectionField(message);
+    header.reserved2 = (static_cast<uint32_t>(read16(16)) << 16) | read16(18);
+    std::copy_n(message + 20, 8, header.sourcePortIdentity.clockIdentity.id.begin());
+    header.sourcePortIdentity.portNumber = read16(28);
+    header.sequenceId = read16(30);
+    header.controlField = message[32];
+    header.logMessageInterval = static_cast<int8_t>(message[33]);
+    return header;
 }
 
 PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {

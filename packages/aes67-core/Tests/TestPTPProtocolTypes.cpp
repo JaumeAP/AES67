@@ -8,6 +8,7 @@
 
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 
@@ -66,6 +67,32 @@ TEST_CASE("Another version or a type nobody reads is not a malformed message") {
 
     CHECK(ptpCheckMessage(message, 3) == PTPMessageCheck::Malformed);
     CHECK(ptpCheckMessage(nullptr, 44) == PTPMessageCheck::Malformed);
+}
+
+TEST_CASE("Every field of the header is read from its octets") {
+    // sec 13.3.1, Table 18. Octet n holds 0x80 + n, but the first two: a
+    // Delay_Req of majorSdoId 1, and version 2.1.
+    uint8_t message[34];
+    for (size_t i = 0; i < sizeof(message); ++i) message[i] = static_cast<uint8_t>(0x80 + i);
+    message[0] = 0x11;
+    message[1] = 0x12;
+
+    const PTPHeader header = ptpReadHeader(message);
+    CHECK(header.getMessageType() == PTPMessageType::Delay_Req);
+    CHECK(header.getMajorSdoId() == 1);
+    CHECK(header.versionPTP == 2);
+    CHECK(header.messageLength == 0x8283);
+    CHECK(header.domainNumber == 0x84);
+    CHECK(header.reserved1 == 0x85);
+    CHECK(header.flagField == 0x8687);
+    CHECK(static_cast<uint64_t>(header.correctionField) == 0x88898A8B8C8D8E8FULL);
+    CHECK(header.reserved2 == 0x90919293U);
+    const std::array<uint8_t, 8> clock{0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B};
+    CHECK(header.sourcePortIdentity.clockIdentity.id == clock);
+    CHECK(header.sourcePortIdentity.portNumber == 0x9C9D);
+    CHECK(header.sequenceId == 0x9E9F);
+    CHECK(header.controlField == 0xA0);
+    CHECK(header.logMessageInterval == -95);  // 0xA1
 }
 
 TEST_CASE("A master hears its own profile, and a Delay_Req of version 1 hardware") {
