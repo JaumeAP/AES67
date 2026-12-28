@@ -85,8 +85,11 @@ where its channels go:
 
 A host may announce several sessions of one name. A receiver stays with its own
 while packets arrive, and goes to another one of that host's when it has received
-nothing for six seconds and the other was announced since: a sender that was
-restarted often comes back as a new session.
+nothing for six seconds since the host was heard again: a sender that was
+restarted often comes back as a new session. While its own is still being
+announced it waits a minute, because the audio may be on its way. Of several it
+takes the first it can play, and with none it stays where it is. A session it left
+is tried again after five minutes, or as soon as there is something new about it.
 
 A sender is announced over SAP (RFC 2974) under its name:
 

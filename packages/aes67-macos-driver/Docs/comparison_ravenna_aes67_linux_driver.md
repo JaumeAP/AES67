@@ -293,9 +293,10 @@ implementation treats 2022-7 as a driver-level concern, not an add-on.
 ### Automatic sink updates
 
 `auto_sinks_update` — configured sinks follow discovered sources when
-they change. **Now done.** `StreamManager::updateReceiveStreamsFromAnnouncement`,
-fed from the `SAPListener` callbacks in AES67Device (parsing the
-SDP off the audio path), re-points any receive stream onto a source that
+they change. **Now done.** `StreamManager::followAnnounced`,
+called once a second from the `SAPListener` thread with all that is announced
+(`SessionReader` parses the SDP, off the audio path, and leaves out what does not
+come from the host it names), re-points any receive stream onto a source that
 re-announced with changed transport — multicast address, port, sample rate,
 encoding, ptime, payload type, source filter — preserving the sink's
 device-channel mapping. Streams are matched by session name and `o=` address
@@ -304,9 +305,13 @@ address; a channel-count change is deliberately NOT followed (it would force a
 device re-map that could collide with neighbouring streams) and is logged
 instead. Between several sessions of one name and host, `SinkFollower` decides by
 the packets: a stream that receives its session stays with it. One that has
-received nothing for 6 s goes to another session announced since, which is what a
-sender that restarted under another id looks like, and between sessions that are
-all silent it moves once. A session that is withdrawn, or that its host is silent
+received nothing for 6 s since the sender was heard again goes to another session
+announced since, which is what a sender that restarted under another id looks
+like, or after 60 s when its own is still being announced. A session it left
+silent is tried again when something about it is new, or after 300 s. What was
+announced when somebody pointed the stream by hand does not take it back until it
+changes. A move that is refused is tried again after 60 s, or when a setting or
+another stream of this device changes. A session that is withdrawn, or that its host is silent
 about for more than three of its intervals (`SAPSilence`), is left as soon as no
 packets arrive. A stream that does not listen, because no program uses the device,
 goes by the announcements alone. The pure decisions are `evaluateSinkFollow` and

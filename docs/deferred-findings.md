@@ -63,13 +63,13 @@ fixes it.
   that far apart from then on. It needs one number for all the channels of a
   stream, which the receiver knows and the device does not.
 
-- **Moved to another group or port by the parameters alone, a sink can be taken
-  back.** An IS-05 patch with a `multicast_ip` or a `destination_port` and no
-  transport file does not say who sends there, so the sink keeps the origin of
-  the sender it left. What that sender repeats over SAP changes nothing, but
-  when it announces something new, or is heard again after its time was over,
-  the sink goes back to it. The sink has to forget its origin, and what depends
-  on it has to do without one.
+- **Moved to another group or port by the parameters alone, a sink goes back
+  when the driver starts again.** An IS-05 patch with a `multicast_ip` or a
+  `destination_port` and no transport file does not say who sends there, so the
+  sink keeps the origin of the sender it left. `SinkFollower` remembers what was
+  announced then and does not follow it until it changes, but that is not in
+  `streams.json`: after a restart the sender's first announcement looks like its
+  session having moved. What was set aside has to be saved with the stream.
 
 - **Two sinks of one name are one receiver to a controller.** The NMOS id of a
   receive stream is made from its name (`AES67Device::connectionReceivers` and
@@ -96,16 +96,13 @@ fixes it.
   then a test that saves has to make its file first, as
   `Tests/support/ConfigFile.h` does.
 
-- **A move that was refused is not tried again until the session says something
-  new.** When `canCarry` refuses the new description of a followed sink, or its
-  new receiver does not start, `StreamManager` goes on with the old one and keeps
-  only the reason, `refusedMove`. A repeat of the announcement does not reach it,
-  so the sink stays where its sender no longer is, also after what was in the way
-  on this side is gone: a route, a clock, channels in use. The description that
-  was refused has to be kept, and tried again when one of those changes; not at
-  every repeat, since each try stops the old receiver for a moment and
-  `NetworkUtils::hasMulticastRoute` runs `netstat` in a shell with
-  `streamsMutex_` held.
+- **A move that is tried runs `netstat` with the streams locked.**
+  `canCarry` reaches `NetworkUtils::hasMulticastRoute`, which runs it in a shell
+  while `streamsMutex_` is held. A description that was refused is left alone for
+  a minute (`StreamManager::kRefusedFor`) or until something on this side
+  changes, so that is the most often it happens for one description, but one
+  that hangs still holds up everything that asks the manager. The route has to be
+  looked up without a shell, or before the lock is taken.
 
 - **A settings file edited by hand can still lose streams.** With a stray quote
   and a bracket in one string, `StreamConfigManager::fromJSON` finds fewer
@@ -188,12 +185,6 @@ fixes it.
   the two differ. `nameOfSender` (`SinkFollow.h`) tells them apart, and who
   forgets to ask matches the wrong one. Let the sink's name be a field of
   `ManagedStream` and of the saved file, and the session's always the sender's.
-
-- **`moveReceiver` decides what is logged for two callers.** It keeps quiet
-  about a refusal it has already logged, which is right for announcements that
-  repeat themselves; a controller that asks for the same move twice is refused
-  the second time with nothing in the log. Return the reason, and let each
-  caller log it.
 
 - **The check on the unicast source in `evaluateSinkFollow` cannot fire in the
   driver.** It needs an announcement with a `sourceAddress` and no source
@@ -396,6 +387,10 @@ request. The RTSP client escapes its path; this one does not.
   another sampling rate or packet time and the same payload type, is followed only
   when its old session counts as over (`SAPSilence`): the packets of the two look
   the same to `RTPReceiver`, so the old session does not look silent.
+- Two live sessions of one host and name, with an id of 0 and no SAP hash, that are
+  announced within one second are one to `SAPSessionList`: the later one takes the
+  place of the other, and a silent receive stream is offered no other. With seconds
+  between them each is seen in turn.
 - `whatAnotherHostDoes()` in `SessionDirectory.cpp` lets another host take an
   entry over after a fixed 90 s. Two hosts that announce one session every 300 s,
   whose `o=` line names neither, take it from each other in turns. `SAPSilence`
