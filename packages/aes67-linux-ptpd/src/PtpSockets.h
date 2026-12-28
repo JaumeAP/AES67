@@ -45,6 +45,8 @@ public:
     // PtpTransport.
     const std::array<uint8_t, 6>& mac() const override { return mac_; }
     bool hardwareTimestamps() const override { return hardwareTimestamps_; }
+    bool linkUp() const override;
+    bool restartStamping(std::string& error) override;
     bool sendEvent(const uint8_t* data, size_t length, std::string& error) override;
     bool transmitTimestamp(uint16_t& sequenceId, uint64_t& transmitTimeNs) override;
     bool sendGeneral(const uint8_t* data, size_t length, std::string& error) override;
@@ -53,8 +55,7 @@ public:
 
 private:
     bool openOne(uint16_t port, int& fd, std::string& error);
-    bool enableHardwareTimestamping(const std::string& interfaceName,
-                                    std::string& error);
+    bool enableHardwareTimestamping(std::string& error) const;
     bool sendTo(int fd, uint16_t port, const uint8_t* data, size_t length,
                 std::string& error);
     /// One datagram or one stamp, with its time if the clock in use gave one.
@@ -63,6 +64,7 @@ private:
 
     int eventFd_ = -1;
     int generalFd_ = -1;
+    std::string interfaceName_;
     unsigned int interfaceIndex_ = 0;
     uint32_t interfaceAddress_ = 0;  ///< network order
     std::array<uint8_t, 6> mac_{};

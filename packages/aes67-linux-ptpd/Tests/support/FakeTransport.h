@@ -51,6 +51,9 @@ struct FakeTransport : PtpTransport {
     int64_t stampDelayMs = 3;
     bool stamps = true;
     int64_t stampOffsetNs = 0;  ///< of another clock, when not zero
+    bool link = true;
+    bool stampingWorks = true;
+    int stampingRestarts = 0;
 
     explicit FakeTransport(FakeClock& clockIn) : clock(clockIn) {}
 
@@ -76,6 +79,13 @@ struct FakeTransport : PtpTransport {
     // PtpTransport.
     const std::array<uint8_t, 6>& mac() const override { return address; }
     bool hardwareTimestamps() const override { return hardware; }
+    bool linkUp() const override { return link; }
+
+    bool restartStamping(std::string& error) override {
+        ++stampingRestarts;
+        if (!stampingWorks) error = "stamping refused";
+        return stampingWorks;
+    }
 
     bool sendEvent(const uint8_t* data, size_t length, std::string& error) override {
         if (!record(data, length, error)) return false;

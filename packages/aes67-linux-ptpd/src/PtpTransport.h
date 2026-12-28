@@ -26,6 +26,13 @@ public:
     /// come from the kernel, and everything that reads them should say so.
     virtual bool hardwareTimestamps() const = 0;
 
+    /// Whether the interface is up and has a carrier.
+    virtual bool linkUp() const = 0;
+
+    /// Asks for the timestamps again. For when the link comes back: a driver
+    /// may have forgotten them while the interface was down.
+    virtual bool restartStamping(std::string& error) = 0;
+
     /// Sends to the PTP group on port 319. When it left comes back later,
     /// through transmitTimestamp().
     virtual bool sendEvent(const uint8_t* data, size_t length, std::string& error) = 0;

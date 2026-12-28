@@ -10,6 +10,7 @@
 
 #include "Grandmaster.h"
 #include "support/FakeTransport.h"
+#include "support/SimulatedPhc.h"
 
 #include <cstdlib>
 #include <string>
@@ -46,6 +47,33 @@ struct Bench {
             clock.nowNs += 1000000;
             running = port.tick(at(net.nowMs), error);
         }
+    }
+};
+
+/// The same with a pulse on the clock's input.
+struct PulseBench {
+    SimulatedPhc phc{1757203200123456789ULL};
+    ReferenceLoop loop{phc, 100};
+    FakeClock clock;
+    FakeTransport net{clock};
+    Grandmaster port{net, clock, GrandmasterConfig{}, &loop};
+    std::string error;
+
+    Grandmaster::TimePoint now() const { return phc.steadyNow(); }
+
+    void run(double seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 200 + 0.5); ++i) {
+            phc.advance(5000000);
+            net.nowMs += 5;
+            clock.nowNs = phc.localNow();
+            REQUIRE(port.tick(now(), error));
+        }
+    }
+
+    /// The clockClass of the last Announce.
+    int announcedClass() const {
+        const FakeTransport::Sent* announce = net.last(PTPMessageType::Announce);
+        return announce == nullptr ? -1 : announce->bytes[48];
     }
 };
 
@@ -200,6 +228,85 @@ TEST_CASE("The clock is read once, to see that it stamps the packets, and not ag
     CHECK(bench.clock.reads == 1);
     // sec 13.5.2.1: zero, or an estimate within a second.
     CHECK(timestampOf(bench.net.last(PTPMessageType::Announce)->bytes) == 0);
+}
+
+TEST_CASE("Nothing is sent without a link, and all of it again with one") {
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.run(5000);
+    bench.net.link = false;
+    bench.run(200);
+    const size_t before = bench.net.sent.size();
+    bench.net.deliver(Channel::Event, request(PTPMessageType::Delay_Req, 1));
+    bench.run(10000);
+    CHECK(bench.net.sent.size() == before);
+    CHECK(bench.net.stampingRestarts == 0);
+
+    // The driver has forgotten the stamping, and is not ready at once.
+    bench.net.link = true;
+    bench.net.stampingWorks = false;
+    bench.run(1000);
+    CHECK(bench.net.sent.size() == before);
+    bench.net.stampingWorks = true;
+    const size_t syncs = bench.net.count(PTPMessageType::Sync);
+    bench.run(3900);
+    CHECK(bench.net.count(PTPMessageType::Sync) >= syncs + 28);
+    CHECK(bench.net.count(PTPMessageType::Delay_Resp) == 0);
+    CHECK(bench.net.count(PTPMessageType::Announce) >= 8);
+}
+
+TEST_CASE("Another clock behind the same interface is noticed when the link returns") {
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.run(1000);
+    bench.net.link = false;
+    bench.run(1000);
+    bench.net.stampOffsetNs = 5000000000LL;
+    bench.net.link = true;
+    bench.run(1000);
+    CHECK_FALSE(bench.running);
+}
+
+TEST_CASE("A lock does not outlive the carrier") {
+    // The clock in the PHY stands still without one, and its edges are the
+    // same old time again and again.
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.run(60);
+    REQUIRE(bench.announcedClass() == 13);
+
+    bench.net.link = false;
+    bench.phc.carrier = false;
+    bench.run(0.2);
+    CHECK_FALSE(bench.loop.status().locked);
+    bench.run(20);
+    CHECK(bench.loop.status().secondsSinceEdge > 19);
+
+    bench.net.link = true;
+    bench.phc.carrier = true;
+    const size_t before = bench.net.sent.size();
+    bench.run(5);
+    CHECK(bench.net.sent.size() > before);
+    CHECK(bench.announcedClass() == 248);
+    bench.run(60);
+    CHECK(bench.announcedClass() == 13);
+    CHECK(bench.phc.arms == 0);
+}
+
+TEST_CASE("A pulse the driver has forgotten is asked for when the link returns") {
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    bench.run(60);
+    bench.net.link = false;
+    bench.phc.carrier = false;
+    bench.phc.armed = false;
+    bench.run(5);
+    CHECK(bench.phc.arms == 0);
+    bench.net.link = true;
+    bench.phc.carrier = true;
+    bench.run(60);
+    CHECK(bench.phc.arms == 1);
+    CHECK(bench.announcedClass() == 13);
 }
 
 TEST_CASE("A clock that does not stamp the packets stops the daemon") {

@@ -44,14 +44,24 @@ void PtpSockets::close() {
     generalFd_ = -1;
 }
 
-bool PtpSockets::enableHardwareTimestamping(const std::string& interfaceName,
-                                            std::string& error) {
+bool PtpSockets::linkUp() const {
+    struct ifreq request {};
+    std::strncpy(request.ifr_name, interfaceName_.c_str(), IFNAMSIZ - 1);
+    if (::ioctl(generalFd_, SIOCGIFFLAGS, &request) < 0) return false;
+    return (request.ifr_flags & IFF_UP) != 0 && (request.ifr_flags & IFF_RUNNING) != 0;
+}
+
+bool PtpSockets::restartStamping(std::string& error) {
+    return !hardwareTimestamps_ || enableHardwareTimestamping(error);
+}
+
+bool PtpSockets::enableHardwareTimestamping(std::string& error) const {
     struct hwtstamp_config config {};
     config.tx_type = HWTSTAMP_TX_ON;
     config.rx_filter = HWTSTAMP_FILTER_PTP_V2_EVENT;
 
     struct ifreq request {};
-    std::strncpy(request.ifr_name, interfaceName.c_str(), IFNAMSIZ - 1);
+    std::strncpy(request.ifr_name, interfaceName_.c_str(), IFNAMSIZ - 1);
     request.ifr_data = reinterpret_cast<char*>(&config);
 
     const int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -64,14 +74,14 @@ bool PtpSockets::enableHardwareTimestamping(const std::string& interfaceName,
     ::close(sock);
 
     if (result < 0) {
-        error = "SIOCSHWTSTAMP on " + interfaceName + ": " +
+        error = "SIOCSHWTSTAMP on " + interfaceName_ + ": " +
                 std::strerror(savedErrno) +
                 (savedErrno == EPERM ? " (needs CAP_NET_ADMIN)" : "");
         return false;
     }
     // The driver writes back what it will really do.
     if (config.tx_type == HWTSTAMP_TX_OFF || config.rx_filter == HWTSTAMP_FILTER_NONE) {
-        error = interfaceName + " does not stamp PTP events in both directions";
+        error = interfaceName_ + " does not stamp PTP events in both directions";
         return false;
     }
     return true;
@@ -111,7 +121,10 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
     }
 
     // Send out of the interface we were given, not out of whichever one the
-    // routing table prefers for a multicast address.
+    // routing table prefers for a multicast address. By index and with no
+    // address: a socket told one goes on using it after the interface has got
+    // another, and the kernel then refuses to send.
+    join.imr_address.s_addr = htonl(INADDR_ANY);
     if (::setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &join, sizeof(join)) < 0) {
         error = std::string("IP_MULTICAST_IF: ") + std::strerror(errno);
         return false;
@@ -146,6 +159,7 @@ bool PtpSockets::openOne(uint16_t port, int& fd, std::string& error) {
 
 bool PtpSockets::open(const std::string& interfaceName,
                       bool allowSoftwareTimestamps, std::string& error) {
+    interfaceName_ = interfaceName;
     interfaceIndex_ = ::if_nametoindex(interfaceName.c_str());
     if (interfaceIndex_ == 0) {
         error = "no interface called " + interfaceName;
@@ -187,7 +201,7 @@ bool PtpSockets::open(const std::string& interfaceName,
     }
 
     std::string timestampError;
-    hardwareTimestamps_ = enableHardwareTimestamping(interfaceName, timestampError);
+    hardwareTimestamps_ = enableHardwareTimestamping(timestampError);
     if (!hardwareTimestamps_ && !allowSoftwareTimestamps) {
         error = timestampError;
         return false;

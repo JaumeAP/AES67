@@ -105,6 +105,10 @@ public:
     /// itself, and only then: turning it off or on twice can hang that driver.
     void restart(TimePoint now, bool armIfSilent);
 
+    /// Reads the edges that are waiting and believes none of them, for while
+    /// the clock is stopped. What it stamps then is one old time after another.
+    void discard(TimePoint now);
+
     const ReferenceStatus& status() const { return status_; }
 
 private:
@@ -117,6 +121,7 @@ private:
     void step(int64_t offsetNs);
     void slew(int64_t offsetNs);
     void holdFrequency();
+    void updateAge(TimePoint now);
     void unlock(const char* why);
     bool isWholeSeconds(uint64_t fromNs, uint64_t toNs, int64_t& wholeSeconds,
                         int64_t& errorNs) const;

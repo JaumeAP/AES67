@@ -74,6 +74,9 @@ private:
         TimePoint sentAt;
     };
 
+    void checkLink(TimePoint now);
+    void discardAll(TimePoint now);
+    void announceLockState();
     void sendAnnounce();
     void sendSync(TimePoint now);
     void sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs);
@@ -97,6 +100,9 @@ private:
     TimePoint nextAnnounce_{};
     TimePoint nextSync_{};
     TimePoint nextStatus_{};
+    TimePoint nextLinkCheck_{};
+    bool linked_ = false;
+    bool stampingRefused_ = false;
     std::optional<PendingSync> pendingSync_;
     bool clockChecked_ = false;
 

@@ -21,6 +21,8 @@ constexpr uint8_t kClockClassFree = 248;
 constexpr uint8_t kTimeSourceLocked = 0x90;  // OTHER
 constexpr uint8_t kTimeSourceFree = 0xA0;    // INTERNAL_OSCILLATOR
 
+constexpr std::chrono::milliseconds kLinkCheckPeriod{100};
+
 /// A log2-second interval as a duration. The conversion itself is the shared
 /// one (Profiles/PtpIntervals.h): two implementations here already disagreed
 /// about it once, and a third rule was not going to help.
@@ -86,6 +88,8 @@ bool Grandmaster::start(TimePoint now, std::string& error) {
     nextAnnounce_ = now;
     nextSync_ = now;
     nextStatus_ = now + std::chrono::seconds(1);
+    nextLinkCheck_ = now + kLinkCheckPeriod;
+    linked_ = transport_.linkUp();
 
     std::printf("[ptpd] %s on %s: domain %u, sync log %d, announce log %d, "
                 "delayreq log %d, clock %s, %s timestamps\n",
@@ -295,6 +299,10 @@ void Grandmaster::followTheReference(TimePoint now) {
     // Not while a stamp is awaited: on a Compute Module 5 it comes over the
     // same slow bus that moving the clock takes.
     if (!pendingSync_) reference_->service(now);
+    announceLockState();
+}
+
+void Grandmaster::announceLockState() {
     const ReferenceStatus& status = reference_->status();
     if (status.locked == announcedLocked_) return;
 
@@ -341,7 +349,67 @@ void Grandmaster::reportStatus() {
     std::printf("\n");
 }
 
+/// The clock may live in the PHY, and there it stops without a carrier: what
+/// it says is an old time until it has been put on the pulse again.
+void Grandmaster::checkLink(TimePoint now) {
+    if (now < nextLinkCheck_) return;
+    advance(nextLinkCheck_, kLinkCheckPeriod, now);
+    const bool up = transport_.linkUp();
+    if (up == linked_) return;
+
+    if (!up) {
+        linked_ = false;
+        pendingSync_.reset();
+        std::printf("[ptpd] no link on %s\n", config_.interfaceName.c_str());
+        if (reference_ == nullptr) return;
+        reference_->restart(now, false);
+        announceLockState();
+        return;
+    }
+
+    std::string error;
+    if (!transport_.restartStamping(error)) {
+        if (!stampingRefused_) std::fprintf(stderr, "[ptpd] %s: trying again\n", error.c_str());
+        stampingRefused_ = true;
+        return;
+    }
+    stampingRefused_ = false;
+    std::printf("[ptpd] link on %s\n", config_.interfaceName.c_str());
+    discardAll(now);
+    linked_ = true;
+    clockChecked_ = false;
+    nextAnnounce_ = now;
+    nextSync_ = now;
+    // The driver may have been told to forget the pulse as well.
+    if (reference_ != nullptr) reference_->restart(now, true);
+}
+
+/// Everything that arrives without a link was sent, or stamped, before.
+void Grandmaster::discardAll(TimePoint now) {
+    uint8_t buffer[kMaxMessageSize];
+    size_t length = 0;
+    uint64_t timeNs = 0;
+    uint16_t sequenceId = 0;
+    for (const auto channel : {PtpTransport::Channel::Event, PtpTransport::Channel::General}) {
+        while (transport_.receive(channel, buffer, sizeof(buffer), length, timeNs)) {
+        }
+    }
+    while (transport_.transmitTimestamp(sequenceId, timeNs)) {
+    }
+    if (reference_ != nullptr) reference_->discard(now);
+}
+
 bool Grandmaster::tick(TimePoint now, std::string& error) {
+    checkLink(now);
+    if (now >= nextStatus_) {
+        reportStatus();
+        advance(nextStatus_, std::chrono::seconds(1), now);
+    }
+    if (!linked_) {
+        discardAll(now);
+        return true;
+    }
+
     followTheReference(now);
     servicePort(PtpTransport::Channel::Event);
     servicePort(PtpTransport::Channel::General);
@@ -354,11 +422,6 @@ bool Grandmaster::tick(TimePoint now, std::string& error) {
     if (now >= nextSync_ && !pendingSync_) {
         sendSync(now);
         advance(nextSync_, intervalFrom(profile_->settings.logSyncInterval), now);
-    }
-
-    if (now >= nextStatus_) {
-        reportStatus();
-        advance(nextStatus_, std::chrono::seconds(1), now);
     }
     return true;
 }

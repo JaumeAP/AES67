@@ -94,9 +94,7 @@ void ReferenceLoop::service(TimePoint now) {
         }
     }
 
-    if (status_.haveEdge) {
-        status_.secondsSinceEdge = std::chrono::duration<double>(now - lastEdgeAt_).count();
-    }
+    updateAge(now);
     if (status_.locked && now - lastInWindowAt_ > kHoldover) {
         unlock(now - lastEdgeAt_ > kHoldover ? "no reference edge" : "no edge in the lock window");
     }
@@ -107,6 +105,18 @@ void ReferenceLoop::service(TimePoint now) {
         inWindow_ = 0;
         holdFrequency();
     }
+}
+
+void ReferenceLoop::updateAge(TimePoint now) {
+    if (!status_.haveEdge) return;
+    status_.secondsSinceEdge = std::chrono::duration<double>(now - lastEdgeAt_).count();
+}
+
+void ReferenceLoop::discard(TimePoint now) {
+    uint64_t edgeNs = 0;
+    while (input_.nextEdge(edgeNs)) {
+    }
+    updateAge(now);
 }
 
 void ReferenceLoop::restart(TimePoint now, bool armIfSilent) {
