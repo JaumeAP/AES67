@@ -13,36 +13,39 @@
 #include <functional>
 #include <optional>
 #include <set>
-#include <utility>
 
 namespace AES67 {
 
-/// The PTP clocks of this host, one for each domain. The streams reach them
-/// through this and in no other way. The last three have an answer for a host
-/// that has nothing to say.
-struct DomainClocks {
-    std::function<void(int)> start;
-    std::function<void(int)> stop;
-    std::function<bool(int)> isLocked;
+/// The PTP clocks of a host, one for each domain. The streams reach them
+/// through this and in no other way.
+class DomainClocks {
+public:
+    virtual ~DomainClocks() = default;
 
-    std::function<void(bool)> setEnabled{[](bool) {}};
-    std::function<PTPDiagnostics(int)> diagnostics{[](int) { return PTPDiagnostics{}; }};
+    virtual void start(int domain) = 0;
+    virtual void stop(int domain) = 0;
+    /// Also whether the clock has locked.
+    virtual PTPDiagnostics diagnostics(int domain) const = 0;
+
+    virtual void setEnabled(bool) {}
     /// The time of a locked clock, in nanoseconds. Asked by the threads that
     /// send: it may not block.
-    std::function<std::optional<uint64_t>(int)> lockedTime{[](int) { return std::nullopt; }};
+    virtual std::optional<uint64_t> lockedTime(int) const { return std::nullopt; }
 };
 
-/// The rules, with no clock, socket or thread of its own. The two settings can
-/// be changed and the questions asked from any thread; need() and stopAll() are
-/// for one at a time.
+/// The rules, with no clock, socket or thread of its own. The questions can be
+/// asked from any thread and setRequireLock() called from any; setEnabled(),
+/// need() and stopAll() are for one at a time.
 class StreamClocks {
 public:
-    explicit StreamClocks(DomainClocks clocks) : clocks_(std::move(clocks)) {}
+    /// `clocks` outlives this, and whoever has a referenceFor() of it.
+    explicit StreamClocks(DomainClocks& clocks) : clocks_(clocks) {}
 
-    /// Disabled, need() starts none. Those that run go with stopAll().
+    /// Disabled, none runs, and need() starts none.
     void setEnabled(bool enabled) {
         enabled_.store(enabled, std::memory_order_relaxed);
         clocks_.setEnabled(enabled);
+        if (!enabled) stopAll();
     }
     bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
 
@@ -52,14 +55,14 @@ public:
     /// Whether a stream of this domain may begin to carry audio. Domain -1 is a
     /// stream without PTP, which has no lock to wait for.
     bool admits(int domain) const {
-        return !requiresLock() || !enabled() || domain < 0 || clocks_.isLocked(domain);
+        return !requiresLock() || !enabled() || domain < 0 || clocks_.diagnostics(domain).isLocked;
     }
 
     PTPDiagnostics diagnostics(int domain) const { return clocks_.diagnostics(domain); }
 
     /// What a sender of this domain asks for the time.
     std::function<std::optional<uint64_t>()> referenceFor(int domain) const {
-        return [lockedTime = clocks_.lockedTime, domain] { return lockedTime(domain); };
+        return [&clocks = clocks_, domain] { return clocks.lockedTime(domain); };
     }
 
     /// Starts the clocks of these domains that do not run yet, one for all the
@@ -80,7 +83,7 @@ public:
     }
 
 private:
-    DomainClocks clocks_;
+    DomainClocks& clocks_;
     std::atomic<bool> enabled_{false};
     std::atomic<bool> requireLock_{false};
     std::set<int> running_;

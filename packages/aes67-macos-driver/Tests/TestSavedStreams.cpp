@@ -12,6 +12,7 @@
 #include "support/ConfigFile.h"
 #include "support/ManagerFixture.h"
 #include "support/SdpFixture.h"
+#include "support/StillClocks.h"
 
 #include <memory>
 #include <set>
@@ -210,7 +211,8 @@ TEST_CASE("The Streams Are Loaded From And Saved To The Store That Is Given") {
     };
     auto in = makeRings(64);
     auto out = makeRings(64);
-    StreamManager manager(in, out, {[](int) {}, [](int) {}, [](int) { return true; }},
+    TestSupport::StillClocks clocks(true);
+    StreamManager manager(in, out, clocks,
                           std::make_unique<StreamConfigManager>(
                               std::make_unique<Full>(), std::make_unique<Full>(),
                               std::make_unique<Full>()));

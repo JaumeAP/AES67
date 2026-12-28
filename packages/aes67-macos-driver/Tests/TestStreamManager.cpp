@@ -19,6 +19,7 @@
 #include "support/PortHolder.h"
 #include "support/SapPacket.h"
 #include "support/SdpFixture.h"
+#include "support/StillClocks.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -612,10 +613,10 @@ TEST_CASE("A Session Heard Over SAP Is Taken Or Refused By The PTP Domain It Sta
     const SDPSession onNone = listed("");
     const SDPSession onUnsaid = listed(clock + "\r\n");
 
-    // Clocks that never lock.
+    TestSupport::StillClocks clocks(false);
     auto in = makeRings(64);
     auto out = makeRings(64);
-    StreamManager manager(in, out, {[](int) {}, [](int) {}, [](int) { return false; }});
+    StreamManager manager(in, out, clocks);
     manager.setAutoSave(false);
     std::string why;
     SUBCASE("a profile that fixes the domain") {

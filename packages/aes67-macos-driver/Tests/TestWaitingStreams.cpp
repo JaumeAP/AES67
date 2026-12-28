@@ -15,6 +15,7 @@
 #include "support/PortHolder.h"
 #include "support/RingBuffers.h"
 #include "support/SdpFixture.h"
+#include "support/StillClocks.h"
 #include "support/WaitFor.h"
 
 #include <atomic>
@@ -31,41 +32,46 @@ using AES67::TestSupport::ConfigFile;
 using AES67::TestSupport::createTestMapping;
 using AES67::TestSupport::createTestSDP;
 using AES67::TestSupport::PortHolder;
+using AES67::TestSupport::StillClocks;
 using AES67::TestSupport::waitFor;
 using namespace std::chrono_literals;
 
 namespace {
 
 /// Clocks that run when they are started and lock when they are told to.
-class FakeClocks {
+class FakeClocks : public DomainClocks {
 public:
-    DomainClocks clocks() {
-        return {[this](int domain) {
-                    const std::lock_guard<std::mutex> lock(mutex_);
-                    running_.insert(domain);
-                    ++starts_;
-                },
-                [this](int domain) {
-                    const std::lock_guard<std::mutex> lock(mutex_);
-                    running_.erase(domain);
-                    locked_.erase(domain);
-                },
-                [this](int domain) {
-                    const std::lock_guard<std::mutex> lock(mutex_);
-                    return locked_.count(domain) != 0;
-                },
-                [](bool) {}, [](int) { return PTPDiagnostics{}; },
-                [this](int domain) -> std::optional<uint64_t> {
-                    const std::lock_guard<std::mutex> lock(mutex_);
-                    askedForTime_.insert(domain);
-                    if (broken_) throw std::runtime_error("no time");
-                    return std::nullopt;
-                }};
+    void start(int domain) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        running_.insert(domain);
+        ++starts_;
     }
-    /// Asked for the time they throw, and a sender asks as it starts.
-    void breakThem(bool broken) {
+    void stop(int domain) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        running_.erase(domain);
+        locked_.erase(domain);
+    }
+    PTPDiagnostics diagnostics(int domain) const override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        PTPDiagnostics of;
+        of.isLocked = locked_.count(domain) != 0;
+        return of;
+    }
+    std::optional<uint64_t> lockedTime(int domain) const override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        askedForTime_.insert(domain);
+        const bool here = brokenFor_ == std::thread::id{} ||
+                          brokenFor_ == std::this_thread::get_id();
+        if (broken_ && here) throw std::runtime_error("no time");
+        return std::nullopt;
+    }
+    /// Asked for the time they throw, and a sender asks as it starts. One that
+    /// runs asks from its own thread too: then only this thread may see them
+    /// broken, `here`.
+    void breakThem(bool broken, std::thread::id here = {}) {
         const std::lock_guard<std::mutex> lock(mutex_);
         broken_ = broken;
+        brokenFor_ = here;
     }
     std::set<int> askedForTime() const {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -93,9 +99,10 @@ private:
     mutable std::mutex mutex_;
     std::set<int> running_;
     std::set<int> locked_;
-    std::set<int> askedForTime_;
+    mutable std::set<int> askedForTime_;
     int starts_{0};
     bool broken_{false};
+    std::thread::id brokenFor_;
 };
 
 /// How often the locks are looked at here, and how long is much longer.
@@ -106,7 +113,7 @@ struct Installation {
     FakeClocks clocks;
     StreamManager::DeviceChannelBuffers in = makeRings(64);
     StreamManager::DeviceChannelBuffers out = makeRings(64);
-    StreamManager manager{in, out, clocks.clocks(), std::make_unique<StreamConfigManager>(),
+    StreamManager manager{in, out, clocks, std::make_unique<StreamConfigManager>(),
                           kLockCheck};
 
     Installation() {
@@ -250,7 +257,7 @@ TEST_CASE("A Clock Outlives Its Streams, And Not PTP Nor The Manager") {
     {
         auto in = makeRings(64);
         auto out = makeRings(64);
-        StreamManager manager(in, out, clocks.clocks());
+        StreamManager manager(in, out, clocks);
         manager.setAutoSave(false);
         manager.setCompatibilityProfile(CompatibilityProfileKind::RAVENNA);
         manager.setRequirePTPLock(true);
@@ -428,29 +435,32 @@ TEST_CASE("A Sender Sent Elsewhere Goes On, Or Goes On Waiting") {
 
 TEST_CASE("The Streams Can Be Asked For While The Clocks Stop") {
     // Stopping one joins its threads, which takes as long as it takes.
-    std::atomic<bool> answered{false};
-    bool inTime = false;
-    std::thread asker;
-    StreamManager* asked = nullptr;
+    struct Asking : StillClocks {
+        std::atomic<bool> answered{false};
+        bool inTime{false};
+        std::thread asker;
+        StreamManager* asked{nullptr};
+
+        Asking() : StillClocks(true) {}
+        void stop(int) override {
+            asker = std::thread([this] {
+                asked->getStreamCount();
+                answered = true;
+            });
+            inTime = waitFor([this] { return answered.load(); }, 2s);
+        }
+    } clocks;
     auto in = makeRings(64);
     auto out = makeRings(64);
-    StreamManager manager(in, out, {[](int) {},
-                                    [&](int) {
-                                        asker = std::thread([&] {
-                                            asked->getStreamCount();
-                                            answered = true;
-                                        });
-                                        inTime = waitFor([&] { return answered.load(); }, 2s);
-                                    },
-                                    [](int) { return true; }});
-    asked = &manager;
+    StreamManager manager(in, out, clocks);
+    clocks.asked = &manager;
     manager.setAutoSave(false);
     manager.setPTPEnabled(true);
     REQUIRE_FALSE(manager.addStream(sessionIn(0)).isNull());
     manager.setPTPEnabled(false);
-    REQUIRE(asker.joinable());
-    asker.join();
-    CHECK(inTime);
+    REQUIRE(clocks.asker.joinable());
+    clocks.asker.join();
+    CHECK(clocks.inTime);
 }
 
 TEST_CASE("A Lock That Is No Longer Required Is Not Waited For") {
@@ -491,13 +501,20 @@ TEST_CASE("Saved Streams Wait After A Restart As Well") {
 TEST_CASE("The Manager Can Go While Its Streams Start") {
     // The clock is not locked for the stream that asks first, and is when it is
     // looked at again, which is at once: the manager goes at about that time.
+    struct SecondTime : StillClocks {
+        mutable std::atomic<bool> asked{false};
+
+        SecondTime() : StillClocks(true) {}
+        PTPDiagnostics diagnostics(int domain) const override {
+            return asked.exchange(true) ? StillClocks::diagnostics(domain) : PTPDiagnostics{};
+        }
+    };
     auto in = makeRings(64);
     auto out = makeRings(64);
     std::atomic<int> told{0};
     for (int time = 0; time < 100; ++time) {
-        std::atomic<bool> asked{false};
-        StreamManager manager(in, out, {[](int) {}, [](int) {},
-                                        [&asked](int) { return asked.exchange(true); }});
+        SecondTime clocks;
+        StreamManager manager(in, out, clocks);
         manager.setAutoSave(false);
         manager.setRequirePTPLock(true);
         manager.setPTPEnabled(true);

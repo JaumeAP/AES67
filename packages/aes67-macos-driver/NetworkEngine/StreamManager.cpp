@@ -23,19 +23,23 @@ namespace AES67 {
 
 namespace {
 
-DomainClocks clocksOfThisHost() {
-    // getClockForDomain() creates the clock and starts it.
-    return {[](int domain) { PTPClockManager::getInstance().getClockForDomain(domain); },
-            [](int domain) { PTPClockManager::getInstance().removeClock(domain); },
-            [](int domain) {
-                return PTPClockManager::getInstance().getDiagnostics(domain).isLocked;
-            },
-            [](bool enabled) { PTPClockManager::getInstance().setPTPEnabled(enabled); },
-            [](int domain) { return PTPClockManager::getInstance().getDiagnostics(domain); },
-            // For the threads that send: the instance is looked up here.
-            [&clocks = PTPClockManager::getInstance()](int domain) {
-                return clocks.getLockedTimeForDomain(domain);
-            }};
+class HostClocks : public DomainClocks {
+public:
+    void start(int domain) override { clocks_.getClockForDomain(domain); }   // creates it as well
+    void stop(int domain) override { clocks_.removeClock(domain); }
+    PTPDiagnostics diagnostics(int domain) const override { return clocks_.getDiagnostics(domain); }
+    void setEnabled(bool enabled) override { clocks_.setPTPEnabled(enabled); }
+    std::optional<uint64_t> lockedTime(int domain) const override {
+        return clocks_.getLockedTimeForDomain(domain);
+    }
+
+private:
+    PTPClockManager& clocks_ = PTPClockManager::getInstance();
+};
+
+DomainClocks& clocksOfThisHost() {
+    static HostClocks clocks;
+    return clocks;
 }
 
 } // namespace
@@ -46,11 +50,11 @@ StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelB
 }
 
 StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
-                             DomainClocks clocks, std::unique_ptr<StreamConfigManager> saved,
+                             DomainClocks& clocks, std::unique_ptr<StreamConfigManager> saved,
                              std::chrono::milliseconds lockCheckInterval)
     : inputChannels_(inputChannels)
     , outputChannels_(outputChannels)
-    , clocks_(std::move(clocks))
+    , clocks_(clocks)
     , configManager_(std::move(saved))
     , lockWatch_([this] { return startLockedStreams(); }, lockCheckInterval)
 {
@@ -69,7 +73,6 @@ void StreamManager::setPTPEnabled(bool enabled) {
     {
         const std::lock_guard<std::mutex> settling(clocksMutex_);
         clocks_.setEnabled(enabled);
-        if (!enabled) clocks_.stopAll();
     }
     // Clocks for the domains already in use, so enabling PTP after streams
     // exist behaves the same as enabling it before.

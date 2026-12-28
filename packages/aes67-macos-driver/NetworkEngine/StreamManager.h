@@ -43,9 +43,9 @@ public:
     static constexpr std::chrono::milliseconds kLockCheckInterval{200};
 
     /// With other clocks than those of this host, and other settings than its
-    /// file. A test gives clocks that lock when it says so.
+    /// file. A test gives clocks that lock when it says so. They outlive this.
     StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels,
-                  DomainClocks clocks,
+                  DomainClocks& clocks,
                   std::unique_ptr<StreamConfigManager> saved = std::make_unique<StreamConfigManager>(),
                   std::chrono::milliseconds lockCheckInterval = kLockCheckInterval);
     ~StreamManager();
