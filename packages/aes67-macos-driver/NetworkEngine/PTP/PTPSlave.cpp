@@ -963,10 +963,8 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
     // Our own request coming back through multicast loopback is not a peer,
     // and an Announce or a Sync of this port is no master to follow (sec
     // 9.3.2.5): the driver's master, which has this identity, sent it before
-    // it gave the segment up. The port and not only the clock, because every
-    // program of this machine takes its identity from the interface, and each
-    // has a port number of its own: 1 is the driver's master and its slave
-    // beside it, 2 its slave alone (PTPDInterface) and 3 that of aes67ptpd.
+    // it gave the segment up. The port and not only the clock: the others of
+    // this machine have the same one (PTPPortNumbers.h).
     if (header.sourcePortIdentity == selfPortId_) return;
 
     // Which socket a message is allowed on is IEEE 1588-2008 Table 15: event

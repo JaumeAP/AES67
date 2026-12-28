@@ -1,5 +1,6 @@
 #include "PTPArbitrator.h"
 #include "CoreAudioClockSource.h"
+#include "PTPPortNumbers.h"
 
 #include <iostream>
 
@@ -24,6 +25,7 @@ PTPArbitrator::PTPArbitrator(const PTPArbitratorConfig& config) : config_(config
     PTPSlaveConfig slaveConfig = config_.slaveConfig;
     slaveConfig.domain = config_.domain;
     slaveConfig.interfaceName = config_.interfaceName;
+    slaveConfig.portNumber = kMasterCapablePortNumber;
     slave_ = std::make_unique<PTPSlave>(slaveConfig);
 }
 

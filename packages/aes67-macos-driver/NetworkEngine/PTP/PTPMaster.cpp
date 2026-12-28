@@ -10,6 +10,7 @@
 #include "PTPMaster.h"
 
 #include "NetworkEngine/PTP/PTPIntervals.h"
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/LinkLayerAddress.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
@@ -117,7 +118,7 @@ bool PTPMaster::start() {
         for (int i = 0; i < 8; ++i)
             selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
     }
-    selfPortId_.portNumber = 1;
+    selfPortId_.portNumber = kMasterCapablePortNumber;
     grandmasterIdentity_ = selfPortId_.clockIdentity;
 
     if (!createSockets()) {

@@ -32,6 +32,7 @@
 #include <string>
 #include <thread>
 
+#include "NetworkEngine/PTP/PTPPortNumbers.h"
 #include "NetworkEngine/PTP/PTPService.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "Shared/ToolOptions.h"
@@ -98,10 +99,7 @@ namespace {
 
 int run(int argc, char** argv) {
     AES67::PTPSlaveConfig config;
-    // The driver's master and slave have the same clock identity, from the same
-    // interface, and are ports 1 and 2. A slave does not follow its own port,
-    // and this one has to follow that master.
-    config.portNumber = 3;
+    config.portNumber = AES67::kDaemonPortNumber;
     std::string socketPath = AES67::kPTPServiceSocketPath;
     bool verbose = false;
 

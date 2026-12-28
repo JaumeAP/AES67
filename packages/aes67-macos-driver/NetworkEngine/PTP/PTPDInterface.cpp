@@ -12,6 +12,7 @@
 #include <chrono>
 #include <iterator>
 #include <thread>
+#include "PTPPortNumbers.h"
 #include "PTPSlave.h"
 #include <iostream>
 
@@ -95,9 +96,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
     config.twoStepOnly = true;          // AES67 uses two-step clocks
     PTPMasterConfig unusedMasterConfig;
     applyPTPSettings(settings_, config, unusedMasterConfig);
-    // The daemon's slave has the same clock identity, from the same interface,
-    // and port 3. A Delay_Resp is for one of the two.
-    config.portNumber = 2;
+    config.portNumber = kSlaveOnlyPortNumber;
     if (loopbackPorts_) {
         config.eventPort = loopbackPorts_->first;
         config.generalPort = loopbackPorts_->second;
