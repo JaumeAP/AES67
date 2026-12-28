@@ -37,6 +37,8 @@ namespace {
     // Ports come from PTPMasterConfig since 2026-08-31 (overridable for
     // the unprivileged loopback test); these header/size constants stay.
     constexpr uint8_t  kPTPVersion = 2;
+    /// The default profile, which is what AES67 uses and this port serves.
+    constexpr uint8_t  kMajorSdoId = 0;
     constexpr uint16_t kFlagTwoStep = 0x0200;
     constexpr size_t   kMaxPTPMessageSize = 1500;
     constexpr size_t   kHeaderSize = 34;
@@ -74,6 +76,24 @@ namespace {
 
 double PeriodMs(std::chrono::nanoseconds period) {
     return std::chrono::duration<double, std::milli>(period).count();
+}
+
+/// The header at the start of a message, which has kHeaderSize octets at least.
+PTPHeader HeaderOf(const uint8_t* message) {
+    PTPHeader header{};
+    header.transportAndType = message[0];
+    header.versionPTP = message[1];
+    header.messageLength = static_cast<uint16_t>((message[2] << 8) | message[3]);
+    header.domainNumber = message[4];
+    header.flagField = static_cast<uint16_t>((message[6] << 8) | message[7]);
+    header.correctionField = ptpReadCorrectionField(message);
+    std::copy_n(message + 20, 8, header.sourcePortIdentity.clockIdentity.id.begin());
+    header.sourcePortIdentity.portNumber =
+        static_cast<uint16_t>((message[28] << 8) | message[29]);
+    header.sequenceId = static_cast<uint16_t>((message[30] << 8) | message[31]);
+    header.controlField = message[32];
+    header.logMessageInterval = static_cast<int8_t>(message[33]);
+    return header;
 }
 
 }  // namespace
@@ -381,12 +401,13 @@ void PTPMaster::receiveThread() {
             // Another domain's messages are not ours to judge, and with no
             // whole header there is no domain to go by.
             const auto length = static_cast<size_t>(received);
-            if (length < kHeaderSize || buf[4] != static_cast<uint8_t>(config_.domain)) continue;
-
-            PTPHeader header{};
-            header.transportAndType = buf[0];
-            // Nor are another profile's. This port is of the default one.
-            if (!ptpIsForMasterOf(0, header.getMessageType(), header.getMajorSdoId())) continue;
+            if (length < kHeaderSize) continue;
+            const PTPHeader header = HeaderOf(buf);
+            if (header.domainNumber != static_cast<uint8_t>(config_.domain)) continue;
+            // Nor are another profile's.
+            if (!ptpIsForMasterOf(kMajorSdoId, header.getMessageType(), header.getMajorSdoId())) {
+                continue;
+            }
 
             // Too short for its type, a messageLength that is not this
             // datagram's, or a timestamp with a billion nanoseconds or more:
@@ -399,19 +420,11 @@ void PTPMaster::receiveThread() {
             // t4 for a Delay_Req: sampled as close to reception as we get.
             const uint64_t receiptNs = clockSource_.currentTimeNs();
 
-            header.versionPTP = buf[1];
-            header.domainNumber = buf[4];
-            header.correctionField = ptpReadCorrectionField(buf);
-            header.logMessageInterval = static_cast<int8_t>(buf[33]);
-            for (size_t i = 0; i < 8; ++i) header.sourcePortIdentity.clockIdentity.id[i] = buf[20 + i];
-            header.sourcePortIdentity.portNumber = static_cast<uint16_t>((buf[28] << 8) | buf[29]);
-            const uint16_t sequenceId = static_cast<uint16_t>((buf[30] << 8) | buf[31]);
-
             if (header.getMessageType() == PTPMessageType::Announce) {
                 handleForeignAnnounce(header, buf);
             } else if (header.getMessageType() == PTPMessageType::Delay_Req) {
                 if (role_.load(std::memory_order_acquire) == PTPMasterRole::Master) {
-                    handleDelayReq(header, sequenceId, receiptNs);
+                    handleDelayReq(header, header.sequenceId, receiptNs);
                 }
             }
         }
