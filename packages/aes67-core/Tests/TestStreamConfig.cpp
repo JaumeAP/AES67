@@ -9,6 +9,7 @@
 
 #include "NetworkEngine/StreamConfig.h"
 #include "Driver/SDPParser.h"
+#include "support/OwnHome.h"
 #include "support/SdpFixture.h"
 #include "support/TempFolder.h"
 #include <algorithm>
@@ -542,6 +543,7 @@ TEST_CASE("Source Filters Survive A Round Trip, And An Older File Has None") {
 
 namespace {
 
+using AES67::TestSupport::OwnHome;
 using AES67::TestSupport::TempFolder;
 
 /// A manager on a file of its own, in a folder that goes with it.
@@ -657,6 +659,18 @@ TEST_CASE("A damaged file is not put over the copy of a good one") {
     CHECK(file.manager.load().status == SavedStatus::Unreadable);
     CHECK(OwnFile::read(file.backup) == good);
     CHECK(OwnFile::read(file.path.string() + ".damaged") == "{ \"streams\": [ half");
+
+    // Nor over one that cannot be read, which may be good.
+    std::filesystem::permissions(file.backup, std::filesystem::perms::owner_write);
+    if (std::ifstream(file.backup).is_open()) {
+        MESSAGE("SKIP: this user reads everything");
+        return;
+    }
+    file.write("{ \"streams\": [ other half");
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    std::filesystem::permissions(file.backup, std::filesystem::perms::owner_all);
+    CHECK(OwnFile::read(file.backup) == good);
+    CHECK(OwnFile::read(file.path.string() + ".damaged") == "{ \"streams\": [ other half");
 }
 
 TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
@@ -692,43 +706,99 @@ TEST_CASE("Nothing is written over what could be neither read nor copied") {
     CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
 }
 
-TEST_CASE("In a folder that takes no new file the copies are made in the home directory") {
-    const char* const homeBefore = std::getenv("HOME");
-    const std::string home = homeBefore != nullptr ? homeBefore : "";
-    const TempFolder ownHome("streamconfig-home");
-    const std::filesystem::path copies = ownHome.path() / "Library/Application Support/AES67Driver";
-    ::setenv("HOME", ownHome.path().c_str(), 1);
+namespace {
 
+/// Closes the folder of a file, or opens it again. False for who writes
+/// everywhere.
+bool takesNoNewFile(const OwnFile& file, bool closed = true) {
+    using std::filesystem::perms;
+    std::filesystem::permissions(file.folder.path(), closed ? perms::owner_read | perms::owner_exec
+                                                            : perms::owner_all);
+    return !std::ofstream(file.folder.path() / "new").is_open();
+}
+
+/// The one file of `folder` whose name ends like that, or nothing.
+std::filesystem::path endingIn(const std::filesystem::path& folder, const std::string& end) {
+    std::filesystem::path found;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const std::string name = entry.path().filename().string();
+        if (name.size() < end.size() || name.substr(name.size() - end.size()) != end) continue;
+        CHECK(found.empty());
+        found = entry.path();
+    }
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("In a folder that takes no new file the copies are in the home directory") {
+    const OwnHome home("streamconfig");
     OwnFile file("closed");
     const std::string good = twoStreams();
     const std::string cut = good.substr(0, good.size() / 2);
-    file.write(good);
-    std::filesystem::permissions(file.folder.path(), std::filesystem::perms::owner_read |
-                                                         std::filesystem::perms::owner_exec);
-    if (std::ofstream(file.folder.path() / "new").is_open()) {
+    file.manager.setConfigPath(file.path.string());
+    file.write(cut);
+    if (!takesNoNewFile(file)) {
         MESSAGE("SKIP: this user writes everywhere");
-    } else {
-        // Saved over, and cut short by a crash: the list is that of before.
-        file.manager.setConfigPath(file.path.string());
-        CHECK(file.manager.load().entries.size() == 2);
-        REQUIRE(std::filesystem::create_directories(copies));
-        std::ofstream(copies / "streams.json.before") << file.path.string() << '\n' << good;
-        file.write(cut);
-        CHECK(file.manager.load().entries.size() == 2);
-        CHECK(file.manager.saveConfig({}));
-        CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
-        CHECK_FALSE(std::filesystem::exists(copies / "streams.json.before"));
-
-        // Cut short without that copy: the next save has one and goes ahead.
-        file.write(cut);
-        CHECK(file.manager.load().status == SavedStatus::Unreadable);
-        CHECK(OwnFile::read(copies / "streams.json.bak") == cut);
-        CHECK(file.manager.saveConfig({}));
-        CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+        return;
     }
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    const std::filesystem::path copy = endingIn(home.settings(), "%2Fstreams.json.bak");
+    REQUIRE_FALSE(copy.empty());
+    CHECK(OwnFile::read(copy) == cut);
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
 
-    if (homeBefore != nullptr) ::setenv("HOME", home.c_str(), 1);
-    else ::unsetenv("HOME");
+    // Another file of that name has its own, and neither is put over the other.
+    OwnFile other("closed-too");
+    other.manager.setConfigPath(other.path.string());
+    other.write("{ \"streams\": [ other");
+    REQUIRE(takesNoNewFile(other));
+    CHECK(other.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(copy) == cut);
+    CHECK(std::distance(std::filesystem::directory_iterator(home.settings()), {}) == 2);
+
+    // What a crash cut short is whole there, also for a start that finds the
+    // folder open again.
+    std::filesystem::path whole = copy;
+    whole.replace_extension(".whole");
+    std::ofstream(whole) << good;
+    file.write(cut);
+    CHECK(file.manager.load().entries.size() == 2);
+    takesNoNewFile(file, false);
+    file.manager.setConfigPath(file.path.string());
+    CHECK(file.manager.load().entries.size() == 2);
+    CHECK(file.manager.saveConfig({}));
+    CHECK(StreamConfigManager::fromJSON(OwnFile::read(file.path))->empty());
+    CHECK_FALSE(std::filesystem::exists(whole));
+}
+
+TEST_CASE("A copy that is next to the file already is the one that is used") {
+    const OwnHome home("streamconfig");
+    OwnFile file("copy-there");
+    file.write("{ \"streams\": [ half");
+    std::ofstream(file.backup) << "older";
+    if (!takesNoNewFile(file)) {
+        MESSAGE("SKIP: this user writes everywhere");
+        return;
+    }
+    CHECK(file.manager.load().status == SavedStatus::Unreadable);
+    CHECK(OwnFile::read(file.backup) == "{ \"streams\": [ half");
+
+    // With a good list, or what may be one, it is left alone.
+    const std::string good = twoStreams();
+    for (const bool readable : {true, false}) {
+        CAPTURE(readable);
+        std::ofstream(file.backup) << good;
+        if (!readable) std::filesystem::permissions(file.backup, std::filesystem::perms::owner_write);
+        CHECK(file.manager.load().status == SavedStatus::Unreadable);
+        std::filesystem::permissions(file.backup, std::filesystem::perms::owner_all);
+        CHECK(OwnFile::read(file.backup) == good);
+        const std::filesystem::path copy = endingIn(home.settings(), ".bak");
+        REQUIRE_FALSE(copy.empty());
+        CHECK(OwnFile::read(copy) == "{ \"streams\": [ half");
+        std::filesystem::remove(copy);
+    }
 }
 
 TEST_CASE("A link to a file that is not there is something that is there") {

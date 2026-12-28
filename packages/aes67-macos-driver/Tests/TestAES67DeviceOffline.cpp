@@ -26,8 +26,8 @@
 #include "Shared/CustomProperties.h"
 #include "support/FakeRegistry.h"
 #include "support/LoopbackSocket.h"
+#include "support/OwnHome.h"
 #include "support/SdpFixture.h"
-#include "support/TempFolder.h"
 
 #include <aspl/Context.hpp>
 #include <aspl/Direction.hpp>
@@ -44,32 +44,11 @@
 #include <vector>
 
 using namespace AES67;
+using AES67::TestSupport::OwnHome;
 
 namespace {
 
-/// A home folder of its own, for as long as it lives. A device saves its
-/// streams under it, and may not do that over those of whoever runs the tests.
-class OwnHome {
-public:
-    explicit OwnHome(const std::string& name) : home_("home-" + name) {
-        if (const char* before = std::getenv("HOME")) before_ = before;
-        std::filesystem::create_directories(settings());
-        setenv("HOME", home_.path().c_str(), 1);
-    }
-    ~OwnHome() { setenv("HOME", before_.c_str(), 1); }
-    OwnHome(const OwnHome&) = delete;
-    OwnHome& operator=(const OwnHome&) = delete;
-
-    std::filesystem::path settings() const {
-        return home_.path() / "Library/Application Support/AES67Driver";
-    }
-    std::string streamsPath() const { return (settings() / "streams.json").string(); }
-
-private:
-    TestSupport::TempFolder home_;
-    std::string before_;
-};
-
+// A device saves its streams in the home folder.
 const OwnHome everyCase("device");
 
 std::shared_ptr<AES67Device> makeDevice() {

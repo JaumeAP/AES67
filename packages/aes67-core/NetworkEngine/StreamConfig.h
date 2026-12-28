@@ -97,8 +97,8 @@ struct SavedStreams {
 //
 class StreamConfigManager {
 public:
-    /// On the settings file, wherever the search finds it, its .bak and its
-    /// .damaged.
+    /// On the settings file, wherever the search finds it, and its copies: see
+    /// setConfigPath().
     StreamConfigManager();
     /// On another place. `backup` takes the text of `store` when that is not
     /// understood, before it is written over, or `damaged` does when `backup`
@@ -115,7 +115,10 @@ public:
     /// Empty on another place than a file.
     const std::string& getConfigPath() const;
 
-    /// Set a custom configuration file path (overrides search).
+    /// Set a custom configuration file path (overrides search). Its .bak and
+    /// .damaged are next to it. When those cannot be written they are in the
+    /// home directory's settings folder, as its .whole always is (see TextFile),
+    /// under a name that has all of `path` in it.
     void setConfigPath(const std::string& path);
 
     /// Get all config search paths in order of priority.
@@ -195,13 +198,18 @@ private:
     std::string configPath_;
     std::string defaultConfigFile_{"streams.json"};
     std::unique_ptr<TextStore> store_;
-    std::unique_ptr<TextStore> backup_;
-    std::unique_ptr<TextStore> damaged_;
+    /// Where the store's text is copied to, the first that takes it: `damaged`
+    /// when `backup` has a good list and this is none.
+    struct Copies {
+        std::unique_ptr<TextStore> backup;
+        std::unique_ptr<TextStore> damaged;
+    };
+    std::vector<Copies> copies_;
 
     /// load() has run on these stores.
     bool loaded_{false};
-    /// The store has something that load() did not understand and that neither
-    /// of the other two has.
+    /// The store has something that load() did not understand and that none of
+    /// the copies has.
     bool backupOwed_{false};
     /// Copies it there if that is owed. False when it cannot.
     bool backUpIfOwed();

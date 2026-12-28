@@ -6,7 +6,6 @@
 //
 #pragma once
 
-#include <optional>
 #include <string>
 #include <utility>
 
@@ -32,13 +31,15 @@ public:
 
 class TextFile : public TextStore {
 public:
-    /// `beforePath` is where the old text is kept while the file is written
-    /// over: a place that takes files when the folder of this one does not.
-    explicit TextFile(std::string path, std::string beforePath = "")
-        : path_(std::move(path)), beforePath_(std::move(beforePath)) {}
+    /// `wholePath` is where a text is put whole before the file is written over
+    /// with it: a place of this file alone, that takes files when the folder of
+    /// this one does not.
+    explicit TextFile(std::string path, std::string wholePath = "")
+        : path_(std::move(path)), wholePath_(std::move(wholePath)) {}
 
-    /// What the last write() left. After one that was cut short, the text from
-    /// before it, for as long as beforePath has that.
+    /// What the file has. When that is only the beginning of what wholePath
+    /// has, a crash cut a write short: then it is all of it, and that is logged.
+    /// Any other text is the file's own, also one that somebody put there since.
     StoredText read() const override;
 
     /// Writes a file next to it and gives that one its name, so that a crash or
@@ -46,19 +47,16 @@ public:
     /// the folder if it has to. Where the path is a link, the file it points to
     /// is the one replaced. In a folder that takes no new file it writes over
     /// the one that is there, and logs that. A crash can cut that one short,
-    /// which read() makes good unless beforePath takes no file either.
+    /// which read() makes good unless wholePath takes no file either.
     bool write(const std::string& text) override;
 
 private:
     bool writeInPlace(const std::string& target, const std::string& text);
-    /// What a write that was cut short was to replace. Nothing when none was.
-    std::optional<std::string> textBefore() const;
-    /// The file is whole. False when what beforePath has cannot be removed,
-    /// which read() would go on giving.
-    bool dropTextBefore();
+    bool writeOver(const std::string& target, const std::string& text) const;
+    StoredText readFile() const;
 
     std::string path_;
-    std::string beforePath_;
+    std::string wholePath_;
 };
 
 } // namespace AES67

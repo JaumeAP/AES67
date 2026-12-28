@@ -146,55 +146,114 @@ TEST_CASE("In A Folder That Takes No New File The One That Is There Is Written O
     CHECK_FALSE(TextFile((folder.path() / "other").string()).write("no"));
 }
 
-TEST_CASE("One That Is Written Over And Cut Short Is Read As It Was Before") {
+namespace {
+
+/// A file in a folder that takes no new one, and the place where it is whole.
+struct ClosedFile {
+    TempFolder folder{"textstore-cut"};
+    TempFolder places{"textstore-cut-whole"};
+    fs::path path{folder.path() / "text"};
+    fs::path whole{places.path() / "text.whole"};
+    TextFile file{path.string(), whole.string()};
+
+    explicit ClosedFile(const std::string& text) {
+        REQUIRE(file.write(text));
+        fs::permissions(folder.path(), fs::perms::owner_read | fs::perms::owner_exec);
+    }
+    std::string onDisk() const { return TextFile(path.string()).read().text; }
+};
+
+} // namespace
+
+TEST_CASE("One That Is Written Over Is Whole Somewhere At Every Moment") {
     if (::geteuid() == 0) {
         MESSAGE("SKIP: this user writes everywhere");
         return;
     }
-    const TempFolder folder("textstore-cut");
-    const TempFolder copies("textstore-cut-copies");
-    const fs::path path = folder.path() / "text";
-    const std::string before = (copies.path() / "text.before").string();
-    TextFile file(path.string(), before);
-    const std::string old = "old\n" + std::string(200, 'a');
-    REQUIRE(file.write(old));
-    fs::permissions(folder.path(), fs::perms::owner_read | fs::perms::owner_exec);
+    const std::string text(900, 'b');
+    ClosedFile closed("old");
 
-    // Twice in a row, with nothing written in between: a process that ends in
-    // the middle, as the system ends one that writes past its limit. The second
-    // gets further: it has room for a copy of what the first left.
-    for (const rlim_t limit : {rlim_t{500}, rlim_t{2000}}) {
-        CAPTURE(limit);
-        const pid_t child = ::fork();
-        REQUIRE(child >= 0);
-        if (child == 0) {
-            std::signal(SIGXFSZ, SIG_DFL);
-            const rlimit room{limit, limit};
-            ::setrlimit(RLIMIT_FSIZE, &room);
-            file.write(std::string(50000, 'b'));
-            ::_exit(0);
-        }
-        int status = 0;
-        REQUIRE(::waitpid(child, &status, 0) == child);
-        REQUIRE(WIFSIGNALED(status));
-        CHECK(TextFile(path.string()).read().text != old);
-        CHECK(file.read().text == old);
+    // What is written goes there first. A link shows it: only the link goes.
+    std::ofstream(closed.places.path() / "shown") << "earlier";
+    fs::create_symlink("shown", closed.whole);
+    CHECK(closed.file.write("first"));
+    CHECK(TextFile((closed.places.path() / "shown").string()).read().text == "first");
+    CHECK_FALSE(fs::is_symlink(closed.whole));
+
+    // What a crash leaves in the middle, and at the very start.
+    std::ofstream(closed.whole) << text;
+    std::ofstream(closed.path) << text.substr(0, 400);
+    CHECK(closed.onDisk() == text.substr(0, 400));
+    CHECK(closed.file.read().text == text);
+    std::ofstream(closed.path).flush();
+    CHECK(closed.onDisk().empty());
+    CHECK(closed.file.read().text == text);
+
+    // A process that ends before the next text is whole there, as the system
+    // ends one that writes more than it may, has touched neither. The file is
+    // one that read() has nothing to log about: the log may be longer than that.
+    std::ofstream(closed.path) << "kept";
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        std::signal(SIGXFSZ, SIG_DFL);
+        const rlimit room{2000, 2000};
+        ::setrlimit(RLIMIT_FSIZE, &room);
+        closed.file.write(std::string(50000, 'c'));
+        ::_exit(0);
     }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    CHECK(closed.onDisk() == "kept");
+    CHECK(TextFile(closed.whole.string()).read().text == text);
 
-    // The place is that file's and no other's.
-    CHECK(TextFile((folder.path() / "other").string(), before).read().status == Status::Nothing);
+    // The next one goes ahead, and leaves nothing there.
+    CHECK(closed.file.write("new"));
+    CHECK(closed.onDisk() == "new");
+    CHECK(closed.file.read().text == "new");
+    CHECK_FALSE(fs::exists(closed.whole));
 
-    // The next one goes ahead, and what it wrote counts from then on.
-    CHECK(file.write("new"));
-    CHECK(file.read().text == "new");
-    CHECK(filesIn(copies) == 0);
-
-    // Without a place for the old text it is written over all the same.
-    fs::permissions(copies.path(), fs::perms::owner_read | fs::perms::owner_exec);
-    CHECK(file.write("newer"));
-    CHECK(file.read().text == "newer");
+    // Also when the folder takes files again.
+    std::ofstream(closed.whole) << "new and more";
+    CHECK(closed.file.read().text == "new and more");
+    fs::permissions(closed.folder.path(), fs::perms::owner_all);
+    CHECK(closed.file.read().text == "new and more");
+    CHECK(closed.file.write("ne"));
+    CHECK(closed.file.read().text == "ne");
 }
 
+TEST_CASE("A Whole Text Is For The Write That Was Cut Short, Not For What Came Later") {
+    if (::geteuid() == 0) {
+        MESSAGE("SKIP: this user writes everywhere");
+        return;
+    }
+    ClosedFile closed("old");
+    std::ofstream(closed.whole) << "what was being written";
+
+    // The file that is still the old one, one that somebody repaired, and one
+    // that has it all already.
+    CHECK(closed.file.read().text == "old");
+    std::ofstream(closed.path) << "repaired by hand";
+    CHECK(closed.file.read().text == "repaired by hand");
+    std::ofstream(closed.path) << "what was being written";
+    CHECK(closed.file.read().text == "what was being written");
+
+    // Whether this one is cut short cannot be told: nobody may write over it.
+    std::ofstream(closed.path) << "what was";
+    fs::permissions(closed.whole, fs::perms::none);
+    CHECK(closed.file.read().status == Status::Unreadable);
+    CHECK_FALSE(closed.file.write("new"));
+    CHECK(closed.onDisk() == "what was");
+    fs::permissions(closed.whole, fs::perms::owner_all);
+    CHECK(closed.file.read().text == "what was being written");
+
+    // Without a place for the whole text it is written over all the same.
+    REQUIRE(closed.file.write("new"));
+    fs::permissions(closed.places.path(), fs::perms::owner_read | fs::perms::owner_exec);
+    CHECK(closed.file.write("newer"));
+    CHECK(closed.file.read().text == "newer");
+}
 TEST_CASE("A Link Stays One, And Who Could Read The Text Still Can") {
     const TempFolder folder("textstore-link");
     fs::create_directories(folder.path() / "elsewhere");

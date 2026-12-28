@@ -11,6 +11,7 @@
 #include "../Driver/DebugLog.h"
 #include <sstream>
 #include <algorithm>
+#include <filesystem>
 #include <sys/stat.h>
 #include <ctime>
 #include <regex>
@@ -115,18 +116,31 @@ const std::string& StreamConfigManager::getConfigPath() const {
     return configPath_;
 }
 
+namespace {
+
+/// A path in the home directory's settings folder that belongs to `path` alone,
+/// and that `path` alone decides. '%' as well, or two could have the same.
+std::string pathInHome(const std::string& path) {
+    std::string name;
+    for (const char c : std::filesystem::absolute(path).lexically_normal().string()) {
+        if (c == '/') name += "%2F";
+        else if (c == '%') name += "%25";
+        else name += c;
+    }
+    return configSearchPaths(nullptr, name).front();
+}
+
+} // namespace
+
 void StreamConfigManager::setConfigPath(const std::string& path) {
     configPath_ = path;
-    // Next to the file, or, where its folder takes no new one, in the first
-    // folder of the search that does.
-    const auto copy = [&](const std::string& suffix) {
-        const std::string beside = path + suffix;
-        return couldWrite(beside) ? beside
-                                  : firstWritableConfigPath(nullptr, defaultConfigFile_ + suffix);
-    };
-    store_ = std::make_unique<TextFile>(path, copy(".before"));
-    backup_ = std::make_unique<TextFile>(copy(".bak"));
-    damaged_ = std::make_unique<TextFile>(copy(".damaged"));
+    const std::string inHome = pathInHome(path);
+    store_ = std::make_unique<TextFile>(path, inHome + ".whole");
+    copies_.clear();
+    for (const std::string& place : {path, inHome}) {
+        copies_.push_back({std::make_unique<TextFile>(place + ".bak"),
+                           std::make_unique<TextFile>(place + ".damaged")});
+    }
     loaded_ = false;
     backupOwed_ = false;
 }
@@ -134,7 +148,9 @@ void StreamConfigManager::setConfigPath(const std::string& path) {
 StreamConfigManager::StreamConfigManager(std::unique_ptr<TextStore> store,
                                          std::unique_ptr<TextStore> backup,
                                          std::unique_ptr<TextStore> damaged)
-    : store_(std::move(store)), backup_(std::move(backup)), damaged_(std::move(damaged)) {}
+    : store_(std::move(store)) {
+    copies_.push_back({std::move(backup), std::move(damaged)});
+}
 
 namespace {
 
@@ -153,12 +169,15 @@ bool StreamConfigManager::backUpIfOwed() {
     const StoredText saved = store_->read();
     if (saved.status == StoredText::Status::Unreadable) return false;
     // An empty text has nothing to lose, and its copy would replace one that has.
-    if (!saved.text.empty()) {
-        const bool overAGoodOne = !isGoodList(saved.text) && isGoodList(backup_->read().text);
-        if (!(overAGoodOne ? damaged_ : backup_)->write(saved.text)) return false;
-    }
-    backupOwed_ = false;
-    return true;
+    backupOwed_ = !saved.text.empty() &&
+                  std::none_of(copies_.begin(), copies_.end(), [&](const Copies& to) {
+                      const StoredText there = to.backup->read();
+                      const bool mayBeBetter = there.status == StoredText::Status::Unreadable ||
+                                               isGoodList(there.text);
+                      const bool toDamaged = mayBeBetter && !isGoodList(saved.text);
+                      return (toDamaged ? to.damaged : to.backup)->write(saved.text);
+                  });
+    return !backupOwed_;
 }
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,

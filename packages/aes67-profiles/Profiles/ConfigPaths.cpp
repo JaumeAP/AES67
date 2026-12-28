@@ -52,6 +52,9 @@ std::string findExistingConfig(const char* envVar, const std::string& fileName,
     return "";
 }
 
+namespace {
+
+/// Whether this process could create `filePath` without being told no.
 bool couldWrite(const std::string& filePath) {
     // std::filesystem::path::parent_path() over hand-rolled find_last_of/
     // substr/resize surgery: it already normalizes what the manual walk did
@@ -85,6 +88,8 @@ bool couldWrite(const std::string& filePath) {
     }
     return false;
 }
+
+} // namespace
 
 std::string firstWritableConfigPath(const char* envVar, const std::string& fileName,
                                     bool systemBeforeHome) {

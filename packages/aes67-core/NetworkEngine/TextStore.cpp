@@ -61,55 +61,52 @@ bool TextFile::writeInPlace(const std::string& target, const std::string& text) 
         AES67_LOGF("TextFile: %s not written over: what it has cannot be read", target.c_str());
         return false;
     }
-    // One that is there already is from a write that was cut short: this text,
-    // and the only place that has it whole.
-    if (!beforePath_.empty() && !textBefore() &&
-        !TextFile(beforePath_).write(path_ + "\n" + before.text)) {
-        AES67_LOGF("TextFile: a crash can cut %s short now: no copy of it could be made",
-                   target.c_str());
-    }
-
-    const auto put = [&target](const std::string& what) {
-        std::FILE* const file = std::fopen(target.c_str(), "wb");
-        return file != nullptr && writeAndClose(file, what) && TextFile(target).read().text == what;
-    };
-    if (put(text)) {
+    if (writeOver(target, text)) {
         AES67_LOGF("TextFile: %s written over, not replaced in one step: its folder takes no new file",
                    target.c_str());
-        return dropTextBefore();
+        return true;
     }
     const std::string why = std::strerror(errno);
-    const bool back = put(before.text) && dropTextBefore();
+    const bool back = writeOver(target, before.text);
     AES67_LOGF("TextFile: %s not written, and %s: %s", target.c_str(),
-               back           ? "left as it was"
-               : textBefore() ? "what it had is kept apart"
-                              : "what it had may be lost",
-               why.c_str());
+               back ? "left as it was" : "what it had may be lost", why.c_str());
     return false;
 }
 
-std::optional<std::string> TextFile::textBefore() const {
-    if (beforePath_.empty()) return std::nullopt;
-    const StoredText kept = TextFile(beforePath_).read();
-    // The first line says whose it is: other files may have the same place.
-    const std::string mine = path_ + "\n";
-    if (kept.status != StoredText::Status::Read || kept.text.rfind(mine, 0) != 0) {
-        return std::nullopt;
+bool TextFile::writeOver(const std::string& target, const std::string& text) const {
+    if (!wholePath_.empty() && !TextFile(wholePath_).write(text)) {
+        AES67_LOGF("TextFile: a crash can cut %s short now: %s could not be written",
+                   target.c_str(), wholePath_.c_str());
     }
-    return kept.text.substr(mine.size());
-}
-
-bool TextFile::dropTextBefore() {
-    if (!textBefore() || ::unlink(beforePath_.c_str()) == 0) return true;
-    AES67_LOGF("TextFile: %s cannot be removed, and counts for more than %s: %s",
-               beforePath_.c_str(), path_.c_str(), std::strerror(errno));
-    return false;
+    std::FILE* const file = std::fopen(target.c_str(), "wb");
+    if (file == nullptr || !writeAndClose(file, text) || TextFile(target).read().text != text) {
+        return false;
+    }
+    if (!wholePath_.empty()) ::unlink(wholePath_.c_str());
+    return true;
 }
 
 StoredText TextFile::read() const {
-    if (std::optional<std::string> before = textBefore()) {
-        return {StoredText::Status::Read, std::move(*before)};
+    StoredText here = readFile();
+    // One that this process cannot even look for is not one that it made.
+    std::error_code ignored;
+    if (here.status != StoredText::Status::Read || wholePath_.empty() ||
+        !fs::exists(fs::symlink_status(wholePath_, ignored))) {
+        return here;
     }
+    StoredText whole = TextFile(wholePath_).readFile();
+    if (whole.status != StoredText::Status::Read) {
+        AES67_LOGF("TextFile: whether %s was cut short is in %s, which cannot be read",
+                   path_.c_str(), wholePath_.c_str());
+        return {StoredText::Status::Unreadable, ""};
+    }
+    if (whole.text.size() <= here.text.size() || whole.text.rfind(here.text, 0) != 0) return here;
+    AES67_LOGF("TextFile: %s was cut short while it was written: all of it read from %s",
+               path_.c_str(), wholePath_.c_str());
+    return whole;
+}
+
+StoredText TextFile::readFile() const {
     // The link and not what it points at, and "cannot tell" is not "no": both
     // would have somebody write over a text that is there.
     std::error_code ignored;
@@ -160,7 +157,8 @@ bool TextFile::write(const std::string& text) {
         ::fsync(::fileno(opened));
         std::fclose(opened);
     }
-    return dropTextBefore();
+    if (!wholePath_.empty()) ::unlink(wholePath_.c_str());
+    return true;
 }
 
 } // namespace AES67

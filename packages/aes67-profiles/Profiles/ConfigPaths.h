@@ -42,14 +42,13 @@ std::vector<std::string> configSearchPaths(const char* envVar, const std::string
 std::string findExistingConfig(const char* envVar, const std::string& fileName,
                                bool systemBeforeHome = false);
 
-/// Whether this process could make `filePath`: the directory holding it exists
-/// and is writable, or does not exist and the nearest directory above it that
-/// does is writable, since that is the one everything below would be created
-/// under. Nothing is created here -- this only asks.
-bool couldWrite(const std::string& filePath);
-
-/// The first path from `configSearchPaths` that couldWrite() says yes to, or
-/// the first path in that order when there is none.
+/// The first path from `configSearchPaths` this process could actually write
+/// to, or the first path in that order when none of them is.
+///
+/// Writable means: the directory holding it exists and is writable, or does
+/// not exist and the nearest directory above it that does is writable, since
+/// that is the one everything below would be created under. Nothing is
+/// created here -- this only asks.
 ///
 /// For choosing where to put a file that does not exist yet. An installed
 /// driver's system-wide directory is made by the Manager app through an
