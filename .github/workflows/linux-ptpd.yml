@@ -70,11 +70,16 @@ jobs:
       - name: The grandmaster on the wire, as root
         run: sudo ctest --test-dir build --output-on-failure -L network
 
-      # The daemon against linuxptp. The kernel of a runner keeps netem, the
-      # tc actions and netdevsim in a package of its own.
+      # The daemon against linuxptp. It wants netem, the tc actions and
+      # netdevsim of the kernel, which some runner kernels have in a package of
+      # their own and others in the main one.
       - name: The daemon on networks of its own, as root
         run: |
-          sudo apt-get install -y linuxptp "linux-modules-extra-$(uname -r)"
+          sudo apt-get install -y linuxptp
+          extra="linux-modules-extra-$(uname -r)"
+          if apt-cache show "$extra" > /dev/null 2>&1; then
+            sudo apt-get install -y "$extra"
+          fi
           sudo python3 packages/aes67-linux-ptpd/scripts/network-tests.py build
 
       # The package's own gate with its analysis half: clang-tidy, cppcheck,
