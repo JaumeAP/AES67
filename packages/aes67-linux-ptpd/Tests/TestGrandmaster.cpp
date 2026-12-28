@@ -543,6 +543,39 @@ TEST_CASE("The preset changes while it runs, and the lock stays") {
     }
 }
 
+TEST_CASE("Whatever the state, no Announce says that the time is TAI") {
+    // ptpTimescale is bit 3 of octet 7 (sec 13.3.2.6, Table 20), and must be
+    // clear with class 13 (sec 7.6.2.4, Table 5). With 248 it could be either;
+    // the time is the same one, so the flag is too.
+    PulseBench bench;
+    REQUIRE(bench.port.start(bench.now(), bench.error));
+    const auto announced = [&bench](int clockClass, int timeSource) {
+        const FakeTransport::Sent* announce = bench.net.last(PTPMessageType::Announce);
+        REQUIRE(announce != nullptr);
+        CHECK(announce->bytes[48] == clockClass);
+        CHECK(announce->bytes[63] == timeSource);
+        CHECK((announce->bytes[7] & 0x08) == 0);
+    };
+
+    // Never locked.
+    bench.run(5);
+    REQUIRE_FALSE(bench.loop.status().locked);
+    announced(248, 0xA0);
+
+    bench.run(55);
+    REQUIRE(bench.loop.status().locked);
+    announced(13, 0x90);
+
+    // The pulse gone, and the frequency held. Not class 14: that one promises
+    // a holdover within a specification, and this clock has none.
+    bench.phc.pulse = false;
+    bench.run(10);
+    REQUIRE_FALSE(bench.loop.status().locked);
+    announced(248, 0xA0);
+
+    for (const FakeTransport::Sent& message : bench.net.sent) CHECK(message.bytes[7] == 0);
+}
+
 TEST_CASE("The status is what is announced, or would be") {
     PulseBench bench;
     REQUIRE(bench.port.start(bench.now(), bench.error));

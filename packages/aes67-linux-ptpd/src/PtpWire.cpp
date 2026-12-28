@@ -117,8 +117,12 @@ size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,
                      int8_t logAnnounceInterval, uint64_t originTimeNs) {
     if (out == nullptr || capacity < kAnnounceSize) return 0;
 
-    uint16_t flags = kFlagPtpTimescale;
-    if (dataset.currentUtcOffsetValid) flags |= kFlagCurrentUtcOffsetValid;
+    // ptpTimescale stays clear. It says that the time sent is TAI, and this
+    // daemon never knows that: a pulse says where a second begins and not which
+    // one it is, and a system clock is UTC. Class 13 goes with an arbitrary
+    // timescale anyway (sec 7.6.2.4, Table 5), and the timescale is the same
+    // one before the lock and after it.
+    const uint16_t flags = dataset.currentUtcOffsetValid ? kFlagCurrentUtcOffsetValid : 0;
 
     putHeader(out, port, PTPMessageType::Announce,
               static_cast<uint16_t>(kAnnounceSize), flags, sequenceId,
@@ -149,7 +153,7 @@ size_t buildSync(uint8_t* out, size_t capacity, const PortContext& port,
     // write the timestamp into this packet as it leaves, which is a different
     // capability and not one this daemon claims.
     putHeader(out, port, PTPMessageType::Sync,
-              static_cast<uint16_t>(kSyncSize), kFlagTwoStep | kFlagPtpTimescale,
+              static_cast<uint16_t>(kSyncSize), kFlagTwoStep,
               sequenceId, kControlSync, logSyncInterval);
     std::memset(out + 34, 0, 10);
     return kSyncSize;
@@ -161,7 +165,7 @@ size_t buildFollowUp(uint8_t* out, size_t capacity, const PortContext& port,
     if (out == nullptr || capacity < kFollowUpSize) return 0;
 
     putHeader(out, port, PTPMessageType::Follow_Up,
-              static_cast<uint16_t>(kFollowUpSize), kFlagPtpTimescale,
+              static_cast<uint16_t>(kFollowUpSize), 0,
               sequenceId, kControlFollowUp, logSyncInterval);
     putTimestamp(out + 34, preciseOriginTimeNs);
     return kFollowUpSize;
@@ -177,7 +181,7 @@ size_t buildDelayResp(uint8_t* out, size_t capacity, const PortContext& port,
     // the requesting port identity is what tells one slave's response from
     // another's on a group every one of them is listening to.
     putHeader(out, port, PTPMessageType::Delay_Resp,
-              static_cast<uint16_t>(kDelayRespSize), kFlagPtpTimescale,
+              static_cast<uint16_t>(kDelayRespSize), 0,
               sequenceId, kControlDelayResp, logMinDelayReqInterval);
     // sec 11.3.2: the request's correctionField comes back in the answer. It
     // is what the transparent clocks on the way here measured, the slave has

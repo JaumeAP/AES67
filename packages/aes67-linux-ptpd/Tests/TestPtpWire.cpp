@@ -73,8 +73,8 @@ TEST_CASE("A Sync says two-step and carries no time") {
     uint8_t message[kSyncSize];
     REQUIRE(buildSync(message, sizeof(message), testPort(), 1, 0) == kSyncSize);
 
-    CHECK((read16(message + 6) & kFlagTwoStep) == kFlagTwoStep);
-    CHECK((read16(message + 6) & kFlagPtpTimescale) == kFlagPtpTimescale);
+    // And no other flag: ptpTimescale is of the Announce only (Table 20).
+    CHECK(read16(message + 6) == kFlagTwoStep);
     // The origin timestamp of a two-step Sync is meaningless and is sent as
     // zero: the Follow_Up is what carries the time.
     for (size_t i = 34; i < kSyncSize; ++i) CHECK(message[i] == 0);
@@ -89,7 +89,7 @@ TEST_CASE("The Follow_Up carries the transmit time and the Sync's sequence") {
 
     CHECK(read16(message + 30) == 42);
     CHECK(message[32] == kControlFollowUp);
-    CHECK((read16(message + 6) & kFlagTwoStep) == 0);
+    CHECK(read16(message + 6) == 0);
     CHECK(readTimestamp(message + 34) == transmitNs);
 }
 
@@ -106,6 +106,7 @@ TEST_CASE("The Delay_Resp answers one requester, by sequence and identity") {
     CHECK(read16(message + 2) == kDelayRespSize);
     CHECK(read16(message + 30) == 77);
     CHECK(message[32] == kControlDelayResp);
+    CHECK(read16(message + 6) == 0);
     CHECK(readTimestamp(message + 34) == receiveNs);
     CHECK(std::memcmp(message + 44, requester.clockIdentity.id.data(), 8) == 0);
     CHECK(read16(message + 52) == 9);
