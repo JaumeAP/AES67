@@ -683,6 +683,13 @@ changes, and a reference that does nothing in place of a null pointer.
 
 ### Smaller ones in PTP
 
+- In `packages/aes67-linux-ptpd/src/ReferenceLoop.cpp`, ten bad edges in a row
+  reset the servo and command 0 ns/s also after a lock, so the learned frequency
+  is lost and the clock runs at the crystal's own rate. It is announced as not
+  locked meanwhile. Keep the last locked frequency and reset to that.
+- In `packages/aes67-linux-ptpd/src/Grandmaster.cpp`, the return of the link
+  clears `retryAt_` but not `retryWait_`: a failure within `retryWait_` of boot
+  doubles the wait instead of starting again at one minute. Clear both.
 - The status file of `packages/aes67-linux-ptpd` finds out whether the state has
   changed by writing it as JSON on every turn of the loop, two thousand times a
   second, and comparing the text (`StatusFile::update`). What counts as state is
