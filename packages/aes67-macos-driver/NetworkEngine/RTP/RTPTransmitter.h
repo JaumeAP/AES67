@@ -155,7 +155,7 @@ private:
     // The device channel of each stream channel, nothing for silence, and what
     // keeps those channels in step. The transmit thread's alone while it runs.
     std::vector<std::optional<size_t>> sources_;
-    RTP::RingsInStep rings_{{}, 1};
+    RTP::RingsInStep rings_{{}, {}};
 
     // Audio buffer (reused to avoid allocations)
     std::vector<float> audioBuffer_;

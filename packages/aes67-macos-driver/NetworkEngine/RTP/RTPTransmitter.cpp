@@ -303,10 +303,8 @@ void RTPTransmitter::prepareRings() {
                    sdp_.sessionName.c_str());
     }
 
-    // And in less than this too, or than three packets when those are longer.
-    constexpr std::chrono::milliseconds kBlockWrite{5};
-    const auto packets = static_cast<uint32_t>(kBlockWrite / packetInterval_);
-    rings_ = RTP::RingsInStep(std::move(channels), std::max<uint32_t>(packets, 3));
+    // And in less than this too.
+    rings_ = RTP::RingsInStep(std::move(channels), std::chrono::milliseconds(5));
 }
 
 void RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCount) {
@@ -321,7 +319,8 @@ void RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCou
     // The same number from each. Core Audio writes a block one channel after
     // the other: when this comes in the middle of one, those that have it
     // already would be read ahead of the others, and stay ahead.
-    const size_t frames = rings_.level(deviceChannels_, frameCount);
+    const size_t frames =
+        rings_.level(deviceChannels_, frameCount, std::chrono::steady_clock::now());
 
     // Read each device channel and interleave into output
     // Result: [ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]
