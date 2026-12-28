@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The daemon against real programs, on a network of its own.
 
-    sudo scripts/network-tests.py BUILD_FOLDER [--soak SECONDS] [--only NAME]
+    sudo scripts/network-tests.py BUILD_FOLDER [--soak SECONDS] [--only NAME] [--no-skips]
 
 Four network namespaces on a bridge, all with the machine's one clock: what a
 slave measures there should be next to nothing. ptp4l (linuxptp) is the other
@@ -37,6 +37,10 @@ SYNC, DELAY_REQ, FOLLOW_UP, DELAY_RESP, ANNOUNCE = 0x0, 0x1, 0x8, 0x9, 0xB
 
 class Failure(Exception):
     """A check that did not hold."""
+
+
+class Skipped(Exception):
+    """A test that this machine cannot run."""
 
 
 def check(holds: bool, what: str) -> None:
@@ -188,7 +192,7 @@ class Bench:
         """linuxptp, which here never touches the clock of the machine.
 
         Without a configuration file, and with its sockets where they are by
-        default: Ubuntu's AppArmor profile lets it open nothing elsewhere.
+        default: the one of Ubuntu may not open a file in the folder of the tests.
         """
         # freq_est_interval: a free running ptp4l prints once in each of them.
         values = {
@@ -302,6 +306,24 @@ def slave_measures(slave: Program, at_least: int, within_ns: int) -> str:
     check(abs(offset) < within_ns, f"offset {offset} ns")
     check(0 < delay < within_ns * 4, f"path delay {delay} ns")
     return f"{len(found)} measurements, offset {offset:.0f} ns, spread {spread:.0f}, delay {delay:.0f}"
+
+
+def test_start(bench: Bench) -> str:
+    """What is wrong with the interface is said, and no option is offered for it."""
+    program = str(bench.build / "aes67-ptpd")
+    bench.on("b", "ip", "address", "flush", "dev", "eth0")
+    for host, interface, why in (("a", "nosuch0", "no interface called nosuch0"),
+                                 ("b", "eth0", "eth0 has no IPv4 address")):
+        for options in ((), ("--allow-software-timestamps",)):
+            daemon = bench.start(host, program, "--interface", interface, *options)
+            check(daemon.process.wait(5) == 1, f"exit code {daemon.process.returncode}")
+            said = daemon.text().splitlines()
+            check(len(said) == 1 and why in said[0] and "software" not in said[0], f"{said}")
+    # Here nothing but the clock is missing, and there is an option for that.
+    daemon = bench.start("a", program, "--interface", "eth0")
+    check(daemon.process.wait(5) == 1, f"exit code {daemon.process.returncode}")
+    check("--allow-software-timestamps" in daemon.text(), daemon.text())
+    return "three ways not to start, each with its reason"
 
 
 def test_slave(bench: Bench) -> str:
@@ -542,14 +564,19 @@ def test_no_stamps(bench: Bench) -> str:
     time.sleep(15)
     check(not bench.sniffer.since(settled + 0.2, bench.identity("a")), "it still sends")
     check(standby.status()["role"] == "master", "the standby does not")
+    check(main.status()["transmitTimestampsMissing"], "it does not say why it is passive")
 
+    # They are back, and it finds out by itself a minute after it stopped, which
+    # was two seconds after the start.
     bench.on("a", "tc", "qdisc", "del", "dev", "eth0", "clsact")
-    pull_the_cable(bench)
-    main.wait_for("master", 6)
+    main.wait_for("master", 62 + 3 - (time.monotonic() - start))
+    back = time.monotonic() - start
+    check(back > 58, f"it tried again after {back:.1f} s")
     standby.wait_for("passive", 3)
     time.sleep(3)
     check(main.status()["role"] == "master", "it is not back")
-    return f"over in {took:.1f} s, and back with the cable"
+    check(not main.status()["transmitTimestampsMissing"], "it says they are still missing")
+    return f"over in {took:.1f} s, and back after {back:.1f} s"
 
 
 def test_standby(bench: Bench) -> str:
@@ -647,7 +674,7 @@ def test_clocks(bench: Bench) -> str:
     run("modprobe", "netdevsim", quiet=True)
     new = Path("/sys/bus/netdevsim/new_device")
     if not new.exists():
-        return "skipped: no netdevsim in this kernel"
+        raise Skipped("no netdevsim in this kernel")
     numbers = (6701, 6702)
     try:
         clocks = []
@@ -734,7 +761,7 @@ def remove() -> None:
 
 
 TESTS: dict[str, Callable[[Bench], str]] = {
-    "slave": test_slave, "locked-class": test_locked_class,
+    "start": test_start, "slave": test_slave, "locked-class": test_locked_class,
     "better": test_better_master, "worse": test_worse_master,
     "bad-network": test_bad_network, "link": test_link, "snooping": test_snooping,
     "no-stamps": test_no_stamps, "standby": test_standby,
@@ -742,11 +769,13 @@ TESTS: dict[str, Callable[[Bench], str]] = {
 }
 
 
-def passes(name: str, test: Callable[[Bench], str], build: Path) -> bool:
+def passes(name: str, test: Callable[[Bench], str], build: Path, may_skip: bool) -> bool:
     try:
         with network(build) as bench:
             try:
                 print(f"ok    {name}: {test(bench)}", flush=True)
+            except Skipped:
+                raise
             except Exception:
                 # Where nobody can go and look, as in CI, the ends of them have to do.
                 print(f"      {name}: logs in {bench.folder}", flush=True)
@@ -754,6 +783,9 @@ def passes(name: str, test: Callable[[Bench], str], build: Path) -> bool:
                     end = log.read_text(errors="replace").splitlines()[-8:]
                     print(f"      {log.name}", *end, sep="\n        ", flush=True)
                 raise
+    except Skipped as why:
+        print(f"{'skip' if may_skip else 'FAIL'}  {name}: skipped, {why}", flush=True)
+        return may_skip
     except Failure as failure:
         print(f"FAIL  {name}: {failure}", flush=True)
         return False
@@ -769,6 +801,7 @@ def main() -> int:
     parser.add_argument("build", type=Path)
     parser.add_argument("--soak", type=int, default=0, metavar="SECONDS")
     parser.add_argument("--only", choices=[*TESTS, "soak"])
+    parser.add_argument("--no-skips", action="store_true", help="a test that is skipped has failed")
     options = parser.parse_args()
     tests = dict(TESTS)
     if options.soak:
@@ -784,7 +817,7 @@ def main() -> int:
     build = options.build.resolve()
     failed = 0
     for name, test in tests.items():
-        failed += not passes(name, test, build)
+        failed += not passes(name, test, build, may_skip=not options.no_skips)
     return 1 if failed else 0
 
 

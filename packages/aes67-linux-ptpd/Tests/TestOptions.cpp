@@ -24,8 +24,11 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 using namespace AES67::LinuxPtpd;
@@ -46,6 +49,20 @@ CommandLineResult parse(const std::vector<std::string>& words, CommandLine& out)
 
     return parseCommandLine(static_cast<int>(argv.size()), argv.data(), out);
 }
+
+/// A folder of this run alone: what one that was killed has left, a pipe for
+/// one, is not in the way of the next.
+struct OwnFolder {
+    OwnFolder() { REQUIRE(::mkdtemp(path.data()) != nullptr); }
+    ~OwnFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    OwnFolder(const OwnFolder&) = delete;
+    OwnFolder& operator=(const OwnFolder&) = delete;
+
+    std::string path = "TestOptions-XXXXXX";
+};
 
 } // namespace
 
@@ -261,7 +278,8 @@ TEST_CASE("The Preset File Is Read Every Time") {
 TEST_CASE("A Preset File That Cannot Be Read Is Not One That Is Missing") {
     // A standby that took it for one would run with the priority of the first
     // box, and take the network from it.
-    const std::string path = "TestOptions-unreadable.tmp";
+    const OwnFolder folder;
+    const std::string path = folder.path + "/preset";
     std::ofstream(path) << "standby\n";
     CommandLine cli;
     std::string error;
@@ -288,9 +306,8 @@ TEST_CASE("A Preset File That Cannot Be Read Is Not One That Is Missing") {
     REQUIRE(::mkdir(path.c_str(), 0700) == 0);
     refused("a folder");
     REQUIRE(::rmdir(path.c_str()) == 0);
-    REQUIRE(::symlink(path.c_str(), path.c_str()) == 0);
+    REQUIRE(::symlink("preset", path.c_str()) == 0);
     refused("a link to itself");
-    REQUIRE(::unlink(path.c_str()) == 0);
 }
 
 TEST_CASE("A Profile Is Refused At The Command Line") {

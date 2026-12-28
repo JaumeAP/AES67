@@ -72,7 +72,8 @@ jobs:
 
       # The daemon against linuxptp. It wants netem, the tc actions and
       # netdevsim of the kernel, which some runner kernels have in a package of
-      # their own and others in the main one.
+      # their own and others in the main one. Nothing may be skipped: no other
+      # step runs TestPhcClock on a clock.
       - name: The daemon on networks of its own, as root
         run: |
           sudo apt-get install -y linuxptp
@@ -80,7 +81,7 @@ jobs:
           if apt-cache show "$extra" > /dev/null 2>&1; then
             sudo apt-get install -y "$extra"
           fi
-          sudo python3 packages/aes67-linux-ptpd/scripts/network-tests.py build
+          sudo python3 packages/aes67-linux-ptpd/scripts/network-tests.py build --no-skips
 
       # The package's own gate with its analysis half: clang-tidy, cppcheck,
       # the suites under ASan and UBSan, the wire parser fuzzed, coverage.
