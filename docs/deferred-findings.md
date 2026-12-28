@@ -683,6 +683,18 @@ master capable. One that is may have other devices following it.
   that are in `Tests/support/PtpMessages.h`, whose header says that every builder
   is compared with the library's output; `delayReq`, `delayResp` and
   `version1Sync` are not.
+- `Tests/support/PtpMessages.h:75` always sets the ptpTimescale flag of an
+  Announce. t41-ptp clears it for the classes 13, 14, 58 and 193, so the cases
+  of a locked box in `TestPTPMasterBoxInterop.cpp` replay an Announce that the
+  library no longer sends. `aes67-linux-ptpd/src/PtpWire.cpp:80` sets it always
+  too, and `Grandmaster.cpp` announces class 13 when locked.
+- `PtpMessages.h:8` names `ptp-base.cpp`; the builders are in `ptp-send.cpp`.
+  `TestPTPMasterBoxInterop.cpp` names `src/profiles.cpp` and `src/main.cpp`
+  without saying that they are the box's own files.
+- `DaemonSap.h`, `DaemonRtsp.h`, `DaemonRtsp.cpp` and `TestDaemonSAPInterop.cpp`
+  say that the daemon is not carried here; it is `external/aes67-linux-daemon`.
+- The driver's `CMakeLists.txt:229` and `scripts/gate.sh:110` still speak of the
+  core as `external/aes67-core` and as a repository of its own.
 - Half of `TestPTPDelayExchange.cpp` is about whom the master defers to and wants
   a suite of its own.
 - `PTPPeerObserver.cpp:144`, `Discovery/RTCPMonitor.cpp:153` and

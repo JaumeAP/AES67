@@ -1,9 +1,8 @@
 # AES67
 
 AES67 audio-over-IP: a macOS driver, the platform-free core it is built on,
-and the Teensy PTP library a grandmaster box uses. Four packages, three of which came
-from three repositories and are kept together because they are read together,
-not because they build together.
+and a PTP library for the Teensy. The packages are kept together because they
+are read together, not because they build together.
 
 ## What is here
 
@@ -18,9 +17,8 @@ not because they build together.
 | [`packages/aes67-ravenna`](packages/aes67-ravenna) | RAVENNA's session layer and the NMOS APIs a controller routes with: DNS-SD over mDNS and the RTSP DESCRIBE that hands over the SDP, IS-04 so the device is on the list, IS-05 to give one device another's stream, IS-08 for the grid channel by channel. The SDP is the core's and the grid is the core's matrix | CMake, C++20 |
 | [`packages/t41-ptp`](packages/t41-ptp) | IEEE 1588 for the Teensy 4.1, a fork of `IMS-AS-LUH/t41-ptp`, carrying QNEthernet and TimeLib under `libraries/`. A submodule: [`JaumeAP/t41-ptp`](https://github.com/JaumeAP/t41-ptp), the only package here that is a repository of its own | Arduino / PlatformIO |
 
-The grandmaster firmware that consumes `t41-ptp` is not here: it is
-[`JaumeAP/AES67-master-box-`](https://github.com/JaumeAP/AES67-master-box-),
-standalone, and takes `t41-ptp` as a submodule.
+The grandmaster box is not here: it is a project of its own, and takes this
+repository as a dependency at a fixed commit.
 
 ## Verification
 
@@ -30,7 +28,7 @@ platform-freedom contract, the driver has a CMake sanity check, `t41-ptp`
 compiles for the board. None of them depends on another package's gate to be
 covered.
 
-`scripts/gate.sh` runs all three in order and stops at the first failure. It
+`scripts/gate.sh` runs the checks of every package in order and stops at the first failure. It
 owns no checks of its own; it knows which packages there are and nothing about
 what any of them does.
 
@@ -86,19 +84,19 @@ The other CMake packages -- `aes67-profiles`, `aes67-core`, `aes67-ravenna`,
 directory, and `ravenna-alsa-lkm` wants Linux and the running kernel's headers.
 
 ```bash
-git clone --recurse-submodules https://github.com/JaumeAP/AES67.git
-cd AES67
+git clone --recurse-submodules https://github.com/JaumeAP/AES67-macOS-Linux.git
+cd AES67-macOS-Linux
 cmake -S . -B build && cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 That builds the driver, which pulls the core in with it, and the test suites of
 both, listed in `packages/aes67-macos-driver/Tests/CMakeLists.txt` and
-`packages/aes67-core/CMakeLists.txt`. `external/doctest` is the submodule those
-two share; the other
-is the Linux AES67 daemon, which brings the RAVENNA kernel module it drives
-along as a submodule of its own. Neither is read by anything on macOS, and
-both want `--recurse-submodules` to be on disk at all.
+`packages/aes67-core/CMakeLists.txt`. They need two submodules:
+`external/doctest`, and `packages/t41-ptp` for its `ptp-bmca.h` and the PTP
+fixtures. The third is the Linux AES67 daemon, which brings the RAVENNA kernel
+module it drives along as a submodule of its own; on macOS only the
+`RavennaSlaveInterop` test reads it, and is left out when it is missing. All of them want `--recurse-submodules` to be on disk.
 
 `t41-ptp` is cross-compiled for an ARM Cortex-M7 and is not wired into the
 CMake tree. Its host tests run on the Mac; its board build needs PlatformIO.
