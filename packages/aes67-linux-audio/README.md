@@ -122,7 +122,9 @@ it. Either is followed, and what is sent is stamped in its own timescale. When
 one of the two clocks is set, the lock is gone and comes back by itself within
 nine Syncs, a little over a second at the usual rate. How well the grandmaster
 is followed is `deviation_ns` on the status page, and not `offset_ns`, which
-says how far apart the clocks are.
+says how far apart the clocks are. The grandmaster has to be another host: an
+[`aes67-ptpd`](../aes67-linux-ptpd/README.md#running-it) on the same interface
+of this one is not heard.
 
 **`"clock": "system"`** is for a host whose clock ptp4l and phc2sys already
 hold to the grandmaster, and it is the one to use where timestamps have to be

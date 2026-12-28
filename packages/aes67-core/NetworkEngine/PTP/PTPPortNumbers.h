@@ -7,8 +7,10 @@
 //
 // All of them take their clock identity from the same interface, so the number
 // is what tells one from another (IEEE 1588-2008 sec 7.5.2.3): a Delay_Resp is
-// for one of them, and a slave does not follow what its own port sent. A slave
-// beside a master of this host has to follow it, so they are two.
+// for one of them, and a slave does not follow what its own port sent. On macOS
+// a slave beside a master of this host has to follow it, so they are two. On
+// Linux it does not: aes67-ptpd and aes67-audiod on one interface do not hear
+// each other (README.md of aes67-linux-ptpd, "Running it").
 //
 #pragma once
 

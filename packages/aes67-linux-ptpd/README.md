@@ -172,6 +172,13 @@ Check what the interface offers before blaming the daemon:
 
     ethtool -T eth0
 
+`aes67-audiod` with `"clock": "ptp"` cannot follow this daemon on the same
+interface of the same host. The daemon does not send its messages back to its
+own host, and does not answer a slave that has its own clock identity. Both
+would be easy to change, but the NIC does not stamp a packet that never leaves
+the host, so the slave would be measured against another clock than the one the
+daemon serves. Run the two on two hosts.
+
 ## What is checked, and where
 
 `scripts/gate.sh` builds the package and runs `Tests/TestPtpWire.cpp`, which

@@ -392,11 +392,16 @@ request. The RTSP client escapes its path; this one does not.
   packet by hand to announce something over the loopback.
 - `SessionOrigin` and `sameOrigin` are two forms of one rule: whose session an
   announcement is about.
-- `SAPAnnouncement::isRepeat` has a second meaning in the listed copies, heard
-  more than once, which nobody reads there but the list itself. Nor are
-  `isReplaced` and `interval` anybody else's, and `isOvertaken` is read by
-  `SessionBook` too: all four are notes of `SAPSessionList` on the public type of
-  a packet, and belong in an entry of its own.
+- When the driver starts, the first session it hears of a name takes every sink of
+  that name and host, though the one a sink was saved with may be announced a few
+  seconds later. It matters where one host has several sessions of one name and
+  this device takes more than one. Telling the two cases apart takes waiting: a
+  sender that restarted under another id is followed at once because nothing
+  waits.
+- `whatAnotherHostDoes()` in `SessionDirectory.cpp` lets another host take an
+  entry over after a fixed 90 s. Two hosts that announce one session every 300 s,
+  whose `o=` line names neither, take it from each other in turns. `SAPSilence`
+  has the time by the session's own interval.
 - `ConnectionAPIServer::serve` and `HttpServer` still write the same exchange:
   receive, refuse, parse, OPTIONS, the handler, send, finish.
 - Three cases about what `SAPSessionList` keeps are still in
@@ -562,6 +567,24 @@ Only one that states that it has no PTP, domain -1, gets in.
 refusing, and stop it when nothing has used it for a while. That is not enough
 for the saved streams, which are tried once, when the driver starts and no clock
 can be locked yet: the refused ones have to stay pending until the lock comes.
+
+### On Linux the audio service cannot follow the PTP daemon of its own interface
+
+**Where:** `PtpSockets::openOne` and `isForPort` (`packages/aes67-linux-ptpd/src`),
+and `makeClock` in `packages/aes67-linux-audio/src/main.cpp`.
+
+**What happens:** `aes67-ptpd` turns multicast loopback off, so `aes67-audiod` on
+that interface hears no Announce or Sync. Its Delay_Req does not reach the daemon
+either, and would be dropped there for having the daemon's clock identity.
+Turning the loopback on and comparing the port number too is not enough: with
+hardware timestamps the daemon serves the clock of the NIC, and a packet that is
+looped back has only a software stamp, of the system's clock. The answer to the
+Delay_Req would be off by what the two clocks differ.
+
+**Suggested fix:** let the daemon turn the software stamp of a looped packet into
+the NIC's time, with `PTP_SYS_OFFSET` or its like, and then loop back and compare
+the whole port identity. Until then the READMEs say that the pair needs two
+hosts.
 
 ### Smaller ones in PTP
 
