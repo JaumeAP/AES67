@@ -24,7 +24,8 @@ LaunchDaemon plist, out of the driver package's build directory.
 
 - Standalone, `build.sh` looks in `../aes67-macos-driver/build`, which is what
   that package's gate fills. Missing artifacts are a warning, not an error:
-  the app still builds and says what it could not embed.
+  the app still builds and says what it could not embed. `build-dmg.sh` makes no
+  image without them, nor with the driver of another version.
 - From the monorepo root, CMake passes its own binary directory for the driver
   (`AES67_MACOS_DRIVER_BUILD_DIR`) and makes the app wait for the driver and
   daemon targets, so a root build embeds what the root build built.

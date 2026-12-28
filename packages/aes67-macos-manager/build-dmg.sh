@@ -11,10 +11,10 @@
 # daemon. AES67Uninstall.app rides along for whoever wants the removal alone.
 #
 # That is the whole of the delivery. There is no package that writes to
-# /Library or /usr/local: the Manager carries the driver, the PTP daemon and
-# the daemon's LaunchDaemon as resources and puts them down itself, asking for
-# privileges once, when the Install button is pressed. What the user does with
-# this image is drag the apps into Applications.
+# /Library or /usr/local. The Manager carries the driver, the PTP daemon and
+# the daemon's LaunchDaemon plist. Its Install button copies the driver into
+# /Library, asking for privileges once, and registers the daemon with macOS,
+# which runs it from inside the app.
 #
 # Three applications, one image, because they are one delivery and three jobs:
 # the Manager is about this machine, the Controller about the network, and the
@@ -47,28 +47,32 @@ if [ ! -d "$APP" ]; then
     exit 1
 fi
 
-# What the app carries decides what the Install button can install, so say so
-# here rather than letting the user find out from a disabled button.
-for app in AES67Manager.app AES67Controller.app; do
-    if [ ! -d "$APP/Contents/Resources/$app" ]; then
-        echo "WARNING: the installer carries no $app — that tick will do nothing."
+# What the app carries decides what the Install button can install. This image
+# is the delivery, so one that lacks a piece, or has the driver of another
+# version than the one it is named by, is not made.
+MANAGER="$APP/Contents/Resources/AES67Manager.app"
+DRIVER="$MANAGER/Contents/Resources/AES67Driver.driver"
+MISSING=0
+for carried in "$MANAGER" "$APP/Contents/Resources/AES67Controller.app" "$DRIVER" \
+               "$MANAGER/Contents/MacOS/aes67ptpd" \
+               "$MANAGER/Contents/Library/LaunchDaemons/com.aes67driver.ptpd.plist"; do
+    if [ ! -e "$carried" ]; then
+        echo "ERROR: the installer does not carry ${carried#"$APP/Contents/Resources/"}" >&2
+        MISSING=1
     fi
 done
-for carried in Resources/AES67Driver.driver MacOS/aes67ptpd \
-               Library/LaunchDaemons/com.aes67driver.ptpd.plist; do
-    if [ ! -e "$APP/Contents/Resources/AES67Manager.app/Contents/$carried" ]; then
-        echo "WARNING: the Manager inside carries no $(basename "$carried") — its Install button will not install it."
-    fi
-done
+[ "$MISSING" -eq 0 ] || exit 1
+
+CARRIED_VERSION="$(plutil -extract CFBundleShortVersionString raw "$DRIVER/Contents/Info.plist")"
+if [ -z "$VERSION" ] || [ "$CARRIED_VERSION" != "$VERSION" ]; then
+    echo "ERROR: the driver inside is version $CARRIED_VERSION and VERSION.txt says '$VERSION'." >&2
+    exit 1
+fi
 
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$STAGING_DIR"
 
 ditto "$APP" "$STAGING_DIR/AES67Install.app"
-
-# The Controller is carried when it has been built, and its absence is a
-# warning rather than a failure: it is a separate package with its own gate,
-# and an image with the Manager alone is still the delivery it always was.
 
 if [ -d "$UNINSTALL_APP" ]; then
     ditto "$UNINSTALL_APP" "$STAGING_DIR/AES67Uninstall.app"
@@ -93,7 +97,7 @@ echo ""
 echo "Open AES67Install.app: it has a tick per application and one button."
 echo ""
 echo "AES67Manager.app is this machine's: once installed, its own Install button"
-echo "asks for an administrator password once and puts down:"
+echo "asks for an administrator password once and installs:"
 echo "  /Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
 echo "The PTP daemon stays inside the app, and macOS runs it from there once it is"
 echo "allowed in System Settings > General > Login Items & Extensions."

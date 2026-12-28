@@ -401,11 +401,12 @@ endif()
 # Privileged PTP daemon
 # ============================================================================
 
-# PTP lives on UDP 319/320, which only root can bind, and coreaudiod is not
-# root -- so the socket work runs here and the plugin reads the result over a
-# Unix-domain socket. Built by default; the installer places it and its
-# LaunchDaemon plist (Installer/com.aes67driver.ptpd.plist). On Linux that job
-# is packages/aes67-linux-ptpd's.
+# Measures the network's PTP clock for every process of the Mac, on UDP 319/320,
+# and goes on when Core Audio restarts; the plugin reads the result over a
+# Unix-domain socket. macOS lets any user bind those ports, so without the
+# daemon the plugin measures the clock itself. Built by default; the Manager
+# carries it with its LaunchDaemon plist and registers it. On Linux that job is
+# packages/aes67-linux-ptpd's.
 option(BUILD_PTP_DAEMON "Build the privileged PTP daemon (aes67ptpd)" ON)
 
 if(APPLE AND BUILD_PTP_DAEMON)
