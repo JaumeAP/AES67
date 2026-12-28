@@ -36,10 +36,10 @@ constexpr std::chrono::seconds kMaxExtraListening{3};
 /// it announces no other master takes its place. Some lost ones say nothing;
 /// ten are two seconds, of --tx-timeout-ms each, or about nine with one Sync a
 /// second.
-constexpr int kUnstampedSyncsToStop = 10;
+constexpr int kLostSyncsToStop = 10;
 
 /// How long it then gives way to a worse master before it tries again: whether
-/// the stamps are back it can only see by sending. Every try that fails costs
+/// its Syncs are of use again it can only see by sending. Every try that fails costs
 /// the slaves a change of master and back, so the wait doubles each time.
 constexpr std::chrono::minutes kFirstRetryWait{1};
 constexpr std::chrono::minutes kLongestRetryWait{60};
@@ -135,7 +135,7 @@ void Grandmaster::elect(TimePoint now) {
     const PTPAnnounceData ours = announceDataOf(port_, dataset_);
     const std::optional<PTPAnnounceData> best = masters_.best(now);
     // While its Syncs are of no use to anybody, whoever announces is better.
-    const bool distrusted = stampsMissing_ && now < retryAt_;
+    const bool distrusted = lostSyncs_.failing && now < lostSyncs_.retryAt;
     if (best && (distrusted || isBetterMaster(best->dataset, ours.dataset))) {
         giveWayTo(*best);
         return;
@@ -144,10 +144,11 @@ void Grandmaster::elect(TimePoint now) {
 
     if (role_ == PortRole::Listening) {
         const auto listened = now - listeningSince_;
-        // Twice as long when it has just stopped being the master: another one
-        // waits as long before it starts, and counts from its second Announce.
+        // Twice as long while its Syncs are failing: a standby starts only
+        // after three intervals without this port's Announces, and counts
+        // from its second one.
         const auto window =
-            announceInterval() * (kAnnounceReceiptTimeout * (stampsMissing_ ? 2 : 1));
+            announceInterval() * (kAnnounceReceiptTimeout * (lostSyncs_.failing ? 2 : 1));
         if (!best && listened < window) return;
         if (listened < window + kMaxExtraListening &&
             masters_.expectsBetterThan(ours.dataset, now)) {
@@ -203,7 +204,7 @@ PortStatus Grandmaster::status() const {
     status.clockClass = dataset_.clockClass;
     status.clockName = clock_.name();
     status.hardwareTimestamps = transport_.hardwareTimestamps();
-    status.transmitTimestampsMissing = stampsMissing_;
+    status.syncsFailing = lostSyncs_.failing;
     status.clockIdentity = port_.clockIdentity;
     status.inCharge = inCharge();
     if (reference_ != nullptr) status.reference = reference_->status();
@@ -265,9 +266,12 @@ bool Grandmaster::followUpPendingSync(TimePoint now, std::string& error) {
         pendingSync_.reset();
         if (!clockChecked_ && !clockStampsPackets(transmitTimeNs, error)) return false;
         clockChecked_ = true;
-        if (stampsMissing_) std::printf("[ptpd] the transmit timestamps are back\n");
-        stampsMissing_ = false;
-        unstampedInARow_ = 0;
+        if (lostSyncs_.failing) {
+            std::printf("[ptpd] the Syncs are sent and stamped again\n");
+            lostSyncs_.worksSince = now;
+        }
+        lostSyncs_.failing = false;
+        lostSyncs_.inARow = 0;
         sendFollowUp(sequenceId, transmitTimeNs);
         return true;
     }
@@ -292,25 +296,29 @@ bool Grandmaster::followUpPendingSync(TimePoint now, std::string& error) {
 /// A Sync that no slave can use: it did not go out, or nobody knows when.
 void Grandmaster::syncLost(TimePoint now) {
     ++counters_.syncsWithoutFollowUp;
-    if (++unstampedInARow_ >= kUnstampedSyncsToStop) stopWithoutStamps(now);
+    if (++lostSyncs_.inARow >= kLostSyncsToStop) stopForLostSyncs(now);
 }
 
 /// Leaves the network to another master, if there is one. If nobody takes over
-/// it tries again at once, and otherwise when retryAt_ says, which is also how
-/// it finds out that the stamps are back.
-void Grandmaster::stopWithoutStamps(TimePoint now) {
-    if (now >= retryAt_) {
+/// it tries again at once, and otherwise when retryAt says, which is also how
+/// it finds out that its Syncs are of use again.
+void Grandmaster::stopForLostSyncs(TimePoint now) {
+    LostSyncs& lost = lostSyncs_;
+    // Alone it tries every few seconds: the wait goes on, and nothing is said.
+    if (!lost.failing || now >= lost.retryAt) {
         // One that worked for longer than the wait before it was no failure.
-        retryWait_ = now < retryAt_ + retryWait_ ? std::min(2 * retryWait_, kLongestRetryWait)
-                                                 : kFirstRetryWait;
-        retryAt_ = now + retryWait_;
+        const TimePoint since = lost.failing ? lost.retryAt : lost.worksSince;
+        lost.retryWait = now < since + lost.retryWait
+                             ? std::min(2 * lost.retryWait, kLongestRetryWait)
+                             : kFirstRetryWait;
+        lost.retryAt = now + lost.retryWait;
         std::fprintf(stderr,
-                     "[ptpd] no transmit timestamp for %d Syncs in a row: no longer the master, "
+                     "[ptpd] %d Syncs in a row not sent or not stamped: no longer the master, "
                      "and for %lld min any other one is given way to\n",
-                     unstampedInARow_, static_cast<long long>(retryWait_.count()));
+                     lost.inARow, static_cast<long long>(lost.retryWait.count()));
     }
-    stampsMissing_ = true;
-    unstampedInARow_ = 0;
+    lost.failing = true;
+    lost.inARow = 0;
     // Whom it has heard of may have gone quiet because of it, and a silence
     // that is its own doing must not make it the master again.
     listen(now);
@@ -469,7 +477,7 @@ void Grandmaster::reportStatus() {
                 printable(counters_.announces), printable(counters_.syncs),
                 printable(counters_.delayResponses), printable(counters_.syncsWithoutFollowUp),
                 transport_.hardwareTimestamps() ? "hw" : "sw");
-    if (stampsMissing_) std::printf("  no transmit timestamps");
+    if (lostSyncs_.failing) std::printf("  syncs failing");
 
     if (reference.available) {
         std::printf("  offset %+lld ns  drift %+.1f ns/s  edges %llu (%llu dropped,"
@@ -510,9 +518,7 @@ void Grandmaster::checkLink(TimePoint now) {
     std::printf("[ptpd] link on %s\n", config_.interfaceName.c_str());
     discardAll(now);
     clockChecked_ = false;
-    stampsMissing_ = false;
-    retryAt_ = {};
-    unstampedInARow_ = 0;
+    lostSyncs_ = {};
     listen(now);
     // The driver may have been told to forget the pulse as well.
     if (reference_ != nullptr) reference_->restart(now, true);

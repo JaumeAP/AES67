@@ -8,8 +8,8 @@
 // of masters that the rest of the repository uses) and comes back when that
 // one is gone. While another is in charge it sends nothing, and goes on
 // following its own reference: it does not follow the other master. A port
-// whose Syncs get no transmit timestamp stops being the master too, and tries
-// again after a while.
+// whose Syncs do not go out, or get no transmit timestamp, stops being the
+// master too, and tries again after a while.
 //
 // Platform-free: the network, the clock and the pulse are interfaces, and the
 // time it works by is handed to it.
@@ -68,6 +68,17 @@ private:
         TimePoint sentAt;
     };
 
+    /// What is known of the Syncs that no slave can use, not sent or not
+    /// stamped. Nothing of it outlives a loss of the link.
+    struct LostSyncs {
+        int inARow = 0;
+        /// There were too many in a row, and none has got its stamp since.
+        bool failing = false;
+        TimePoint worksSince{};  ///< when one last did, after failing
+        TimePoint retryAt{};     ///< until then any other master is given way to
+        std::chrono::minutes retryWait{0};
+    };
+
     const PtpProfileSettings& profile() const { return config_.preset.profile->settings; }
     void checkLink(TimePoint now);
     void discardAll(TimePoint now);
@@ -82,7 +93,7 @@ private:
     void sendFollowUp(uint16_t sequenceId, uint64_t transmitTimeNs);
     bool followUpPendingSync(TimePoint now, std::string& error);
     void syncLost(TimePoint now);
-    void stopWithoutStamps(TimePoint now);
+    void stopForLostSyncs(TimePoint now);
     void followTheReference(TimePoint now);
     void reportStatus();
     void servicePort(PtpTransport::Channel channel, TimePoint now);
@@ -109,11 +120,7 @@ private:
     bool rejoinRefused_ = false;
     std::optional<PendingSync> pendingSync_;
     bool clockChecked_ = false;
-    int unstampedInARow_ = 0;     ///< Syncs since the last one that got its stamp
-    /// There were too many of them, and none has got its stamp since.
-    bool stampsMissing_ = false;
-    TimePoint retryAt_{};  ///< until then any other master is given way to
-    std::chrono::minutes retryWait_{0};
+    LostSyncs lostSyncs_;
 
     uint16_t announceSequence_ = 0;
     uint16_t syncSequence_ = 0;

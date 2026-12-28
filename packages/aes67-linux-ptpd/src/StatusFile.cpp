@@ -39,7 +39,7 @@ std::string stateOf(const PortStatus& status) {
            ",\n  \"clockClass\": " + std::to_string(status.clockClass) +
            ",\n  \"clock\": " + quoted(status.clockName) +
            ",\n  \"timestamps\": " + quoted(status.hardwareTimestamps ? "hardware" : "software") +
-           ",\n  \"transmitTimestampsMissing\": " + truth(status.transmitTimestampsMissing) +
+           ",\n  \"syncsFailing\": " + truth(status.syncsFailing) +
            ",\n  \"clockIdentity\": " + quoted(status.clockIdentity.toString()) +
            ",\n  \"grandmaster\": " + grandmasterOf(status) +
            ",\n  \"reference\": {\"state\": " + quoted(nameOf(status.reference.state())) +

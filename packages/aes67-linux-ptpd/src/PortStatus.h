@@ -46,9 +46,10 @@ struct PortStatus {
     uint8_t clockClass = 0;  ///< announced, or that would be
     std::string clockName;
     bool hardwareTimestamps = false;
-    /// It stopped being the master for want of them, and has seen none since:
-    /// why it may be passive under a worse one.
-    bool transmitTimestampsMissing = false;
+    /// It stopped being the master because its Syncs did not go out or got no
+    /// transmit timestamp, and none has got one since: why it may be passive
+    /// under a worse one.
+    bool syncsFailing = false;
     PTPClockIdentity clockIdentity;
     /// What the grandmaster in charge announces: this one, the better one it
     /// gives way to, or nobody while there is no telling.

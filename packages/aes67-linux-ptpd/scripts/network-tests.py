@@ -546,6 +546,10 @@ def test_snooping(bench: Bench) -> str:
 
 def test_no_stamps(bench: Bench) -> str:
     """The times its Syncs leave stop coming: the standby has to take over."""
+    stops_after = 2  # seconds: ten Syncs, of --tx-timeout-ms each
+    first_retry = 60  # kFirstRetryWait, from when it stopped
+    latest = stops_after + first_retry + 3
+    earliest = first_retry - 2
     main = bench.daemon("a")
     standby = bench.daemon("b", "--preset", "standby")
     main.wait_for("master", 6)
@@ -564,18 +568,17 @@ def test_no_stamps(bench: Bench) -> str:
     time.sleep(15)
     check(not bench.sniffer.since(settled + 0.2, bench.identity("a")), "it still sends")
     check(standby.status()["role"] == "master", "the standby does not")
-    check(main.status()["transmitTimestampsMissing"], "it does not say why it is passive")
+    check(main.status()["syncsFailing"], "it does not say why it is passive")
 
-    # They are back, and it finds out by itself a minute after it stopped, which
-    # was two seconds after the start.
+    # They are back, and it finds out by itself.
     bench.on("a", "tc", "qdisc", "del", "dev", "eth0", "clsact")
-    main.wait_for("master", 62 + 3 - (time.monotonic() - start))
+    main.wait_for("master", latest - (time.monotonic() - start))
     back = time.monotonic() - start
-    check(back > 58, f"it tried again after {back:.1f} s")
+    check(back > earliest,f"it tried again after {back:.1f} s")
     standby.wait_for("passive", 3)
     time.sleep(3)
     check(main.status()["role"] == "master", "it is not back")
-    check(not main.status()["transmitTimestampsMissing"], "it says they are still missing")
+    check(not main.status()["syncsFailing"], "it says they are still failing")
     return f"over in {took:.1f} s, and back after {back:.1f} s"
 
 

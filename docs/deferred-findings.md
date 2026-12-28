@@ -659,7 +659,7 @@ better one's second Announce and take over by the same rules, with the same
 constants, written twice. Three functions fill the same struct from the octets
 of an Announce. They agree today, and a change to one leaves the other behind.
 They are not quite alike: the Linux port also gives way to any master while its
-Syncs get no transmit timestamp.
+Syncs are not sent or not stamped.
 
 **Suggested fix:** a `ptpParseAnnounce` in `aes67-core`, beside
 `ptpCheckMessage`, and one pure function beside the table, given the role, how
@@ -673,7 +673,7 @@ answers what it should be.
 **What happens:** the election, the return of the link, the two-step sending
 with its time limit, the requests and the log line share one set of members. The
 role changes in five places, and each clears its own part of `better_`,
-`pendingSync_`, `masters_` and what is known of the transmit timestamps. Nothing
+`pendingSync_`, `masters_` and `lostSyncs_`. Nothing
 behaves wrongly, but a new member has to be remembered in all of them. Whether
 there is a reference is asked in every method that touches it.
 
@@ -687,9 +687,8 @@ changes, and a reference that does nothing in place of a null pointer.
   reset the servo and command 0 ns/s also after a lock, so the learned frequency
   is lost and the clock runs at the crystal's own rate. It is announced as not
   locked meanwhile. Keep the last locked frequency and reset to that.
-- In `packages/aes67-linux-ptpd/src/Grandmaster.cpp`, the return of the link
-  clears `retryAt_` but not `retryWait_`: a failure within `retryWait_` of boot
-  doubles the wait instead of starting again at one minute. Clear both.
+- `ReferenceLoop.cpp` there sets the servo's gains in three places: one `retune()`.
+- `Grandmaster::followUpPendingSync` there should keep the sequence id in a local.
 - The status file of `packages/aes67-linux-ptpd` finds out whether the state has
   changed by writing it as JSON on every turn of the loop, two thousand times a
   second, and comparing the text (`StatusFile::update`). What counts as state is

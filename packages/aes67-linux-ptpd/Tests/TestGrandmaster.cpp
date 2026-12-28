@@ -12,8 +12,10 @@
 #include "support/FakeTransport.h"
 #include "support/SimulatedPhc.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <unistd.h>
 
 using namespace AES67;
 using namespace AES67::LinuxPtpd;
@@ -37,14 +39,18 @@ struct Bench {
     Grandmaster port;
     std::string error;
     bool running = true;
+    /// Less than the hour of at() for a machine that has just booted.
+    std::chrono::minutes upFor{60};
 
     static Grandmaster::TimePoint at(int64_t ms) {
         return Grandmaster::TimePoint{} + std::chrono::hours(1) + std::chrono::milliseconds(ms);
     }
 
+    Grandmaster::TimePoint now() const { return at(net.nowMs) - std::chrono::hours(1) + upFor; }
+
     /// Until the moment before it would send its first message.
     bool start() {
-        port.start(at(net.nowMs));
+        port.start(now());
         run(kListeningMs - 1);
         return running && net.sent.empty() && port.role() == PortRole::Listening;
     }
@@ -56,8 +62,44 @@ struct Bench {
     void tick(int64_t ms) {
         net.nowMs += ms;
         clock.nowNs += static_cast<uint64_t>(ms) * 1000000;
-        running = port.tick(at(net.nowMs), error);
+        running = port.tick(now(), error);
     }
+};
+
+/// What goes to stderr while it lives. A check that fails meanwhile is still
+/// reported: doctest writes to stdout.
+class CapturedStderr {
+public:
+    CapturedStderr() : file_(std::tmpfile()), before_(dup(STDERR_FILENO)) {
+        REQUIRE(file_ != nullptr);
+        std::fflush(stderr);
+        dup2(fileno(file_), STDERR_FILENO);
+    }
+    ~CapturedStderr() {
+        std::fflush(stderr);
+        dup2(before_, STDERR_FILENO);
+        close(before_);
+        std::fclose(file_);
+    }
+    CapturedStderr(const CapturedStderr&) = delete;
+    CapturedStderr& operator=(const CapturedStderr&) = delete;
+
+    /// How many times `text` has been written.
+    int count(const std::string& text) const {
+        std::fflush(stderr);
+        std::string all(65536, '\0');
+        const ssize_t length = pread(fileno(file_), all.data(), all.size(), 0);
+        all.resize(length > 0 ? static_cast<size_t>(length) : 0);
+        int found = 0;
+        for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) {
+            ++found;
+        }
+        return found;
+    }
+
+private:
+    std::FILE* file_;
+    int before_;
 };
 
 /// The same with a pulse on the clock's input.
@@ -587,14 +629,14 @@ TEST_CASE("Without transmit timestamps it is not the master for ever") {
     bench.run(2 * kListeningMs - 200);
     CHECK(bench.net.sent.size() == before);
 
-    CHECK(bench.port.status().transmitTimestampsMissing);
+    CHECK(bench.port.status().syncsFailing);
 
     // Alone it tries again, and one stamp is enough.
     bench.net.stamps = true;
     bench.run(1000);
     CHECK(bench.port.role() == PortRole::Master);
     CHECK(bench.net.count(PTPMessageType::Follow_Up) > 0);
-    CHECK_FALSE(bench.port.status().transmitTimestampsMissing);
+    CHECK_FALSE(bench.port.status().syncsFailing);
     bench.run(20000);
     CHECK(bench.port.role() == PortRole::Master);
     OtherMaster worse;
@@ -622,7 +664,96 @@ TEST_CASE("Without transmit timestamps any master there is is better") {
     bench.net.stamps = true;
     worse.over(bench, 6);
     CHECK(bench.port.role() == PortRole::Master);
-    CHECK_FALSE(bench.port.status().transmitTimestampsMissing);
+    CHECK_FALSE(bench.port.status().syncsFailing);
+}
+
+TEST_CASE("After the link was away the first wait is a minute, also just after boot") {
+    // The steady clock counts from boot, so the second stop comes before it has
+    // reached the first wait.
+    Bench bench;
+    bench.upFor = std::chrono::minutes(0);
+    REQUIRE(bench.start());
+    OtherMaster worse;
+    worse.priority1 = 200;
+    bench.net.stamps = false;
+    worse.over(bench, 5);
+    REQUIRE(bench.port.role() == PortRole::Passive);
+
+    bench.net.link = false;
+    bench.run(500);
+    bench.net.link = true;
+    // It listens, is the master for ten Syncs, and gives way again.
+    worse.over(bench, 8);
+    REQUIRE(bench.port.role() == PortRole::Passive);
+    REQUIRE(bench.port.status().syncsFailing);
+
+    bench.net.stamps = true;
+    worse.over(bench, 50);
+    CHECK(bench.port.role() == PortRole::Passive);
+    worse.over(bench, 10);
+    CHECK(bench.port.role() == PortRole::Master);
+}
+
+TEST_CASE("Each stop has a wait of its own, longer unless it worked for long") {
+    // Alone, so it stops, tries again after six seconds and works from then
+    // on, long before the first minute is over.
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.net.stamps = false;
+    bench.run(2500);
+    REQUIRE(bench.port.role() == PortRole::Listening);
+    bench.net.stamps = true;
+    bench.run(10000);
+    REQUIRE(bench.port.role() == PortRole::Master);
+    OtherMaster worse;
+    worse.priority1 = 200;
+
+    SUBCASE("a stop within the first minute: two, counted from this stop") {
+        bench.run(30000);
+        bench.net.stamps = false;
+        worse.over(bench, 5);
+        REQUIRE(bench.port.role() == PortRole::Passive);
+        bench.net.stamps = true;
+        worse.over(bench, 110);
+        CHECK(bench.port.role() == PortRole::Passive);
+        worse.over(bench, 12);
+        CHECK(bench.port.role() == PortRole::Master);
+    }
+    SUBCASE("a stop after more than a minute of work: one again") {
+        bench.run(80000);
+        bench.net.stamps = false;
+        worse.over(bench, 5);
+        REQUIRE(bench.port.role() == PortRole::Passive);
+        bench.net.stamps = true;
+        worse.over(bench, 50);
+        CHECK(bench.port.role() == PortRole::Passive);
+        worse.over(bench, 12);
+        CHECK(bench.port.role() == PortRole::Master);
+    }
+}
+
+TEST_CASE("Every end of the mastership is in the log, and a try that fails is not") {
+    const std::string ended = "10 Syncs in a row not sent or not stamped: no longer the master, ";
+    Bench bench;
+    REQUIRE(bench.start());
+    const CapturedStderr log;
+    bench.net.stamps = false;
+    bench.run(2500);
+    CHECK(log.count(ended + "and for 1 min any other one is given way to") == 1);
+    // Alone it tries again after six seconds, and stops two seconds later.
+    bench.run(9000);
+    CHECK(bench.port.counters().syncsWithoutFollowUp == 20);
+    CHECK(log.count(ended) == 1);
+
+    // It works for a while, and stops again before the minute is over.
+    bench.net.stamps = true;
+    bench.run(10000);
+    CHECK(bench.port.role() == PortRole::Master);
+    bench.net.stamps = false;
+    bench.run(2500);
+    CHECK(bench.port.role() == PortRole::Listening);
+    CHECK(log.count(ended + "and for 2 min any other one is given way to") == 1);
+    CHECK(log.count(ended) == 2);
 }
 
 TEST_CASE("Syncs that cannot be sent end the mastership as those without a stamp do") {
@@ -635,7 +766,7 @@ TEST_CASE("Syncs that cannot be sent end the mastership as those without a stamp
     bench.run(1500);
     CHECK(bench.port.role() == PortRole::Listening);
     CHECK(bench.port.counters().syncsWithoutFollowUp == 10);
-    CHECK(bench.port.status().transmitTimestampsMissing);
+    CHECK(bench.port.status().syncsFailing);
 }
 
 TEST_CASE("A main box that lost its timestamps for a moment takes its place back") {
@@ -693,7 +824,7 @@ TEST_CASE("A main box whose timestamps are gone for good tries ever less often")
     boxes.main.net.stamps = true;
     boxes.run(3600000, true, 25);
     CHECK(boxes.main.port.role() == PortRole::Master);
-    CHECK_FALSE(boxes.main.port.status().transmitTimestampsMissing);
+    CHECK_FALSE(boxes.main.port.status().syncsFailing);
 }
 
 TEST_CASE("The preset changes while it runs, and the lock stays") {

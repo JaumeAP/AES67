@@ -196,8 +196,8 @@ The first word is what the port is doing: `nolink`, `listening`, `master` or
 `no-followup` counts the Syncs that got no transmit timestamp, or did not go
 out, and so were never followed up. It should stay at zero; a number that climbs
 means the NIC is not returning stamps and the slaves are getting nothing to
-correct against. Ten in a row end the mastership, and the line says `no transmit
-timestamps` until there is one again.
+correct against. Ten in a row end the mastership, and the line says `syncs
+failing` until one goes out and gets its timestamp.
 
 ### The status file
 
@@ -222,7 +222,7 @@ daemon waits for each write, and sends nothing meanwhile.
   "clockClass": 13,
   "clock": "PHC /dev/ptp0",
   "timestamps": "hardware",
-  "transmitTimestampsMissing": false,
+  "syncsFailing": false,
   "clockIdentity": "b8:27:eb:ff:fe:01:02:03",
   "grandmaster": {"identity": "b8:27:eb:ff:fe:01:02:03", "self": true, "priority1": 128, "clockClass": 13},
   "reference": {"state": "external", "locked": true, "offsetNs": 12, "driftNsps": -18000.1, "edges": 4711, "dropped": 0, "lastEdgeAgeMs": 412},
@@ -234,9 +234,9 @@ daemon waits for each write, and sends nothing meanwhile.
   that moment. Older than three seconds means stopped or stuck.
 - `role` is the first word of the log line, or `stopped`.
 - `clockClass` is what an Announce says, or would say.
-- `transmitTimestampsMissing` is true from when ten Syncs in a row got no
-  transmit timestamp until one gets it, or the link has been down and up. It is
-  why a main box may be `passive` under a worse one.
+- `syncsFailing` is true from when ten Syncs in a row did not go out, or got no
+  transmit timestamp, until one gets its timestamp, or the link has been down
+  and up. It is why a main box may be `passive` under a worse one.
 - `grandmaster` is who is in charge, and null while there is no telling.
 - `lastEdgeAgeMs` is null until the first edge.
 - `requestsWithoutTimestamp` and `truncatedPackets` going up mean slaves that
