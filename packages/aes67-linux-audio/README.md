@@ -202,8 +202,44 @@ receiver's emergency brake, `RingGuard`, never has to act. When a clock steps,
 the loop is quicker the further the level has gone. A step of 200 ppm at once,
 with packets of 1 ms or 0.125 and `"period": 64`, moves the ring by 80 frames of
 the 192 it has to spare, and interrupts nothing even when the thread is 2 ms
-late. Packets of 4 ms leave less to spare: there such a step can interrupt what
-is playing, once.
+late. With packets of 4 ms it moves by more, 118 frames with periods of 256, so
+those get a longer ring, below.
+
+What was tried, in simulated time and at 48 kHz, is a step of 200 ppm after
+nearly six minutes, up and down, playing and capturing: packets of 0.125, 0.25, 1
+and 4 ms by periods of 64, 128, 256, 512 and 1024, with both threads on time,
+with the card's up to 0.2, 0.5 or 2 ms late, and with the network's up to 1 or
+0.5 ms late in the last two. Nothing is interrupted once a stream has started.
+The suite tries four of these. For all of them, which takes minutes:
+
+    build/TestAudiodStreams -ns -tc="The whole grid*"
+
+A stream starts to play once it has been watched for 50 ms, at the level that was
+there on average, so that packets or a thread that come unevenly do not keep it
+from starting. With the packets and periods above, and either thread up to 2 ms
+late, that is within 0.2 s of the first packet.
+
+Some packets and periods do not go together, because the shared receiver's ring
+is too short for both. `aes67-audiod` then does not play the stream and says so,
+with a period that would do. At 48 kHz none is refused. With `period` one of 64,
+128, 192, 240, 256, 480, 512, 1024, 2048 and 4096 these are:
+
+| Stream | Packets | Card | Periods refused |
+|---|---|---|---|
+| 88.2 kHz | 4 ms | 44.1 kHz | 192, 480, 512 |
+| 88.2 kHz | 4 ms | 48 kHz | 512 |
+| 88.2 or 96 kHz | 4 ms | 96 kHz | 1024 |
+| 96 kHz | 4 ms | 44.1 kHz | 480, 512, 4096 |
+| 96 kHz | 4 ms | 48 kHz | 192, 480, 512 |
+| 96 kHz | 1 ms or less | 44.1 kHz | 4096 |
+| 192 kHz | 4 ms | 44.1 kHz | all but 1024 |
+| 192 kHz | 4 ms | 48 kHz | all but 1024 and 2048 |
+| 192 kHz | 4 ms | 96 kHz | all but 2048 and 4096 |
+| 192 kHz | 1 ms | 44.1 kHz | 240, 2048, 4096 |
+| 192 kHz | 1 ms | 48 kHz | 192, 240, 256, 4096 |
+| 192 kHz | 1 ms | 96 kHz | 480, 512 |
+| 192 kHz | less than 1 ms | 44.1 kHz | 2048, 4096 |
+| 192 kHz | less than 1 ms | 48 kHz | 4096 |
 
 ### Latency
 
@@ -221,7 +257,15 @@ before it is heard. In frames, from card in to card out, for packets of 48:
 
 `"period": 64` brings the default down to a quarter for the card's share, for
 hardware and a kernel that keep up with it. The ring's part does not go below
-4 ms on either side.
+4 ms on either side, at 44.1 and 48 kHz.
+
+Packets of 4 ms add more to playback than their own length, for a clock that
+steps: half a packet, what the step moves the level by, and 0.7 ms for a thread
+that is late, instead of those 4 ms. With stream and card at 48 kHz that is 1.7
+ms more with a period of 64, 128, 256, 512 or 1024, 1.4 ms with 240, 2.5 ms with
+480 and 4.8 ms with 192.
+Packets of 1 ms or less pay nothing. At 192 kHz some get less than 4 ms, where
+the shared receiver's ring has no room for it, but never less than a step needs.
 
 ## Watching it
 
