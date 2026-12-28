@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -48,6 +49,7 @@ TEST_CASE("Callbacks hear of a repeat and of a withdrawal, and which it is") {
     std::vector<std::string> told;
     SessionDirectory directory;
     std::vector<size_t> listed;
+    std::vector<size_t> announced;  // as the driver asks for it, from the callback
     SAPListener listener;
     listener.registerAnnouncementCallback([&](const SAPAnnouncement& heard) {
         const std::lock_guard<std::mutex> lock(mutex);
@@ -55,6 +57,11 @@ TEST_CASE("Callbacks hear of a repeat and of a withdrawal, and which it is") {
         told.push_back(heard.isDeletion ? "withdrawn" : heard.isRepeat ? "repeat" : "news");
         offerAnnouncement(directory, heard);
         listed.push_back(directory.size());
+        const auto all = listener.getDiscoveredStreams();
+        announced.push_back(static_cast<size_t>(
+            std::count_if(all.begin(), all.end(), [](const SAPAnnouncement& one) {
+                return one.sessionDescription == kSDP;
+            })));
     });
     REQUIRE(listener.initialize("127.0.0.1"));
     REQUIRE(listener.start());
@@ -74,6 +81,7 @@ TEST_CASE("Callbacks hear of a repeat and of a withdrawal, and which it is") {
     listener.stop();
     CHECK(told == std::vector<std::string>{"news", "repeat", "withdrawn", "news"});
     CHECK(listed == std::vector<size_t>{1, 1, 0, 1});
+    CHECK(announced == std::vector<size_t>{1, 1, 0, 1});
 }
 
 TEST_CASE("A listener that could not listen leaves nothing open and can be asked again") {

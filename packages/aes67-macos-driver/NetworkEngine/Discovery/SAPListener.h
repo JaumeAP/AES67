@@ -37,10 +37,9 @@ struct SAPAnnouncement {
     /// In a callback: this one, all it said included, has just been withdrawn.
     bool isDeletion{false};
 
-    /// True in a callback for what the session's host said last, said again:
-    /// the session is still there, and whoever acts on what is new has nothing
-    /// to do. See SAPSessionList::take(). In getDiscoveredStreams(): heard more
-    /// than once.
+    /// Only in a callback. True for what the session's host said last, said
+    /// again: the session is still there, and whoever acts on what is new has
+    /// nothing to do. See SAPSessionList::take().
     bool isRepeat{false};
 
     /// SAP session identity, straight from the packet header and present in
@@ -67,21 +66,6 @@ struct SAPAnnouncement {
     /// deletion carries in place of one. Kept, because it is compared with that
     /// of every listed session.
     SessionOrigin origin;
-
-    /// Of a listed session: its host has announced the same one since, with
-    /// another description, or has given it up for another one of its name. It
-    /// is not what a receiver should go to. See SAPSessionList::take().
-    bool isOvertaken{false};
-
-    /// The directory's entry for this session shows a later description of the
-    /// same host. isOvertaken goes by session and this one by directory entry;
-    /// they differ only with an id of 0 or no `o=` line, or when a session was
-    /// given up for another one.
-    bool isReplaced{false};
-
-    /// Of a listed session: the time between its last two announcements. 0 while
-    /// it is not known. See sapSilenceLimit().
-    std::chrono::steady_clock::duration interval{0};
 
     SAPAnnouncement()  {}
 };
@@ -114,11 +98,14 @@ public:
     void stop();
     
     // Register a callback to receive SAP announcements, repeats included, and
-    // those that are withdrawn, marked as deletions. It runs on the listener's
-    // thread, between two packets.
+    // those that are withdrawn, marked as deletions. After a deletion also what
+    // is announced in place of what ended, as it was last heard. It runs on the
+    // listener's thread, between two packets, and may ask for the list below:
+    // that is already as the packet left it.
     void registerAnnouncementCallback(const SAPAnnouncementCallback& callback);
-    
-    // Get the list of recently discovered streams
+
+    // What is announced now: not what its host has replaced by something else
+    // or has long been silent about (SAPSessionList).
     std::vector<SAPAnnouncement> getDiscoveredStreams() const;
 
     /// Parse one SAP datagram (RFC 2974) into an announcement.

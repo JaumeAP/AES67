@@ -5,7 +5,9 @@
 
 #include "Driver/SDPParser.h"
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace AES67 {
 
@@ -131,6 +133,14 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
                    stored.numChannels == announced.numChannels
                ? SinkFollowDecision::Unchanged
                : SinkFollowDecision::Follow;
+}
+
+/// Whether one of these is what the stream takes as it is. Then it does not
+/// follow another one of that name: a host may announce several.
+inline bool isAmong(const SDPSession& stored, const std::vector<SDPSession>& announced) {
+    return std::any_of(announced.begin(), announced.end(), [&](const SDPSession& one) {
+        return evaluateSinkFollow(stored, one) == SinkFollowDecision::Unchanged;
+    });
 }
 
 } // namespace AES67

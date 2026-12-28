@@ -24,6 +24,8 @@
 // quiet.
 //
 
+#include "NetworkEngine/Discovery/SAPSessionTimeout.h"
+
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -104,7 +106,7 @@ public:
     /// names neither: three announcements at the usual 30 s. A sender that
     /// changed its address is followed after that, and a forged packet that
     /// got in is gone after that.
-    static constexpr std::chrono::seconds kHostTimeout{90};
+    static constexpr std::chrono::seconds kHostTimeout = kSapIntervalsMissed * kUsualSapInterval;
 
     /// Backstop against a flood of made-up sessions, well above what a plant
     /// has: a live one pushed out is missing until it is heard again. Which

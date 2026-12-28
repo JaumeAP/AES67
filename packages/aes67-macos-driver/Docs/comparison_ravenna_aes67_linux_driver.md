@@ -302,7 +302,9 @@ device-channel mapping. Streams are matched by session name and `o=` address
 plus, when both sides know it and neither has a filter, the unicast source
 address; a channel-count change is deliberately NOT followed (it would force a
 device re-map that could collide with neighbouring streams) and is logged
-instead. The pure decision is `evaluateSinkFollow` in the core's
+instead. A stream whose session is still announced does not go to another one of
+its name; when that session is withdrawn, or its host is silent about it for
+more than three of its intervals (`SAPSilence`), it does. The pure decision is `evaluateSinkFollow` in the core's
 `NetworkEngine/SinkFollow.h` (unit-tested in TestSinkFollow: move, no-op,
 not-bound, channel-count-change). On by default; `setAutoSinkFollow(false)`
 disables it.

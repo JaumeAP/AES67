@@ -24,9 +24,6 @@ void SessionBook::read(const std::vector<SAPAnnouncement>& heard) {
     sessions_.clear();
     refused_.clear();
     for (const SAPAnnouncement& one : heard) {
-        // The listener keeps it for an hour or more (RFC 2974 sec 4), beside
-        // what its host announces now.
-        if (one.isOvertaken) continue;
         // The same text may come from two hosts, and only one is its origin.
         const std::string& text = one.sessionDescription;
         auto known = now.find(text);

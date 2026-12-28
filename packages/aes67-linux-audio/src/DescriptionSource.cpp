@@ -18,18 +18,24 @@ std::optional<SDPSession> DescriptionSource::poll(const std::optional<SDPSession
 std::optional<SDPSession> DescriptionSource::fromAnnounced(
     const std::optional<SDPSession>& inUse) {
     note_.clear();
+    // The rules the driver's own receive streams follow by. What is in use may
+    // not be the first of its name that is announced.
+    if (inUse && isAmong(*inUse, book_->sessions())) return std::nullopt;
+    const SDPSession* next = nullptr;
     for (const SDPSession& session : book_->sessions()) {
         if (!inUse) {
             if (session.sessionName == source_) return session;
             continue;
         }
-        // The rules the driver's own receive streams follow by.
         switch (evaluateSinkFollow(*inUse, session)) {
-            case SinkFollowDecision::Follow:
-                return asFollowedBy(*inUse, session);
+            case SinkFollowDecision::Follow: {
+                // The session itself, changed, before another one of its name.
+                const bool isItself = session.sessionID != 0 && sameOrigin(*inUse, session);
+                if (next == nullptr || isItself) next = &session;
+                break;
+            }
             case SinkFollowDecision::Unchanged:
-                note_.clear();
-                return std::nullopt;
+                break;
             case SinkFollowDecision::OtherOrigin:
                 note_ = "a session of this name is announced by " + session.originAddress +
                         " as well, which is not where this one came from";
@@ -38,6 +44,7 @@ std::optional<SDPSession> DescriptionSource::fromAnnounced(
                 break;
         }
     }
+    if (next != nullptr) return asFollowedBy(*inUse, *next);
     if (!inUse) note_ = book_->whyMissing(source_);
     return std::nullopt;
 }

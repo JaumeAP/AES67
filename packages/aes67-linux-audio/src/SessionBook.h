@@ -40,10 +40,8 @@ public:
     /// MulticastRejoiner.h for why the old socket does not do.
     void reopen();
 
-    /// Takes these for all there is. An announcement counts only when it came
-    /// from the host it names as its origin, and not when that host has gone on
-    /// to another one: which has is SAPSessionList::take()'s to say, for this
-    /// and for the driver's receive streams.
+    /// Takes these for all that is announced now. An announcement counts only
+    /// when it came from the host it names as its origin.
     void read(const std::vector<SAPAnnouncement>& heard);
 
     const std::vector<SDPSession>& sessions() const { return sessions_; }

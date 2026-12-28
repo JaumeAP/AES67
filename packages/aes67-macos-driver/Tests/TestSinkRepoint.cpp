@@ -9,6 +9,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "NetworkEngine/Discovery/AnnouncedBeside.h"
 #include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/Discovery/SAPSessionList.h"
 #include "NetworkEngine/StreamConfig.h"
@@ -328,47 +329,187 @@ TEST_CASE("Sinks Of One Source Have All Moved When The First Is Reported") {
     CHECK(moved == std::vector<int>{2, 2});
 }
 
-TEST_CASE("A Sink Follows A Sender Of Two Sessions Of Its Name Only To The One That Is There") {
-    // As the driver does it: what is news of what SAP brings moves the sink. When
-    // that is, is in TestSAPSessionList.
-    ManagerFixture fixture;
-    fixture.manager.setAutoSave(false);
-    SDPSession old = createTestSDP("Mix", 5004, 2, 48000);
-    old.originAddress = "192.168.1.50";
-    old.sessionID = 7;
-    old.connectionAddress = "239.69.6.1";
-    SDPSession fresh = old;
-    fresh.sessionID = 8;
-    fresh.connectionAddress = "239.69.6.2";
-    REQUIRE_FALSE(fixture.manager.addStream(old).isNull());
+namespace {
 
-    SAPSessionList list;
-    // Whether the sink moved.
-    const auto announce = [&](const SDPSession& session, int second) {
-        const std::string packet = TestSupport::sapPacket(
-            static_cast<uint8_t>(session.sessionID), SDPParser::generate(session));
+/// One host that announces sessions called "Mix", the n-th at 239.69.6.<n>, and
+/// sinks that follow them as the driver has them do: what is news of what SAP
+/// brings moves them. When that is, is in TestSAPSessionList.
+class MixPlant {
+public:
+    MixPlant() { fixture_.manager.setAutoSave(false); }
+
+    void addSink(int session) {
+        sinks_.push_back(fixture_.manager.addStream(describe(session)));
+        REQUIRE_FALSE(sinks_.back().isNull());
+    }
+
+    /// The session each sink takes.
+    std::vector<int> sinks() const {
+        std::vector<int> taken;
+        for (const StreamID& id : sinks_) {
+            const std::string at = fixture_.manager.getStreamInfo(id)->multicast.ip;
+            taken.push_back(std::stoi(at.substr(at.rfind('.') + 1)));
+        }
+        return taken;
+    }
+
+    void announce(int session, int second) {
+        const SAPAnnouncement heard = packet(session, second, false);
+        if (list_.take(heard)) act(heard);
+    }
+
+    void withdraw(int session, int second) {
+        for (const SAPAnnouncement& told : list_.withdraw(packet(session, second, true))) act(told);
+    }
+
+private:
+    static SDPSession describe(int session) {
+        SDPSession described = createTestSDP("Mix", 5004, 2, 48000);
+        described.originAddress = "192.168.1.50";
+        described.sessionID = static_cast<uint64_t>(100 + session);
+        described.connectionAddress = "239.69.6." + std::to_string(session);
+        return described;
+    }
+
+    static SAPAnnouncement packet(int session, int second, bool isDeletion) {
+        const std::string text = isDeletion ? "" : SDPParser::generate(describe(session));
+        const std::string bytes =
+            TestSupport::sapPacket(static_cast<uint8_t>(session), text, isDeletion);
         SAPAnnouncement heard =
-            SAPListener::parseAnnouncement(packet.data(), packet.size(), "192.168.1.50");
+            SAPListener::parseAnnouncement(bytes.data(), bytes.size(), "192.168.1.50");
         heard.lastSeen = std::chrono::steady_clock::time_point{} + std::chrono::seconds(second);
-        const auto parsed = SDPParser::parseString(heard.sessionDescription);
+        now_ = heard.lastSeen;
+        return heard;
+    }
+
+    void act(const SAPAnnouncement& told) {
+        if (told.isDeletion) return;
+        const auto parsed = SDPParser::parseString(told.sessionDescription);
         REQUIRE(parsed);
-        return list.take(heard) &&
-               fixture.manager.updateReceiveStreamsFromAnnouncement(*parsed) == 1;
-    };
+        fixture_.manager.updateReceiveStreamsFromAnnouncement(
+            *parsed, announcedBeside(told, list_.current(now_)));
+    }
+
+    ManagerFixture fixture_;
+    SAPSessionList list_;
+    std::vector<StreamID> sinks_;
+    static inline std::chrono::steady_clock::time_point now_{};
+};
+
+using Sinks = std::vector<int>;
+
+} // namespace
+
+TEST_CASE("A Sink Stays With Its Session While That Is Announced, And Then Goes To Another") {
     for (const int period : {30, 300}) {
         CAPTURE(period);
-        list = {};
-        CHECK_FALSE(announce(old, 0));
-        CHECK(announce(fresh, period / 2));
-        int second = period;
-        for (int both = 0; both < 10; ++both, second += period) {
-            CHECK_FALSE(announce(old, second));
-            CHECK_FALSE(announce(fresh, second + period / 2));
+        MixPlant plant;
+        plant.addSink(1);
+        int second = 0;
+        for (int round = 0; round < 10; ++round, second += period) {
+            plant.announce(1, second);
+            plant.announce(2, second + period / 2);
+            CHECK(plant.sinks() == Sinks{1});
         }
-        // Back to the old one, without withdrawing the other: 3 periods and a half.
-        for (int alone = 0; alone < 3; ++alone, second += period) CHECK_FALSE(announce(old, second));
-        CHECK(announce(old, second));
-        CHECK_FALSE(announce(old, second + period));
+        // The first is not announced any more, nor was it withdrawn. Since its
+        // last time the second was announced once already, half a period later.
+        for (int alone = 0; alone < 2; ++alone, second += period) {
+            plant.announce(2, second + period / 2);
+            REQUIRE(plant.sinks() == Sinks{1});
+        }
+        plant.announce(2, second + period / 2);
+        CHECK(plant.sinks() == Sinks{2});
+        // Announced again it is there, and the sink stays where it is now.
+        for (int round = 0; round < 10; ++round) {
+            second += period;
+            plant.announce(1, second);
+            CHECK(plant.sinks() == Sinks{2});
+            plant.announce(2, second + period / 2);
+            CHECK(plant.sinks() == Sinks{2});
+        }
+    }
+}
+
+TEST_CASE("A Sink That Takes Nothing That Is Announced Goes To The First Of Its Name") {
+    // Saved before its sender was restarted under another id.
+    MixPlant plant;
+    plant.addSink(9);
+    plant.announce(1, 0);
+    CHECK(plant.sinks() == Sinks{1});
+    plant.announce(2, 1);
+    CHECK(plant.sinks() == Sinks{1});
+}
+
+TEST_CASE("A Gap In What This Host Hears Moves No Sink") {
+    // Two live sessions, every 30 s each. Then nothing arrives for a while, and
+    // the one that no sink takes is the first to be heard again.
+    for (int gap = 30; gap <= 3000; gap += 30) {
+        CAPTURE(gap);
+        MixPlant plant;
+        plant.addSink(1);
+        int second = 0;
+        for (int outage = 0; outage < 5; ++outage) {
+            for (int round = 0; round < 4; ++round, second += 30) {
+                plant.announce(1, second);
+                plant.announce(2, second + 15);
+            }
+            second += gap;
+            plant.announce(2, second - 15);
+            CHECK(plant.sinks() == Sinks{1});
+        }
+    }
+}
+
+TEST_CASE("The Loss Of One Of Three Sessions Moves Only The Sinks That Took It") {
+    const auto announceFor = [](MixPlant& plant, const std::vector<int>& sessions, int from,
+                                int until) {
+        for (int second = from; second < until; second += 30) {
+            for (const int session : sessions) plant.announce(session, second + session);
+        }
+    };
+    MixPlant plant;
+    // Added once they are heard: until then the first one is all there is.
+    announceFor(plant, {1, 2, 3}, 0, 150);
+    for (const int session : {1, 2, 3}) plant.addSink(session);
+    announceFor(plant, {1, 2, 3}, 150, 300);
+    REQUIRE(plant.sinks() == Sinks{1, 2, 3});
+    SUBCASE("silent") {
+        announceFor(plant, {1, 3}, 300, 360);
+        CHECK(plant.sinks() == Sinks{1, 2, 3});
+        announceFor(plant, {1, 3}, 360, 600);
+    }
+    SUBCASE("withdrawn, by a deletion to each SAP group") {
+        plant.withdraw(2, 300);
+        plant.withdraw(2, 300);
+    }
+    const Sinks after = plant.sinks();
+    CHECK(after[0] == 1);
+    CHECK(after[1] != 2);
+    CHECK(after[2] == 3);
+    // And nothing moves any more, also when the lost one is back.
+    announceFor(plant, {1, 2, 3}, 600, 1200);
+    CHECK(plant.sinks() == after);
+}
+
+TEST_CASE("Sessions At The Pace Of RFC 2974 Keep Their Sinks") {
+    MixPlant plant;
+    plant.addSink(1);
+    SUBCASE("with an announcement that is lost") {
+        // Sec 3.1: 300 s, and up to a third more or less each time.
+        int first = 0;
+        int second = 10;
+        for (const int interval : {200, 400, 300, 200, 200, 710, 300, 200, 400, 200, 700, 200}) {
+            plant.announce(1, first += interval);
+            for (; second < first; second += 230) plant.announce(2, second);
+            CHECK(plant.sinks() == Sinks{1});
+        }
+    }
+    SUBCASE("sent to each SAP group, 2 s apart") {
+        for (int second = 0; second < 6000; second += 300) {
+            for (const int copy : {0, 2}) plant.announce(1, second + copy);
+            for (const int copy : {150, 152}) plant.announce(2, second + copy);
+            CHECK(plant.sinks() == Sinks{1});
+        }
     }
 }
 

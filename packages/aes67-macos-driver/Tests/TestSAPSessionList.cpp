@@ -6,40 +6,33 @@
 // a repeat taken for news makes it try again, and news taken for a repeat
 // leaves it on a group nobody sends to.
 //
-//   the same session is  | and now comes    | session id | it is
-//   ---------------------+------------------+------------+---------
-//   not listed, or over  | any description  | any        | news
-//   listed               | another          | any        | news
-//   listed               | the same         | any        | a repeat
-//   listed and overtaken | the same         | not 0      | news
-//   listed and overtaken,| the same         | 0 or no o= | a repeat
-//    by one still listed |                  | line       |
-//   listed and overtaken,| the same         | 0 or no o= | news
-//    by one that is gone |                  | line       |
-//   listed, and one of   | the same         | 0 or no o= | a repeat
-//    another name, and   |                  | line       |
-//    at another group or |                  |            |
-//    port, is new or gone|                  |            |
-//   listed, and another  | the same         | any        | news, once
-//    of its name given up|                  |            |
-//   given up for another | the same         | any        | a repeat
-//    of its name, still  |                  |            |
-//    announced           |                  |            |
-//   given up for another | the same         | any        | news
-//    of its name, itself |                  |            |
-//    gone or given up    |                  |            |
+//   the same session is  | and now comes   | it is
+//   ---------------------+-----------------+----------------------------------
+//   not listed, or over  | any description | news
+//   listed               | another         | news
+//   announced            | the same        | a repeat; news when one that it is
+//                        |                 |  in place of has just been given up
+//   overtaken, given up  | the same        | news, and it is announced again
 //
 // "The same session" is what SAPListener::sameSession() says: one host, one
-// originating source and one hash, and without a hash one name. News overtakes
-// whatever else its host said, under other hashes, of the session its o= line
-// names. An id of 0 names none, nor does a line that is missing: there one of
-// the same name is overtaken, and one at the same address and port, which is
-// one entry of the directory. It may still be a second session of the host's,
-// so as long as the one that came last is announced, all are taken to be there.
+// originating source and one hash, and without a hash one name.
 //
-// A session is given up when its host announces another one in its place and
-// has been silent about it for more than three of its own announcement
-// intervals, and 90 s at least. That counts as gone, though it is still listed.
+// News overtakes what else its host said, under other hashes, of the same
+// session: the one its o= line names. With the same line, version included, and
+// two names they are two. An id of 0 names none, nor does a line that is
+// missing: there one of the same name is overtaken. An overtaken one that is
+// announced again overtakes in turn when the line names the session and the name
+// is the same. Otherwise it may be a second session of the host's, and both are
+// announced.
+//
+// One session is in place of another of its host when a receiver goes by the
+// same thing for both, which is the name, or when both are one entry of the
+// directory. It is given up when one in its place is announced after too long a
+// silence (SAPSilence). When it is withdrawn, the one in its place is news at
+// once.
+//
+// What a receiver does with the news is in TestSinkRepoint.cpp, and in
+// TestDescriptionSource.cpp for the Linux service.
 //
 // A deletion, and what is listed of the same host:
 //
@@ -52,6 +45,8 @@
 //   one has none     | one o= line, an   | that version goes, and any before it
 //                    |  id that is not 0 |
 //   one has none     | any other         | nothing goes
+//   both have a hash | that deletion was | nothing goes
+//                    |  heard before     |
 //
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
@@ -60,6 +55,7 @@
 #include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "support/SapPacket.h"
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -154,60 +150,79 @@ TEST_CASE("With a session id of 0, going back is noticed when the change was giv
     std::string changed;
     SUBCASE("to another group") { changed = sdp(9, "0"); }
     SUBCASE("to another name at the same one") { changed = sdp(1, "0", "Studio Mic 2"); }
-    SAPSessionList list;
-    int second = 0;
-    const auto first = [&] { return list.take(heard(second, 1, sdp(1, "0"))); };
-    CHECK(first());
-    // The change is announced twice, and then the first one again. It is news
-    // when three intervals of the change have passed.
     for (const int interval : {30, 300}) {
         CAPTURE(interval);
-        second += interval;
-        CHECK(list.take(heard(second, 2, changed)));
-        second += interval;
-        CHECK_FALSE(list.take(heard(second, 2, changed)));
-        for (int i = 0; i < 3; ++i) {
+        SAPSessionList list;
+        int second = 0;
+        const auto take = [&](uint8_t hash, const std::string& description) {
             second += interval;
-            CHECK_FALSE(first());
+            return list.take(heard(second, hash, description));
+        };
+        const std::string first = sdp(1, "0");
+        CHECK(take(1, first));
+        CHECK(take(2, changed));
+        for (int i = 0; i < 4; ++i) take(2, changed);
+        // Again the first one, which is news if the change overtook it or it was
+        // given up, and once more when three intervals of the change have passed.
+        const bool isGone = list.current(kBegun + std::chrono::seconds(second)).size() == 1;
+        CHECK(take(1, first) == isGone);
+        CHECK(list.current(kBegun + std::chrono::seconds(second)).size() == 2);
+        CHECK_FALSE(take(1, first));
+        CHECK_FALSE(take(1, first));
+        CHECK(take(1, first));
+        CHECK(list.current(kBegun + std::chrono::seconds(second)).size() == 1);
+        CHECK_FALSE(take(1, first));
+    }
+}
+
+TEST_CASE("A host is silent for too long after three intervals of a session, and 90 s at least") {
+    // `intervals` are those the session was announced at. Gives after how many
+    // seconds the silence is too long, with the host heard every `step` of them.
+    const auto limitOf = [](const std::vector<int>& intervals, int step, int copyAfter = 0) {
+        const std::chrono::seconds period = SAPSessionTimeout().period();  // 300 s
+        auto now = kBegun;
+        SAPSilence silence(now);
+        for (const int interval : intervals) {
+            now += std::chrono::seconds(interval);
+            silence.end(now);
+            if (copyAfter != 0) silence.end(now + std::chrono::seconds(copyAfter));
         }
-        second += interval;
-        CHECK(first());
-        second += interval;
-        CHECK_FALSE(first());
-    }
-}
-
-TEST_CASE("How often a session is announced is told by its second announcement") {
-    // Until then it is the period of RFC 2974 sec 3.1 for all that is listed,
-    // 300 s, or that of what it came in place of.
-    SAPSessionList list;
-    int until = 0;
-    SUBCASE("nothing is known: three times 300 s") {
-        CHECK(list.take(heard(0, 1, sdp(1, "0"))));
-        until = 960;
-    }
-    SUBCASE("the one before was announced every 30 s") {
-        CHECK(list.take(heard(-30, 1, sdp(1, "0"))));
-        CHECK_FALSE(list.take(heard(0, 1, sdp(1, "0"))));
-        until = 150;
-    }
-    CHECK(list.take(heard(30, 2, sdp(9, "0"))));
-    for (int second = 60; second < until; second += 30) {
-        CHECK_FALSE(list.take(heard(second, 1, sdp(1, "0"))));
-    }
-    CHECK(list.take(heard(until, 1, sdp(1, "0"))));
-}
-
-TEST_CASE("A host may be silent for three intervals of a session, and 90 s at least") {
-    const auto limitOf = [](int interval) {
-        return std::chrono::duration_cast<std::chrono::seconds>(
-                   sapSilenceLimit(std::chrono::seconds(interval))).count();
+        int second = 0;
+        while (!silence.isTooLong(period)) {
+            silence.goOn(std::chrono::seconds(step), period);
+            second += step;
+        }
+        return second;
     };
-    CHECK(limitOf(1) == 90);
-    CHECK(limitOf(30) == 90);
-    CHECK(limitOf(31) == 93);
-    CHECK(limitOf(300) == 900);
+    CHECK(limitOf({30, 30, 30, 30}, 1) == 91);
+    CHECK(limitOf({5, 5, 5, 5, 5, 5, 5, 5}, 1) == 91);
+    CHECK(limitOf({31, 31, 31, 31}, 1) == 94);
+    CHECK(limitOf({300, 300, 300, 300}, 1) == 901);
+    // The longest of the last four.
+    CHECK(limitOf({400, 200, 200, 200}, 1) == 1201);
+    CHECK(limitOf({400, 200, 200, 200, 200}, 1) == 601);
+    // The predicted period at least, until there are four.
+    CHECK(limitOf({}, 1) == 901);
+    CHECK(limitOf({30, 30, 30}, 1) == 901);
+    CHECK(limitOf({30, 400, 30}, 1) == 1201);
+    // A copy to the other SAP group is no announcement of its own.
+    CHECK(limitOf({300, 300, 300, 300}, 1, 2) == 901);
+    CHECK(limitOf({300, 300, 300, 300}, 1, 9) == 901);
+    // Whatever time the host was not heard for is one interval at most.
+    CHECK(limitOf({30, 30, 30, 30}, 1000) == 4 * 1000);
+    CHECK(limitOf({300, 300, 300, 300}, 30) == 930);
+    // Before the timeout, which is an hour or ten periods.
+    CHECK(limitOf({3500, 3500, 3500, 3500}, 1) == 2701);
 
+    // Announced again, it is not silent any more.
+    SAPSilence silence(kBegun);
+    for (int i = 0; i < 4; ++i) silence.goOn(std::chrono::seconds(300), std::chrono::seconds(300));
+    CHECK(silence.isTooLong(std::chrono::seconds(300)));
+    silence.end(kBegun + std::chrono::seconds(1200));
+    CHECK_FALSE(silence.isTooLong(std::chrono::seconds(300)));
+}
+
+TEST_CASE("The announcement period grows with what is announced") {
     // RFC 2974 sec 3.1: max(300; 8 * ads * size / 4000) seconds.
     SAPSessionTimeout all;
     CHECK(all.period().count() == 300);
@@ -238,47 +253,99 @@ TEST_CASE("Two sessions of one name that are both announced are news once each")
             CHECK(isNews(period / 2, 2, other));
             int second = period;
             for (int round = 0; round < 30; ++round) {
-                CHECK_FALSE(isNews(second, 1, one));
+                // With no id the second was taken for the first one changed, until
+                // that is heard again.
+                CHECK(isNews(second, 1, one) == (round == 0 && !haveIds));
                 CHECK_FALSE(isNews(second + period / 2, 2, other));
+                CHECK(list.current(kBegun + std::chrono::seconds(second)).size() == 2);
                 second += round % 3 == 0 ? period : round % 3 == 1 ? 2 * period / 3 : 4 * period / 3;
-            }
-            for (const SAPAnnouncement& still : list.current(kBegun + std::chrono::seconds(second))) {
-                // Neither was given up: only an id of 0 leaves the one before
-                // overtaken, as the same session with another description.
-                CHECK(still.isOvertaken == (!haveIds && still.msgIdHash == 1));
             }
         }
     }
+}
+
+TEST_CASE("Two sessions with one o= line and two names are two sessions") {
+    std::string second = sdp(9, "1", "Studio Mic 2");
+    bool isRenamed = false;
+    SUBCASE("version and all") {}
+    SUBCASE("but for the version, as if it were one that was renamed") {
+        second.replace(second.find("o=- 1 1"), 7, "o=- 1 2");
+        isRenamed = true;
+    }
+    SAPSessionList list;
+    for (int round = 0; round < 40; ++round) {
+        const int time = 30 * round;
+        CAPTURE(time);
+        // Renamed, the first is known to be there when it is heard again.
+        CHECK(list.take(heard(time, 1, sdp(1))) == (round == 0 || (round == 1 && isRenamed)));
+        CHECK(list.take(heard(time, 2, second)) == (round == 0));
+        CHECK(list.current(kBegun + std::chrono::seconds(time)).size() ==
+              (round == 0 && isRenamed ? 1 : 2));
+    }
+}
+
+TEST_CASE("What is in place of a withdrawn session is news at once") {
+    SAPSessionList list;
+    CHECK(list.take(heard(0, 1, sdp(1, "1"))));
+    CHECK(list.take(heard(1, 2, sdp(2, "2"))));
+    CHECK(list.take(heard(2, 3, sdp(3, "3"))));
+    CHECK(list.take(heard(3, 4, sdp(4, "4", "Studio Mic 2"))));
+    CHECK(list.take(heard(4, 5, sdp(5, "5"), "198.51.100.9")));
+    CHECK_FALSE(list.take(heard(5, 2, sdp(2, "2"))));
+    // The one of its name and host that was heard last.
+    const auto told = list.withdraw(heard(10, 1, ""));
+    REQUIRE(told.size() == 2);
+    CHECK(told[0].isDeletion);
+    CHECK(told[0].sessionDescription == sdp(1, "1"));
+    CHECK_FALSE(told[1].isDeletion);
+    CHECK_FALSE(told[1].isRepeat);
+    CHECK(told[1].sessionDescription == sdp(2, "2"));
+    CHECK(told[1].lastSeen == kBegun + std::chrono::seconds(5));
+    // The second copy says nothing.
+    CHECK(list.withdraw(heard(10, 1, "")).empty());
+    // With nothing in its place, only that it ended.
+    CHECK(list.withdraw(heard(11, 4, "")).size() == 1);
 }
 
 TEST_CASE("A sender that chose a new id, and one that goes back to the old one, are followed") {
     SAPSessionList list;
     const auto takeOld = [&](int second) { return list.take(heard(second, 1, sdp(1, "1"))); };
     const auto takeNew = [&](int second) { return list.take(heard(second, 2, sdp(9, "2"))); };
+    const auto howMany = [&](int second) {
+        return list.current(kBegun + std::chrono::seconds(second)).size();
+    };
     CHECK(takeOld(0));
-    CHECK_FALSE(takeOld(30));
-    CHECK(takeNew(60));
-    CHECK_FALSE(takeNew(90));
-    CHECK_FALSE(takeNew(120));
-    // The host has been silent about the old one for more than 90 s: whoever
+    for (const int second : {30, 60, 90, 120}) CHECK_FALSE(takeOld(second));
+    CHECK(takeNew(180));
+    CHECK_FALSE(takeNew(210));
+    CHECK_FALSE(takeNew(240));
+    CHECK(howMany(240) == 2);
+    // The host has been silent about the old one for four intervals: whoever
     // went by it is told of the new one again, once.
-    CHECK(takeNew(150));
-    CHECK_FALSE(takeNew(180));
+    CHECK(takeNew(270));
+    CHECK(howMany(270) == 1);
+    CHECK_FALSE(takeNew(300));
 
-    SUBCASE("back to the old one, when the new one is given up") {
-        for (const int second : {210, 240, 270}) CHECK_FALSE(takeOld(second));
-        CHECK(takeOld(300));
-        CHECK_FALSE(takeOld(330));
+    SUBCASE("back to the old one: both are there until the new one is given up") {
+        CHECK(takeOld(330));
+        CHECK(howMany(330) == 2);
+        CHECK_FALSE(takeOld(360));
+        CHECK_FALSE(takeOld(390));
+        CHECK(takeOld(420));
+        CHECK(howMany(420) == 1);
+        CHECK_FALSE(takeOld(450));
     }
     SUBCASE("back to the old one at once, when the new one is withdrawn") {
-        list.withdraw(heard(200, 2, ""));
-        CHECK(takeOld(210));
-        CHECK_FALSE(takeOld(240));
+        list.withdraw(heard(310, 2, ""));
+        CHECK(howMany(310) == 0);
+        CHECK(takeOld(330));
+        CHECK_FALSE(takeOld(360));
     }
     SUBCASE("a change of the old one is news at once, and so is undoing it") {
-        CHECK(list.take(heard(210, 3, sdp(5, "1"))));
-        CHECK(takeOld(240));
-        CHECK_FALSE(takeOld(270));
+        CHECK(list.take(heard(330, 3, sdp(5, "1"))));
+        CHECK(takeOld(360));
+        CHECK_FALSE(takeOld(390));
+        CHECK(howMany(390) == 2);
     }
 }
 
@@ -321,8 +388,11 @@ TEST_CASE("Two sessions of one host that chose no id are both there") {
     CHECK(list.take(heard(0, 1, sdp(1, "0"))));
     CHECK(list.take(heard(1, 2, second)));
     for (int time = 30; time < 1000; time += 30) {
-        CHECK_FALSE(list.take(heard(time, 1, sdp(1, "0"))));
+        // Of one name, the first was taken to have changed.
+        const bool isBack = time == 30 && second == sdp(9, "0");
+        CHECK(list.take(heard(time, 1, sdp(1, "0"))) == isBack);
         CHECK_FALSE(list.take(heard(time + 1, 2, second)));
+        CHECK(list.current(kBegun + std::chrono::seconds(time + 1)).size() == 2);
     }
 }
 
@@ -332,9 +402,12 @@ TEST_CASE("With no session id, a new name that is withdrawn is followed back") {
         SAPSessionList list;
         CHECK(list.take(heard(0, 1, sdp(1, id))));
         CHECK(list.take(heard(30, 2, sdp(1, id, "Studio Mic 2"))));
-        list.withdraw(heard(40, 2, ""));
-        CHECK(list.take(heard(60, 1, sdp(1, id))));
-        CHECK_FALSE(list.take(heard(90, 1, sdp(1, id))));
+        // One entry of the directory, which shows the first name again.
+        const auto told = list.withdraw(heard(40, 2, ""));
+        REQUIRE(told.size() == 1);
+        CHECK_FALSE(told[0].isDeletion);
+        CHECK(told[0].sessionDescription == sdp(1, id));
+        CHECK_FALSE(list.take(heard(60, 1, sdp(1, id))));
     }
 }
 
@@ -538,17 +611,39 @@ TEST_CASE("A deletion removes the version it names and tells what ended") {
         const std::string mic2 = sdp(1, "0", "Studio Mic 2");
         CHECK(list.take(heard(0, 1, mic1)));
         CHECK(list.take(heard(1, 2, mic2)));
-        SUBCASE("which goes on when the first name is withdrawn") {
-            CHECK(list.withdraw(goodbye(1, "")).empty());
+        // Which goes on under the other name when one is withdrawn.
+        for (const uint8_t hash : {uint8_t{1}, uint8_t{2}}) {
+            CAPTURE(hash);
+            SAPSessionList one = list;
+            const auto told = one.withdraw(goodbye(hash, ""));
+            REQUIRE(told.size() == 1);
+            CHECK_FALSE(told.front().isDeletion);
+            CHECK(told.front().sessionDescription == (hash == 1 ? mic2 : mic1));
+            CHECK(left(one) == 1);
+        }
+    }
+    SUBCASE("a second copy, of a sender that began its versions again") {
+        CHECK(list.take(heard(0, 1, version(100, 1))));
+        CHECK(list.take(heard(30, 2, version(5, 9))));
+        for (int copy = 0; copy < 3; ++copy) {
+            CHECK(list.withdraw(goodbye(1, "o=- 7 100 IN IP4 192.168.1.50\r\n")).empty());
             CHECK(left(list) == 1);
         }
-        SUBCASE("which ends with the last name, until the first is said again") {
-            const auto ended = list.withdraw(goodbye(2, ""));
-            REQUIRE(ended.size() == 1);
-            CHECK(ended.front().sessionDescription == mic2);
+    }
+    SUBCASE("a second copy, of a sender that went back to the version before") {
+        CHECK(list.take(heard(0, 1, version(1, 1))));
+        CHECK(list.take(heard(10, 2, version(2, 9))));
+        CHECK(list.take(heard(20, 1, version(1, 1))));
+        for (int copy = 0; copy < 3; ++copy) {
+            CHECK(list.withdraw(goodbye(2, line2)).empty());
             CHECK(left(list) == 1);
-            CHECK(list.take(heard(70, 1, mic1)));
         }
+        // Announced since, it can be withdrawn again.
+        CHECK(list.take(heard(70, 2, version(2, 9))));
+        SAPAnnouncement again = goodbye(2, line2);
+        again.lastSeen = kBegun + std::chrono::seconds(80);
+        CHECK(list.withdraw(again).size() == 1);
+        CHECK(left(list) == 0);
     }
 }
 
@@ -608,6 +703,41 @@ TEST_CASE("A new session has its place in a full list, and what is over has none
         for (int i = 0; i < 16; ++i) {
             const std::string stream = sdp(i + 1, std::to_string(i + 1), "Mic " + std::to_string(i));
             CHECK_FALSE(list.take(heard(30, static_cast<uint8_t>(i + 1), stream)));
+        }
+    }
+    SUBCASE("more live ones than one host may have, and the rest made up by four") {
+        const auto stream = [](int i) {
+            return sdp(1, std::to_string(i + 1), "Stream " + std::to_string(i));
+        };
+        constexpr int kLive = 300;
+        for (int i = 0; i < 2 * kLive; ++i) {
+            list.take(heard(i / kLive, 0, stream(i % kLive), "192.168.1.60"));
+        }
+        for (int i = 0; i < kFull; ++i) {
+            const std::string from = "198.51.100." + std::to_string(i % 4);
+            list.take(heard(2, 0, stream(1000 + i), from));
+        }
+        const auto all = list.current(kBegun + std::chrono::seconds(2));
+        CHECK(all.size() == SAPSessionList::kMost);
+        CHECK(std::count_if(all.begin(), all.end(), [](const SAPAnnouncement& one) {
+                  return one.sourceAddress == "192.168.1.60";
+              }) == kLive);
+    }
+    SUBCASE("two hosts with as many each: always the same one loses") {
+        for (const bool isFirst : {true, false}) {
+            list = {};
+            for (int i = 0; i < 2 * kFull; ++i) {
+                const int which = i % kFull;
+                const bool isA = (which % 2 == 0) == isFirst;
+                list.take(heard(i / kFull, 0,
+                                sdp(1, std::to_string(which + 1), "S " + std::to_string(which)),
+                                isA ? "198.51.100.1" : "198.51.100.2"));
+            }
+            list.take(from(kNew, sdp(1), 1, 2));
+            const auto all = list.current(kBegun + std::chrono::seconds(2));
+            CHECK(std::count_if(all.begin(), all.end(), [](const SAPAnnouncement& one) {
+                      return one.sourceAddress == "198.51.100.1";
+                  }) == kFull / 2 - 1);
         }
     }
     SUBCASE("a thousand that are over, in a list nobody reads") {

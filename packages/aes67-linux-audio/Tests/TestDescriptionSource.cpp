@@ -117,6 +117,10 @@ TEST_CASE("Of one session what its host said last is listed, and all of two") {
     SUBCASE("two of one host, told apart by their ids") { second.sessionID = 78; }
     SUBCASE("two of one host, told apart by their users") { second.originUsername = "other"; }
     SUBCASE("two hosts") { second.originAddress = "192.0.2.2"; }
+    SUBCASE("two of one o= line, told apart by their names") {
+        second.sessionVersion = first.sessionVersion;
+        second.sessionName = "Studio B";
+    }
     SUBCASE("two whose sender chose no id") {
         first.sessionID = second.sessionID = 0;
         second.sessionName = "Studio B";
@@ -141,7 +145,8 @@ TEST_CASE("Of one session what its host said last is listed, and all of two") {
 
 TEST_CASE("A session its host is silent about gives way to another of its name") {
     // RFC 2974 sec 4 keeps it for an hour. Three of its own intervals are what a
-    // receiver waits, and which they are is in TestSAPSessionList.
+    // receiver waits, and which they are is in TestSAPSessionList. That a gap in
+    // reception ends nothing is in TestSinkRepoint, by the same list.
     SDPSession gone = announcedAs("Studio A", "239.1.1.2");
     SDPSession now = announcedAs("Studio A", "239.1.1.3");
     now.sessionID = 78;  // chosen anew after a restart
@@ -152,16 +157,17 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         list.take(one);
         book.read(list.current(one.lastSeen));
     };
-    announce(gone, 1, -30);
-    announce(gone, 1, 0);
+    for (int second = -120; second <= 0; second += 30) announce(gone, 1, second);
     DescriptionSource source(DescribedBy::Session, "Studio A", &book);
     const std::optional<SDPSession> inUse = source.poll(std::nullopt, false, kNow);
     REQUIRE(inUse);
 
     SUBCASE("of the same host, and back when that one is given up") {
-        announce(now, 2, 90);
-        CHECK_FALSE(source.poll(inUse, false, kNow));
-        announce(now, 2, 91);
+        for (const int second : {30, 60, 90}) {
+            announce(now, 2, second);
+            CHECK_FALSE(source.poll(inUse, false, kNow));
+        }
+        announce(now, 2, 120);
         const auto moved = source.poll(inUse, false, kNow);
         REQUIRE(moved);
         CHECK(moved->connectionAddress == "239.1.1.3");
@@ -169,12 +175,13 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
         REQUIRE(fresh);
         CHECK(fresh->connectionAddress == "239.1.1.3");
 
-        announce(now, 2, 120);
-        for (const int second : {150, 180, 210}) {
+        announce(now, 2, 150);
+        for (const int second : {180, 210, 240}) {
             announce(gone, 1, second);
+            CHECK(book.sessions().size() == 2);  // it is there again
             CHECK_FALSE(source.poll(moved, false, kNow));
         }
-        announce(gone, 1, 240);
+        announce(gone, 1, 270);
         const auto back = source.poll(moved, false, kNow);
         REQUIRE(back);
         CHECK(back->connectionAddress == "239.1.1.2");
@@ -198,25 +205,67 @@ TEST_CASE("A session its host is silent about gives way to another of its name")
     SUBCASE("and not to one of another name, nor of another host") {
         SDPSession other = now;
         other.sessionName = "Studio B";
-        announce(other, 2, 91);
         now.originAddress = "192.0.2.2";
-        announce(now, 3, 91);
+        for (int second = 30; second <= 300; second += 30) {
+            announce(other, 2, second);
+            announce(now, 3, second);
+        }
         CHECK(book.sessions().size() == 3);
+    }
+    SUBCASE("but one that changed is followed, and not another of its name") {
+        announce(now, 2, 10);
+        SDPSession changed = gone;
+        changed.connectionAddress = "239.1.1.4";
+        ++changed.sessionVersion;
+        // Whatever the order they are listed in: withdrawn and announced again,
+        // the other one comes last.
+        for (const bool isLast : {false, true}) {
+            CAPTURE(isLast);
+            announce(gone, 1, 20);
+            announce(changed, 3, 20);
+            if (isLast) {
+                SAPAnnouncement goodbye = announcementOf(now, 2, 20);
+                goodbye.isDeletion = true;
+                list.withdraw(goodbye);
+                announce(now, 2, 21);
+            }
+            REQUIRE(book.sessions().size() == 2);
+            const auto moved = source.poll(inUse, true, kNow);
+            REQUIRE(moved);
+            CHECK(moved->connectionAddress == "239.1.1.4");
+        }
     }
     SUBCASE("which its sender may go back to, having chosen no id") {
         list = {};
         gone.sessionID = now.sessionID = 0;
         announce(gone, 1, -30);
         announce(gone, 1, 0);
-        announce(now, 2, 30);
-        for (int second = 60; second <= 120; second += 30) {
-            announce(gone, 1, second);
-            REQUIRE(book.sessions().size() == 1);
+        for (int second = 30; second <= 150; second += 30) {
+            announce(now, 2, second);
+            REQUIRE(book.sessions().size() == 1);  // the same one, changed
             CHECK(book.sessions()[0].connectionAddress == "239.1.1.3");
         }
-        announce(gone, 1, 150);
+        const auto moved = source.poll(inUse, true, kNow);
+        REQUIRE(moved);
+        for (int second = 180; second <= 240; second += 30) {
+            announce(gone, 1, second);
+            CHECK(book.sessions().size() == 2);  // or two, for all it knows
+            CHECK_FALSE(source.poll(moved, true, kNow));
+        }
+        announce(gone, 1, 270);
         REQUIRE(book.sessions().size() == 1);
         CHECK(book.sessions()[0].connectionAddress == "239.1.1.2");
+    }
+    SUBCASE("at once, when it is withdrawn") {
+        announce(now, 2, 10);
+        CHECK_FALSE(source.poll(inUse, true, kNow));
+        SAPAnnouncement goodbye = announcementOf(gone, 1, 11);
+        goodbye.isDeletion = true;
+        list.withdraw(goodbye);
+        book.read(list.current(goodbye.lastSeen));
+        const auto moved = source.poll(inUse, true, kNow);
+        REQUIRE(moved);
+        CHECK(moved->connectionAddress == "239.1.1.3");
     }
     SUBCASE("which, once withdrawn, leaves nothing until the old one is heard again") {
         // The old one was left without a deletion: its group may be silent.

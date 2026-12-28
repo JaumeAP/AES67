@@ -149,8 +149,9 @@ void SessionDirectory::offer(const DiscoveredSessionEntry& entry,
     }
 
     if (entries_.size() >= kMost) {
-        entries_.erase(firstToGo(
-            entries_, [](const DiscoveredSessionEntry& known) { return known.isRefreshed; }));
+        entries_.erase(firstToGo(entries_, [](const DiscoveredSessionEntry& known) {
+            return ListedSession{known.sourceAddress, known.isRefreshed, known.lastSeen};
+        }));
     }
     DiscoveredSessionEntry fresh = entry;
     fresh.identity = identity;

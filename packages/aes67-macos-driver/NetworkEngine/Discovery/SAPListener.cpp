@@ -202,12 +202,12 @@ private:
                 // Act on real announcements (valid SDP) and on deletions
                 // (which carry no SDP but do carry identity).
                 if (announcement.isDeletion) {
-                    std::vector<SAPAnnouncement> withdrawn;
+                    std::vector<SAPAnnouncement> told;
                     {
                         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
-                        withdrawn = discoveredStreams_.withdraw(announcement);
+                        told = discoveredStreams_.withdraw(announcement);
                     }
-                    for (const SAPAnnouncement& one : withdrawn) callBack(one);
+                    for (const SAPAnnouncement& one : told) callBack(one);
                 } else if (!announcement.sessionDescription.empty()) {
                     {
                         std::lock_guard<std::mutex> lock(discoveredStreamsMutex_);
@@ -243,9 +243,7 @@ private:
     std::vector<SAPAnnouncementCallback> callbacks_;
     
     mutable std::mutex discoveredStreamsMutex_;
-    // mutable: getDiscoveredStreams() is const but sweeps expired
-    // sessions as it reads, so the list never outlives what's on the wire.
-    mutable SAPSessionList discoveredStreams_;
+    SAPSessionList discoveredStreams_;
 };
 
 namespace {

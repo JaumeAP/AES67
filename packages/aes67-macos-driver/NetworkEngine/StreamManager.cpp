@@ -759,7 +759,8 @@ void StreamManager::setAutoSinkFollow(bool enabled) {
 }
 
 
-size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced) {
+size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
+                                                           const std::vector<SDPSession>& beside) {
     if (!autoSinkFollowEnabled_.load(std::memory_order_relaxed)) return 0;
 
     // Matched and moved under one lock: a controller's patch in between would
@@ -780,7 +781,7 @@ size_t StreamManager::updateReceiveStreamsFromAnnouncement(const SDPSession& ann
                            announced.sessionName.c_str(), announced.originAddress.c_str(),
                            s.sdp.sessionName.c_str(), s.sdp.originAddress.c_str());
             }
-            if (d == SinkFollowDecision::Follow &&
+            if (d == SinkFollowDecision::Follow && !isAmong(s.sdp, beside) &&
                 moveReceiver(pair.first, s, asFollowedBy(s.sdp, announced))) {
                 moved.push_back(s.info);
             }

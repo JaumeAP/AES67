@@ -14,6 +14,7 @@
 #include "NetworkEngine/DiscoverySettings.h"
 #include "NetworkEngine/NMOSSettings.h"
 #include "NetworkEngine/SinkFollow.h"
+#include "NetworkEngine/Discovery/AnnouncedBeside.h"
 #include "NetworkEngine/Discovery/SAPToDirectory.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/NetworkInterfaceDetection.h"
@@ -285,7 +286,7 @@ void AES67Device::Initialize() {
         // stream bound to it. Parsing happens here, off the audio path; the
         // match/re-subscribe is StreamManager's job.
         sapListener_->registerAnnouncementCallback(
-            [this](const SAPAnnouncement& a) {
+            [this, listener = sapListener_.get()](const SAPAnnouncement& a) {
                 // Every announcement reaches the one directory, whether or
                 // not there is a receive stream to re-point: that list is
                 // what the Manager app offers to subscribe to.
@@ -301,7 +302,8 @@ void AES67Device::Initialize() {
                                a.sourceAddress.c_str(), parsed->originAddress.c_str());
                     return;
                 }
-                streamManager_->updateReceiveStreamsFromAnnouncement(*parsed);
+                streamManager_->updateReceiveStreamsFromAnnouncement(
+                    *parsed, announcedBeside(a, listener->getDiscoveredStreams()));
             });
 
         // Joined on the interface the audio is on, the way RTPSocket joins:

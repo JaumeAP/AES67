@@ -305,7 +305,11 @@ public:
     // refused and logged instead. The decision is evaluateSinkFollow()
     // (NetworkEngine/SinkFollow.h). Returns how many receive streams were
     // re-subscribed. A no-op unless setAutoSinkFollow(true) (the default).
-    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced);
+    //
+    // `beside` is what else the host announces under that name now
+    // (announcedBeside()): a stream that takes one of those stays with it.
+    size_t updateReceiveStreamsFromAnnouncement(const SDPSession& announced,
+                                                const std::vector<SDPSession>& beside = {});
 
     /// Points one receive stream at what `wanted` describes. It stays the same
     /// stream: its id, its name, its whole channel mapping, the interface it
