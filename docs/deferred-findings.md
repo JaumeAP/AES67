@@ -790,3 +790,15 @@ changes, and a reference that does nothing in place of a null pointer.
   `poll()` itself.
 - `Tests/CMakeLists.txt`: "handed to it the same way", above `TestPTPSlave`,
   means `TestPTPMasterBoxInterop`, and another target now stands between them.
+
+## Push gate
+
+- `.githooks/pre-push`: the dependency-map test is skipped when the selection is
+  `none`, so a push that adds a dependency only to a Linux package goes unnoticed.
+- `scripts/test-gate-select.sh`: `grep.lineNumber` or `color.ui=always` in the
+  user's git configuration breaks the dependency list and blocks the push.
+- `scripts/gate-select.sh`: the base is assumed to have passed and a release tag
+  answers `none`; `refs/tags/*` should answer `all`.
+- `packages/aes67-macos-driver/scripts/gate.sh`: the header still says the GitHub
+  workflow was deleted.
+- `.githooks/pre-push`: the analysis prompt lost its trailing space.
