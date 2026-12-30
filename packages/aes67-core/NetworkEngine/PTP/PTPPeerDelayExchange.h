@@ -34,7 +34,6 @@ public:
     template <class Now>
     uint16_t request(const Now& now) {
         ++sequenceId_;
-        t4Ns_ = 0;
         waitingForResponse_ = true;
         waitingForFollowUp_ = false;
         t1Ns_ = static_cast<int64_t>(now());

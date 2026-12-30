@@ -160,7 +160,7 @@ void PTPMaster::stop() {
 }
 
 // ============================================================================
-// Sockets — same setup as PTPSlave::createSockets(), both sides of the
+// Sockets — same setup as PTPSlaveSockets::open(), both sides of the
 // same multicast group and ports (IEEE 1588-2008 §13.1)
 // ============================================================================
 

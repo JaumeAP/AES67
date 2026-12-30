@@ -170,7 +170,7 @@ void PTPSlave::stop() {
     running_.store(false, std::memory_order_release);
 
     // Join first, close after. Closing here to unblock recv() was a data
-    // race on eventSocket_ and generalSocket_ -- plain ints written by this
+    // race on the two descriptors of sockets_ -- plain ints written by this
     // thread while receiveThread() read them to build its fd_set
     // (ThreadSanitizer, TestPTPClock) -- and worse than a race in principle:
     // a descriptor closed while another thread is about to select() on it can
@@ -915,7 +915,7 @@ void PTPSlave::calculateOffset(const PTPSyncTimes& sync) {
 
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
-    // end to end, completePdelay() peer to peer. Zero until one has. Taking it
+    // end to end, handlePdelayResp() and handlePdelayRespFollowUp() peer to peer. Zero until one has. Taking it
     // off fits in 64 bits as well: it is a second at most, and the times a
     // message may carry end six hundred million seconds before the bits do.
     const int64_t offset =

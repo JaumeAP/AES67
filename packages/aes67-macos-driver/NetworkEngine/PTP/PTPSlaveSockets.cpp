@@ -56,7 +56,7 @@ bool PTPSlaveSockets::open(const PTPSlaveConfig& config, std::ostream& errorsOut
     int timestampOn = 1;
     setsockopt(eventSocket_, SOL_SOCKET, SO_TIMESTAMP, &timestampOn, sizeof(timestampOn));
 
-    // Set receive timeout to allow periodic check of running_ flag
+    // Set receive timeout to allow the caller to stop its loop
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = 250000; // 250ms

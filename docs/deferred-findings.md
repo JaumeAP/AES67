@@ -721,8 +721,8 @@ changes, and a reference that does nothing in place of a null pointer.
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a
   daemon has measured since. `PTPMaster::start` has a copy of how the slave says
-  it once (`startFailed_`, and a stream that writes nowhere): let `createSockets`
-  of both give the reason back, and one shared helper log it.
+  it once (`startFailed_`, and a stream that writes nowhere): let
+  `PTPSlaveSockets::open` and `PTPMaster::createSockets` give the reason back, and one shared helper log it.
 - The comment on `PTPDInterface` in its header says that a change of source needs
   a daemon that locks or loses its lock; one that goes silent changes it too, and
   a slave waits two seconds at the start if there is a socket.
