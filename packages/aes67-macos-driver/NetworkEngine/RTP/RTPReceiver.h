@@ -10,7 +10,6 @@
 #include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "SimpleRTP.h"
 #include "NetworkEngine/RTP/LockFreeCircularJitterBuffer.h"
-#include "NetworkEngine/RTP/PCMPlayout.h"
 #include "NetworkEngine/RTP/PlayoutSchedule.h"
 #include "NetworkEngine/RTP/RingGuard.h"
 #include "NetworkEngine/RTP/SequenceTracker.h"
@@ -195,7 +194,7 @@ private:
 
     // The rings this stream writes to and what keeps them off their ends. The
     // consume thread's alone while it runs.
-    std::vector<size_t> writtenChannels_;
+    std::vector<ChannelRoute> carried_;
     RTP::RingGuard ringGuard_;
     std::vector<float> silence_;
 

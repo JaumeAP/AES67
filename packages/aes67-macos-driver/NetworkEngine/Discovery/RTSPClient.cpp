@@ -7,11 +7,14 @@
 
 #include "RTSPClient.h"
 #include "NetworkEngine/Discovery/URLAuthority.h"
+#include "Ravenna/HTTPClient.h"  // toLower
 #include <unistd.h>
 #include <iostream>
 #include <sstream>
 
 namespace AES67 {
+
+namespace RtspCodec = Ravenna::RtspCodec;
 
 namespace {
 const std::string kScheme = "rtsp://";
@@ -36,7 +39,7 @@ RTSPClient::RTSPClient(const std::string& url)
     // daemon's convention, and a request line cannot carry the space. Nor can
     // it carry a host's bytes above 0x7F (RFC 3986 sec 3.2.2). What is already
     // encoded stays as it is.
-    url_ = RTSPCodec::encodeURL(url_);
+    url_ = RtspCodec::encodeURL(url_);
 }
 
 //
@@ -152,17 +155,16 @@ bool RTSPClient::teardown(const std::string& path) {
 std::optional<RTSPResponse> RTSPClient::sendRequest(
     const std::string& method,
     const std::string& path,
-    const std::map<std::string, std::string>& headers,
-    const std::string& body)
+    const std::map<std::string, std::string>& headers)
 {
     if (socket_ < 0) {
         return std::nullopt;
     }
 
     // Use full URL for DESCRIBE, path for others
-    const std::string uri = method == "DESCRIBE" ? url_ : RTSPCodec::encodeURL(path);
+    const std::string uri = method == "DESCRIBE" ? url_ : RtspCodec::encodeURL(path);
     const std::string requestStr =
-        RTSPCodec::buildRequest(method, uri, cseq_++, userAgent_, headers, body);
+        RtspCodec::buildRequest(method, uri, cseq_++, userAgent_, headers);
 
     // Send request
     if (!sendBefore(deadline_, socket_, requestStr.data(), requestStr.size())) {
@@ -177,7 +179,7 @@ std::optional<RTSPResponse> RTSPClient::sendRequest(
     }
 
     // Parse response
-    auto response = RTSPCodec::parseResponse(*responseStr);
+    auto response = RtspCodec::parseResponse(*responseStr);
     if (response) {
         lastResponse_ = *response;
     }
@@ -256,28 +258,20 @@ std::optional<std::string> RTSPClient::readResponse() {
 
     std::string response;
     char buffer[4096];
-    ssize_t bytesRead;
 
-    // Read until we get end of headers (an empty line)
-    size_t bodyAt = std::string::npos;
-    while (bodyAt == std::string::npos) {
-        bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer));
-        if (bytesRead <= 0) {
-            return std::nullopt;
-        }
-        response.append(buffer, static_cast<size_t>(bytesRead));
-        bodyAt = Ravenna::endOfHeaders(response);
-    }
-
-    // Read as much of a body as they state
-    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(response);
-    if (!RTSPCodec::isReadable(framing)) return std::nullopt;
-    while (response.size() - bodyAt < framing.length) {
-        bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer));
+    // Read to the end of the headers, and then as much of a body as they state
+    size_t wholeSize = std::string::npos;  // until the headers have ended
+    while (response.size() < wholeSize) {
+        const ssize_t bytesRead = receiveBefore(deadline_, socket_, buffer, sizeof(buffer));
         if (bytesRead <= 0) {
             return std::nullopt;  // part of a description can read as one
         }
         response.append(buffer, static_cast<size_t>(bytesRead));
+        if (wholeSize == std::string::npos) {
+            const RtspCodec::Expected expected = RtspCodec::expected(response);
+            if (expected.refused) return std::nullopt;
+            wholeSize = expected.size;
+        }
     }
 
     return response;

@@ -13,7 +13,7 @@
 // unescaped space splits the RTSP request line into extra fields, which the
 // daemon's own request parser answers with 400 Bad Request rather than the
 // description that was asked for. Fixed alongside this suite
-// (RTSPCodec::encodeURL); regression-pinned in the round trip
+// (Ravenna::RtspCodec::encodeURL); regression-pinned in the round trip
 // below, which is exactly the shape that broke.
 //
 
@@ -24,6 +24,7 @@
 
 #include "NetworkEngine/Discovery/RTSPClient.h"
 #include "NetworkEngine/Discovery/RTSPServer.h"
+#include "Ravenna/RtspCodec.h"
 #include "support/DaemonRtsp.h"
 
 #include <arpa/inet.h>
@@ -171,26 +172,26 @@ TEST_CASE("A path this driver's RTSPServer does not have is a DESCRIBE the daemo
 
 TEST_CASE("This driver's RTSPClient parses the daemon's exact response shapes") {
     SUBCASE("a 200 with the SDP body") {
-        const auto parsed = RTSPCodec::parseResponse(daemonDescribeOkResponse(9, kSDP));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonDescribeOkResponse(9, kSDP));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 200);
         CHECK(parsed->isSuccess());
         CHECK(parsed->body == kSDP);
     }
     SUBCASE("a 404 with no body") {
-        const auto parsed = RTSPCodec::parseResponse(daemonErrorResponse(404, "Not found", 9));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(404, "Not found", 9));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 404);
         CHECK_FALSE(parsed->isSuccess());
     }
     SUBCASE("a 400 sent before a CSeq was ever read, so it carries none") {
-        const auto parsed = RTSPCodec::parseResponse(daemonErrorResponse(400, "Bad Request", -1));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(400, "Bad Request", -1));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 400);
         CHECK(parsed->headers.find("CSeq") == parsed->headers.end());
     }
     SUBCASE("a 405 for a method the daemon does not serve") {
-        const auto parsed = RTSPCodec::parseResponse(daemonErrorResponse(405, "Method Not Allowed", 3));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(405, "Method Not Allowed", 3));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 405);
         CHECK_FALSE(parsed->isSuccess());

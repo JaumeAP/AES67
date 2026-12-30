@@ -25,6 +25,15 @@
 
 namespace AES67 {
 
+/// Frames one packet may carry, and the one bound every packet buffer is sized
+/// from. 512 frames is 10.6 ms at 48 kHz, an order of magnitude above the 1 ms
+/// AES67 asks for, so a packet above it is malformed rather than merely large.
+/// It used to be stated twice — 512 where a packet was decoded, 4096 where the
+/// result was de-interleaved — which left the de-interleave buffer eight times
+/// the size anything could reach and the two free to drift apart (2026-09-04
+/// audit).
+inline constexpr size_t kMaxFramesPerPacket = 512;
+
 /// Interleaved float [-1,1] -> L16 big-endian. `payload` must hold
 /// totalSamples*2 bytes. totalSamples = frames * channels.
 void encodeL16BE(const float* audio, size_t totalSamples, uint8_t* payload);

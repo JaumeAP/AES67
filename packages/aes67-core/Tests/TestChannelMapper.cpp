@@ -578,17 +578,21 @@ TEST_CASE("mappingFitsDevice still checks every route by itself") {
     CHECK_FALSE(mappingFitsDevice(streamOutOfRange, /*streamChannelCount=*/2));
 }
 
-TEST_CASE("carriedDeviceChannels names what a stream writes, and nothing that is not there") {
-    using Channels = std::vector<size_t>;
+TEST_CASE("carriedRoutes names what a stream writes, and nothing that is not there") {
+    using Routes = std::vector<ChannelRoute>;
     ChannelMapping block;
     block.deviceChannelStart = 126;
     block.deviceChannelCount = 1;   // the stream's own width counts
-    CHECK(carriedDeviceChannels(block, 2) == Channels{126, 127});
-    CHECK(carriedDeviceChannels(block, 3).empty());
+    CHECK(carriedRoutes(block, 2) == Routes{{0, 126}, {1, 127}});
+    CHECK(carriedRoutes(block, 3).empty());
 
     ChannelMapping routed = block;
-    routed.routes = {{0, 9}, {1, 5}, {0, 128}, {2, 7}};
-    CHECK(carriedDeviceChannels(routed, 2) == Channels{9, 5});
+    routed.routes = {{1, 5}, {0, 9}, {0, 128}, {2, 7}, {1, 127}, {0, 3}};
+    // In stream order, and as listed within one stream channel.
+    CHECK(carriedRoutes(routed, 2) == Routes{{0, 9}, {0, 3}, {1, 5}, {1, 127}});
+
+    routed.routes = {{2, 7}, {0, 128}};
+    CHECK(carriedRoutes(routed, 2).empty());
 }
 
 TEST_CASE("deviceChannelsRead names one source for each channel, or none") {

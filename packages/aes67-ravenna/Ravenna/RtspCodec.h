@@ -1,33 +1,26 @@
 //
-// RTSPCodec.h
-// AES67 macOS Driver
+// RtspCodec.h
+// AES67 RAVENNA session layer
 // The messages of an RTSP client: a request written, a response read
-// (RFC 2326). Text in and text out; the socket is RTSPClient's.
+// (RFC 2326). Text in and text out; the socket is the caller's.
 //
 // The server's half, a request read and a response written, is
-// aes67-ravenna's Ravenna/RtspMessages.h.
+// RtspMessages.h.
 //
-
 #pragma once
 
-#include "Ravenna/HTTPClient.h"  // toLower
-#include "Ravenna/HttpRequest.h"
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
 
-namespace AES67 {
+namespace AES67::Ravenna {
 
-//
-// RTSP Response
-//
 struct RTSPResponse {
     /// Header names compare without regard to case (RFC 2326 sec 4.2): a
     /// server that writes "content-length" has said how long its body is.
     struct HeaderNameLess {
-        bool operator()(const std::string& a, const std::string& b) const {
-            return toLower(a) < toLower(b);
-        }
+        bool operator()(const std::string& a, const std::string& b) const;
     };
 
     int statusCode{0};
@@ -38,31 +31,37 @@ struct RTSPResponse {
     bool isSuccess() const { return statusCode >= 200 && statusCode < 300; }
 };
 
-namespace RTSPCodec {
+namespace RtspCodec {
 
 /// A URL as a request line can carry it: blanks, controls, bytes above 0x7E,
 /// '+', apostrophe, comma and semicolon percent-encoded. What is already
 /// encoded stays as it is.
 std::string encodeURL(const std::string& url);
 
-/// A whole request. The URI goes out as given, so it is encoded already. A
-/// body that is not empty is announced as SDP, with its length.
+/// A whole request, without a body. The URI goes out as given, so it is
+/// encoded already.
 std::string buildRequest(const std::string& method,
                          const std::string& uri,
                          int cseq,
                          const std::string& userAgent,
-                         const std::map<std::string, std::string>& headers = {},
-                         const std::string& body = "");
+                         const std::map<std::string, std::string>& headers = {});
 
-/// Whether the body is one this reads: of a length that is one number and not
-/// over a megabyte, or of none.
-bool isReadable(const Ravenna::BodyFraming& framing);
+/// What the text of an answer so far says about the whole of it.
+struct Expected {
+    /// Its body is not one this reads: in a transfer coding, or of a length
+    /// that is not one number or is over a megabyte.
+    bool refused{false};
+    /// The bytes the text has to reach to be whole; npos while the headers
+    /// have not ended. An answer that states no length is whole at their end.
+    size_t size{std::string::npos};
+};
+Expected expected(const std::string& text);
 
 /// Parse an RTSP response: status line, headers, and a body bounded by
 /// Content-Length. Nothing for a response without a status line, nor for one
-/// whose body is not readable.
+/// that expected() refuses.
 std::optional<RTSPResponse> parseResponse(const std::string& response);
 
-} // namespace RTSPCodec
+} // namespace RtspCodec
 
-} // namespace AES67
+} // namespace AES67::Ravenna

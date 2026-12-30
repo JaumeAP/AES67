@@ -64,6 +64,7 @@ add_library(aes67_ravenna
     Ravenna/NmosRoot.cpp
     Ravenna/RegistrationClient.cpp
     Ravenna/RegistryBrowser.cpp
+    Ravenna/RtspCodec.cpp
     Ravenna/RtspMessages.cpp
     Ravenna/RtspServer.cpp
     Ravenna/SessionCatalogue.cpp
@@ -108,7 +109,7 @@ if(AES67_RAVENNA_TOOLS_AND_TESTS)
             # vectors and links nothing from it: the comparison is against what
             # that project's own suite says the bytes mean, not against its
             # code, so this package keeps its dependency count at zero.
-            foreach(suite RtspMessages DnsSd SessionCatalogue Json ConnectionApi ReceiverRouting
+            foreach(suite RtspMessages RtspCodec DnsSd SessionCatalogue Json ConnectionApi ReceiverRouting
                      ChannelMappingApi NmosRoot NodeApi HTTPClient RavennaKitParity RegistryBrowser
                      ListenSocket SocketDeadline HttpRequest)
                 add_executable(Test${suite} Tests/Test${suite}.cpp)

@@ -8,14 +8,15 @@
 
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
-#include "NetworkEngine/Discovery/RTSPCodec.h"
-#include "Ravenna/HTTPClient.h"
+#include "Ravenna/RtspCodec.h"
 #include "Ravenna/SocketDeadline.h"
 #include <string>
 #include <optional>
 #include <map>
 
 namespace AES67 {
+
+using Ravenna::RTSPResponse;
 
 //
 // RTSP Client
@@ -83,7 +84,7 @@ public:
     // Parsing, exposed for test
     //
     // Takes text and gives back a result, touches no member and opens no
-    // socket. The messages themselves are RTSPCodec's.
+    // socket. The messages themselves are Ravenna::RtspCodec's.
 
     // Split an rtsp:// URL, its scheme in any case, into host, port and path.
     // False for a URL this cannot use -- no host, a port that is not a number
@@ -98,8 +99,7 @@ private:
     std::optional<RTSPResponse> sendRequest(
         const std::string& method,
         const std::string& path,
-        const std::map<std::string, std::string>& headers = {},
-        const std::string& body = ""
+        const std::map<std::string, std::string>& headers = {}
     );
 
     // Connect to server, if not connected yet. Every request begins with it, so

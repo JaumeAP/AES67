@@ -3,7 +3,8 @@
 // AES67 macOS Driver
 //
 // The half of the RTSP client that reads a URL somebody else wrote. The
-// messages are RTSPCodec's, and TestRTSPCodec pins those.
+// messages are Ravenna::RtspCodec's, and aes67-ravenna's TestRtspCodec pins
+// those.
 //
 // It was at zero coverage until 2026-09-04, and it has already produced a
 // defect -- a std::stoi on a port that is not a number -- which inside

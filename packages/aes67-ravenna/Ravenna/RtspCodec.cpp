@@ -1,19 +1,34 @@
 //
-// RTSPCodec.cpp
-// AES67 macOS Driver
+// RtspCodec.cpp
+// AES67 RAVENNA session layer
 // The messages of an RTSP client (RFC 2326)
 //
+#include "Ravenna/RtspCodec.h"
 
-#include "RTSPCodec.h"
+#include "Ravenna/ApiReplies.h"
+#include "Ravenna/HttpRequest.h"
+
 #include <cstdio>
 #include <sstream>
 
-namespace AES67::RTSPCodec {
+namespace AES67::Ravenna {
+
+bool RTSPResponse::HeaderNameLess::operator()(const std::string& a, const std::string& b) const {
+    return lowered(a) < lowered(b);
+}
+
+namespace RtspCodec {
 
 namespace {
 // Bounded because the length arrives from an unauthenticated server: an SDP
 // answer is bytes, not megabytes.
 constexpr size_t kMaxRTSPBodyBytes = 1 << 20; // 1 MiB
+
+bool isReadable(const BodyFraming& framing) {
+    using Kind = BodyFraming::Kind;
+    return framing.kind == Kind::NotStated ||
+           (framing.kind == Kind::Length && framing.length <= kMaxRTSPBodyBytes);
+}
 } // namespace
 
 // The escaping a DESCRIBE/SETUP/PLAY/PAUSE/TEARDOWN request line applies to
@@ -56,8 +71,7 @@ std::string buildRequest(const std::string& method,
                          const std::string& uri,
                          int cseq,
                          const std::string& userAgent,
-                         const std::map<std::string, std::string>& headers,
-                         const std::string& body)
+                         const std::map<std::string, std::string>& headers)
 {
     std::ostringstream request;
     request << method << " " << uri << " RTSP/1.0\r\n";
@@ -69,22 +83,17 @@ std::string buildRequest(const std::string& method,
         request << key << ": " << value << "\r\n";
     }
 
-    // Add content length if body present
-    if (!body.empty()) {
-        request << "Content-Length: " << body.length() << "\r\n";
-        request << "Content-Type: application/sdp\r\n";
-    }
-
     request << "\r\n";
-    request << body;
 
     return request.str();
 }
 
-bool isReadable(const Ravenna::BodyFraming& framing) {
-    using Kind = Ravenna::BodyFraming::Kind;
-    return framing.kind == Kind::NotStated ||
-           (framing.kind == Kind::Length && framing.length <= kMaxRTSPBodyBytes);
+Expected expected(const std::string& text) {
+    const size_t bodyAt = endOfHeaders(text);
+    if (bodyAt == std::string::npos) return {};
+    const BodyFraming framing = bodyFraming(text);
+    if (!isReadable(framing)) return {true};
+    return {false, bodyAt + framing.length};
 }
 
 std::optional<RTSPResponse> parseResponse(const std::string& responseStr) {
@@ -123,26 +132,19 @@ std::optional<RTSPResponse> parseResponse(const std::string& responseStr) {
 
         size_t colon = line.find(':');
         if (colon != std::string::npos) {
-            std::string key = line.substr(0, colon);
-            std::string value = line.substr(colon + 1);
-
-            // Trim leading/trailing whitespace from value
-            size_t start = value.find_first_not_of(" \t");
-            size_t end = value.find_last_not_of(" \t");
-            if (start != std::string::npos) {
-                value = value.substr(start, end - start + 1);
-            }
-
-            response.headers[key] = value;
+            const std::string value = line.substr(colon + 1);
+            // A value of nothing but blanks is kept as it came.
+            const std::string bare = trimmed(value);
+            response.headers[line.substr(0, colon)] = bare.empty() ? value : bare;
         }
     }
 
     // The body: as long as it says, or all there is
-    const Ravenna::BodyFraming framing = Ravenna::bodyFraming(responseStr);
+    const BodyFraming framing = bodyFraming(responseStr);
     if (!isReadable(framing)) return std::nullopt;
-    const size_t bodyAt = Ravenna::endOfHeaders(responseStr);
+    const size_t bodyAt = endOfHeaders(responseStr);
     if (bodyAt != std::string::npos) {
-        response.body = framing.kind == Ravenna::BodyFraming::Kind::Length
+        response.body = framing.kind == BodyFraming::Kind::Length
                             ? responseStr.substr(bodyAt, framing.length)
                             : responseStr.substr(bodyAt);
     }
@@ -150,4 +152,6 @@ std::optional<RTSPResponse> parseResponse(const std::string& responseStr) {
     return response;
 }
 
-} // namespace AES67::RTSPCodec
+} // namespace RtspCodec
+
+} // namespace AES67::Ravenna

@@ -17,105 +17,57 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace AES67 {
 
-/// Frames one packet may carry, and the one bound every buffer here is sized
-/// from. 512 frames is 10.6 ms at 48 kHz, an order of magnitude above the 1 ms
-/// AES67 asks for, so a packet above it is malformed rather than merely large.
-/// It used to be stated twice — 512 where a packet was decoded, 4096 where the
-/// result was de-interleaved — which left the de-interleave buffer eight times
-/// the size anything could reach and the two free to drift apart (2026-09-04
-/// audit).
-inline constexpr size_t kMaxFramesPerPacket = 512;
-
-/// Decodes a big-endian "L16" or "L24" payload into `audio`, which must hold
-/// kMaxFramesPerPacket * channels floats. Returns the whole frames decoded;
-/// bytes past the last whole frame are left out. Zero, with `audio` untouched,
-/// for another encoding, no channels, less than a frame or more than
-/// kMaxFramesPerPacket of them.
+/// Decodes a big-endian "L16" or "L24" payload into `audio`. Returns the whole
+/// frames decoded; bytes past the last whole frame are left out. Zero, with
+/// `audio` untouched, for another encoding, no channels, less than a frame,
+/// more than kMaxFramesPerPacket of them or more samples than `audio` holds.
 inline size_t decodePayload(const std::string& encoding, const uint8_t* payload,
-                            size_t payloadSize, size_t channels, float* audio) {
+                            size_t payloadSize, size_t channels, std::span<float> audio) {
     const bool isL16 = encoding == "L16";
     if ((!isL16 && encoding != "L24") || channels == 0) return 0;
 
     const size_t bytesPerSample = isL16 ? 2 : 3;
     const size_t frames = payloadSize / (bytesPerSample * channels);
     if (frames == 0 || frames > kMaxFramesPerPacket) return 0;
+    if (frames * channels > audio.size()) return 0;
 
     // frames is derived from payloadSize, so the samples are all there.
     if (isL16) {
-        decodeL16BE(payload, frames * channels, audio);
+        decodeL16BE(payload, frames * channels, audio.data());
     } else {
-        decodeL24BE(payload, frames * channels, audio);
+        decodeL24BE(payload, frames * channels, audio.data());
     }
     return frames;
 }
 
 /// Writes a block of `channels` interleaved stream channels to the device
-/// channels `mapping` gives them.
-///
-/// `makeRoom(frames)` is asked once, after the block has been found writable
-/// and before anything is written; false leaves the block out.
-template <typename MakeRoom>
-void playToDevice(const float* interleavedAudio, size_t frames, size_t channels,
-                  const ChannelMapping& mapping,
-                  std::array<SPSCRingBuffer<float>, 128>& deviceChannels,
-                  MakeRoom&& makeRoom) {
-    // Validate the block, when the block is what this takes. A routed mapping
-    // is checked route by route below, because its channels are not a range.
-    if (mapping.routes.empty()) {
-        if (mapping.deviceChannelStart + channels > deviceChannels.size()) {
-            return; // Mapping out of range
-        }
-    }
-
+/// channels `routes` gives them. The routes are carriedRoutes() of the stream's
+/// mapping and width: each names channels that exist, in stream-channel order.
+/// A block of more than kMaxFramesPerPacket frames is left out.
+inline void playToDevice(
+    const float* interleavedAudio, size_t frames, size_t channels,
+    const std::vector<ChannelRoute>& routes,
+    std::array<SPSCRingBuffer<float>, StreamChannelMapper::kMaxDeviceChannels>& deviceChannels) {
     // The stack buffer below is sized by the same bound the decoder enforces.
-    if (frames > kMaxFramesPerPacket) {
-        return;
-    }
-
-    if (!makeRoom(frames)) return;
+    if (frames > kMaxFramesPerPacket) return;
 
     float channelBuffer[kMaxFramesPerPacket];
+    size_t inBuffer = channels; // none yet
 
-    // Write each stream channel to its mapped device channel
-    // This de-interleaves: [ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]
-    //                   → deviceChannels[0]: [ch0_f0, ch0_f1, ...]
-    //                   → deviceChannels[1]: [ch1_f0, ch1_f1, ...]
-
-    // The samples are passed rather than captured: what this writes has to
-    // have been deinterleaved first, and saying so in the signature is the
-    // only place that dependency is visible.
-    const auto writeTo = [&](size_t deviceChannel, const float* samples) {
-        if (deviceChannel >= deviceChannels.size()) return;
-        deviceChannels[deviceChannel].write(samples, frames);
-    };
-
-    for (size_t streamChannel = 0; streamChannel < channels; ++streamChannel) {
-        if (mapping.routes.empty()) {
-            // Extract this channel from the interleaved stream (deinterleave).
-            deinterleaveChannel(interleavedAudio, channelBuffer, frames,
-                                channels, streamChannel);
-            writeTo(mapping.deviceChannelStart + streamChannel, channelBuffer);
-            continue;
-        }
-
+    for (const ChannelRoute& route : routes) {
         // Deinterleaved once, however many device channels this one feeds:
         // that is the expensive half, and each of them wants the same buffer.
-        // A stream channel with no route is not carried, and is not
-        // deinterleaved either.
-        bool deinterleaved = false;
-        for (const ChannelRoute& route : mapping.routes) {
-            if (route.streamChannel != streamChannel) continue;
-            if (!deinterleaved) {
-                deinterleaveChannel(interleavedAudio, channelBuffer, frames,
-                                    channels, streamChannel);
-                deinterleaved = true;
-            }
-            writeTo(route.deviceChannel, channelBuffer);
+        if (route.streamChannel != inBuffer) {
+            inBuffer = route.streamChannel;
+            deinterleaveChannel(interleavedAudio, channelBuffer, frames, channels, inBuffer);
         }
+        deviceChannels[route.deviceChannel].write(channelBuffer, frames);
     }
 }
 

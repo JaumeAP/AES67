@@ -6,6 +6,7 @@
 
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
+#include "PCMPlayout.h"
 #include "Driver/DebugLog.h"
 #include "NetworkEngine/SelectWait.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
@@ -403,7 +404,7 @@ void RTPReceiver::consumeLoop() {
             } else {
                 const size_t frames = decodePayload(sdp_.encoding, jitterReadBuffer_,
                                                     outputLength, sdp_.numChannels,
-                                                    audioBuffer_.data());
+                                                    audioBuffer_);
                 if (frames > 0) mapChannelsToDevice(audioBuffer_.data(), frames);
             }
         }
@@ -515,10 +516,10 @@ void RTPReceiver::writeSilence() {
 }
 
 void RTPReceiver::prepareRings() {
-    writtenChannels_ = carriedDeviceChannels(mapping_, sdp_.numChannels);
+    carried_ = carriedRoutes(mapping_, sdp_.numChannels);
 
     size_t capacity = 0;
-    if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();
+    if (!carried_.empty()) capacity = deviceChannels_[carried_.front().deviceChannel].capacity();
     ringGuard_ = RTP::RingGuard(capacity);
     silence_.assign(capacity, 0.0f);
 }
@@ -527,24 +528,26 @@ bool RTPReceiver::makeRoom(size_t frameCount) {
     // The fullest channel: the device reads them one after the other, and
     // until it has read the last one the read is not over.
     size_t level = 0;
-    for (const size_t channel : writtenChannels_) {
-        level = std::max(level, deviceChannels_[channel].available());
+    for (const ChannelRoute& route : carried_) {
+        level = std::max(level, deviceChannels_[route.deviceChannel].available());
     }
 
     const RTP::RingGuard::Step step = ringGuard_.next(level, frameCount);
     if (step.underrun) stats_.underruns.fetch_add(1, std::memory_order_relaxed);
     if (step.overrun) stats_.overruns.fetch_add(1, std::memory_order_relaxed);
     if (step.silence > 0) {
-        for (const size_t channel : writtenChannels_) {
-            deviceChannels_[channel].write(silence_.data(), step.silence);
+        for (const ChannelRoute& route : carried_) {
+            deviceChannels_[route.deviceChannel].write(silence_.data(), step.silence);
         }
     }
     return !step.drop;
 }
 
 void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t frameCount) {
-    playToDevice(interleavedAudio, frameCount, sdp_.numChannels, mapping_, deviceChannels_,
-                 [this](size_t frames) { return makeRoom(frames); });
+    // A stream that carries nothing has no ring to make room in.
+    if (carried_.empty()) return;
+    if (!makeRoom(frameCount)) return;
+    playToDevice(interleavedAudio, frameCount, sdp_.numChannels, carried_, deviceChannels_);
 }
 
 void RTPReceiver::updateStats(const RTP::SequenceTracker::Result& place, size_t payloadSize) {

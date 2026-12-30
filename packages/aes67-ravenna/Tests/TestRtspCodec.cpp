@@ -1,9 +1,9 @@
 //
-// TestRTSPCodec.cpp
-// AES67 macOS Driver
+// TestRtspCodec.cpp
+// AES67 RAVENNA session layer
 //
-// The RTSP messages of the client, without a socket: the request it writes and
-// the response a server sends back. A response comes from a server this driver
+// The RTSP messages of a client, without a socket: the request it writes and
+// the response a server sends back. A response comes from a server this code
 // did not write -- a Content-Length taken at its word is std::terminate for the
 // whole audio daemon -- so much of what follows is about what is refused.
 //
@@ -11,15 +11,15 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
-#include "NetworkEngine/Discovery/RTSPCodec.h"
+#include "Ravenna/RtspCodec.h"
 
 #include <string>
 
-using namespace AES67;
+using namespace AES67::Ravenna;
 
 TEST_CASE("A request is a request line, CSeq, User-Agent, headers and an empty line") {
     // RFC 2326 sec 6 and 12.
-    CHECK(RTSPCodec::buildRequest("DESCRIBE", "rtsp://h:554/x", 1, "Agent/1.0",
+    CHECK(RtspCodec::buildRequest("DESCRIBE", "rtsp://h:554/x", 1, "Agent/1.0",
                                   {{"Accept", "application/sdp"}}) ==
           "DESCRIBE rtsp://h:554/x RTSP/1.0\r\n"
           "CSeq: 1\r\n"
@@ -27,42 +27,30 @@ TEST_CASE("A request is a request line, CSeq, User-Agent, headers and an empty l
           "Accept: application/sdp\r\n"
           "\r\n");
 
-    // No headers of its own and no body: nothing is announced.
-    CHECK(RTSPCodec::buildRequest("TEARDOWN", "/x", 9, "A") ==
+    // No headers of its own: nothing but the two every request has.
+    CHECK(RtspCodec::buildRequest("TEARDOWN", "/x", 9, "A") ==
           "TEARDOWN /x RTSP/1.0\r\nCSeq: 9\r\nUser-Agent: A\r\n\r\n");
-}
-
-TEST_CASE("A request with a body says how long it is and that it is SDP") {
-    CHECK(RTSPCodec::buildRequest("ANNOUNCE", "/x", 2, "A", {{"Session", "77"}}, "v=0\r\n") ==
-          "ANNOUNCE /x RTSP/1.0\r\n"
-          "CSeq: 2\r\n"
-          "User-Agent: A\r\n"
-          "Session: 77\r\n"
-          "Content-Length: 5\r\n"
-          "Content-Type: application/sdp\r\n"
-          "\r\n"
-          "v=0\r\n");
 }
 
 TEST_CASE("A request URI is written as given") {
     // Encoding is encodeURL's; doing it twice is not this function's business.
-    CHECK(RTSPCodec::buildRequest("PLAY", "/a b", 1, "A").rfind("PLAY /a b RTSP/1.0\r\n", 0) == 0);
+    CHECK(RtspCodec::buildRequest("PLAY", "/a b", 1, "A").rfind("PLAY /a b RTSP/1.0\r\n", 0) == 0);
 }
 
 TEST_CASE("A URL is escaped where a request line cannot carry it") {
-    CHECK(RTSPCodec::encodeURL("rtsp://h:554/by-name/Studio Mic") ==
+    CHECK(RtspCodec::encodeURL("rtsp://h:554/by-name/Studio Mic") ==
           "rtsp://h:554/by-name/Studio%20Mic");
-    CHECK(RTSPCodec::encodeURL("+',;") == "%2B%27%2C%3B");
-    CHECK(RTSPCodec::encodeURL("\r\n\t\x7F\xC3\xBC") == "%0D%0A%09%7F%C3%BC");
-    CHECK(RTSPCodec::encodeURL(std::string("\0", 1)) == "%00");
+    CHECK(RtspCodec::encodeURL("+',;") == "%2B%27%2C%3B");
+    CHECK(RtspCodec::encodeURL("\r\n\t\x7F\xC3\xBC") == "%0D%0A%09%7F%C3%BC");
+    CHECK(RtspCodec::encodeURL(std::string("\0", 1)) == "%00");
 
     // What a path is made of, and what is encoded already, stay.
-    CHECK(RTSPCodec::encodeURL("/a-b_c.d~e:f%20g") == "/a-b_c.d~e:f%20g");
+    CHECK(RtspCodec::encodeURL("/a-b_c.d~e:f%20g") == "/a-b_c.d~e:f%20g");
 }
 
 TEST_CASE("Header names are found whatever their case") {
     // RFC 2326 sec 4.2: "Field names are case-insensitive".
-    const auto response = RTSPCodec::parseResponse(
+    const auto response = RtspCodec::parseResponse(
         "RTSP/1.0 200 OK\r\ncseq: 3\r\nCONTENT-LENGTH: 5\r\nsession: 77\r\n\r\nv=0\r\ntrailing");
     REQUIRE(response.has_value());
     // The body stops where the length says, so the length was found.
@@ -82,7 +70,7 @@ TEST_CASE("A response is a status, headers and a body") {
         "\r\n"
         "v=0\r\ns=Studio\r\n";
 
-    const auto response = RTSPCodec::parseResponse(text);
+    const auto response = RtspCodec::parseResponse(text);
     REQUIRE(response.has_value());
     CHECK(response->statusCode == 200);
     CHECK(response->statusMessage == "OK");
@@ -93,7 +81,7 @@ TEST_CASE("A response is a status, headers and a body") {
 }
 
 TEST_CASE("A failure status is read as one") {
-    const auto notFound = RTSPCodec::parseResponse(
+    const auto notFound = RtspCodec::parseResponse(
         "RTSP/1.0 404 Not Found\r\nCSeq: 4\r\nContent-Length: 0\r\n\r\n");
     REQUIRE(notFound.has_value());
     CHECK(notFound->statusCode == 404);
@@ -101,7 +89,7 @@ TEST_CASE("A failure status is read as one") {
     CHECK(notFound->body.empty());
 
     const auto unimplemented =
-        RTSPCodec::parseResponse("RTSP/1.0 501 Not Implemented\r\nCSeq: 5\r\n\r\n");
+        RtspCodec::parseResponse("RTSP/1.0 501 Not Implemented\r\nCSeq: 5\r\n\r\n");
     REQUIRE(unimplemented.has_value());
     CHECK(unimplemented->statusCode == 501);
     CHECK_FALSE(unimplemented->isSuccess());
@@ -115,27 +103,50 @@ TEST_CASE("A response with a Content-Length this will not honour is none") {
     for (const std::string length : {"1073741824", "soon", "-1", "5x", "",
                                      "5\r\nContent-Length: 3", "3\r\nContent-Length: 5"}) {
         CAPTURE(length);
-        CHECK_FALSE(RTSPCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: " + length +
+        CHECK_FALSE(RtspCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: " + length +
                                              "\r\n\r\nv=0\r\n")
                         .has_value());
     }
-    const auto twice = RTSPCodec::parseResponse(
+    const auto twice = RtspCodec::parseResponse(
         "RTSP/1.0 200 OK\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nv=0\r\nmore");
     REQUIRE(twice.has_value());
     CHECK(twice->body == "v=0\r\n");
 }
 
 TEST_CASE("A body is readable up to a megabyte and no further") {
-    CHECK(RTSPCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 1048576\r\n\r\n")
+    CHECK(RtspCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 1048576\r\n\r\n")
               .has_value());
-    CHECK_FALSE(RTSPCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 1048577\r\n\r\n")
+    CHECK_FALSE(RtspCodec::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: 1048577\r\n\r\n")
                     .has_value());
+}
+
+TEST_CASE("The text so far says how long the whole answer is, or that it is refused") {
+    const std::string head = "RTSP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n";
+
+    // Without the empty line nothing is known yet.
+    const auto part = RtspCodec::expected(head.substr(0, head.size() - 2));
+    CHECK_FALSE(part.refused);
+    CHECK(part.size == std::string::npos);
+
+    const auto stated = RtspCodec::expected(head + "v=");
+    CHECK_FALSE(stated.refused);
+    CHECK(stated.size == head.size() + 5);
+
+    // No length: whole where the headers end.
+    const std::string bare = "RTSP/1.0 200 OK\r\n\r\n";
+    CHECK(RtspCodec::expected(bare + "more").size == bare.size());
+
+    for (const std::string header : {"Content-Length: 1048577", "Content-Length: soon",
+                                     "Transfer-Encoding: chunked"}) {
+        CAPTURE(header);
+        CHECK(RtspCodec::expected("RTSP/1.0 200 OK\r\n" + header + "\r\n\r\n").refused);
+    }
 }
 
 TEST_CASE("A body shorter than declared is what arrived, not zero padding") {
     // The parser is only handed what the reader took for a whole answer. It
     // adds nothing to one that is not.
-    const auto response = RTSPCodec::parseResponse(
+    const auto response = RtspCodec::parseResponse(
         "RTSP/1.0 200 OK\r\nContent-Length: 64\r\n\r\nv=0\r\n");
     REQUIRE(response.has_value());
     CHECK(response->body == "v=0\r\n");
@@ -143,7 +154,7 @@ TEST_CASE("A body shorter than declared is what arrived, not zero padding") {
 
 TEST_CASE("Without a Content-Length the body is what is left") {
     // Some servers just close the connection instead of counting.
-    const auto response = RTSPCodec::parseResponse(
+    const auto response = RtspCodec::parseResponse(
         "RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\nv=0\r\ns=No Length\r\n");
     REQUIRE(response.has_value());
     CHECK(response->statusCode == 200);
@@ -151,15 +162,17 @@ TEST_CASE("Without a Content-Length the body is what is left") {
 }
 
 TEST_CASE("Header values are trimmed, and a line without a colon is not one") {
-    const auto response = RTSPCodec::parseResponse(
+    const auto response = RtspCodec::parseResponse(
         "RTSP/1.0 200 OK\r\n"
         "CSeq:    7   \r\n"
         "this line has no colon\r\n"
         "Session: 12345678\r\n"
+        "Server:  \r\n"
         "\r\n");
     REQUIRE(response.has_value());
     CHECK(response->headers.at("CSeq") == "7");
     CHECK(response->headers.at("Session") == "12345678");
+    CHECK(response->headers.at("Server") == "  ");
     CHECK(response->headers.count("this line has no colon") == 0);
 }
 
@@ -167,5 +180,5 @@ TEST_CASE("Nothing where a response goes is nothing, not a zero") {
     // An empty read has to come back as no response at all: a
     // default-constructed one would read as status 0 and be mistaken for a
     // server that answered.
-    CHECK_FALSE(RTSPCodec::parseResponse("").has_value());
+    CHECK_FALSE(RtspCodec::parseResponse("").has_value());
 }
