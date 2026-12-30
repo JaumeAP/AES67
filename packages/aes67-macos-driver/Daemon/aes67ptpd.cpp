@@ -146,7 +146,7 @@ int run(int argc, char** argv) {
             //
             // The field is six bits, so 0..63 -- and -1, which is not a DSCP
             // but the sentinel for "do not mark at all": it is what
-            // PTPSlaveConfig::dscp defaults to and what PTPSlave.cpp:363 and
+            // PTPSlaveConfig::dscp defaults to and what PTPSlaveSockets::open and
             // PTPMaster.cpp:215 test with `>= 0` before setting the option.
             // There is no other way to ask for unmarked on this command line,
             // and std::stoi took it before this range existed.

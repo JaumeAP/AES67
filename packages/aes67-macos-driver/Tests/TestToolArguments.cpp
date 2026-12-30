@@ -226,7 +226,7 @@ TEST_CASE("A Value In Range Is Still Taken") {
 
 TEST_CASE("The PTP daemon still takes the sentinel that means unmarked") {
     // -1 is not a DSCP. It is what PTPSlaveConfig::dscp defaults to and what
-    // PTPSlave.cpp:363 and PTPMaster.cpp:215 test with `>= 0` before marking
+    // PTPSlaveSockets::open and PTPMaster.cpp:215 test with `>= 0` before marking
     // anything, and it is the only way to ask for unmarked on this command
     // line. Bounding the option to the six bits of the field refused it, and
     // a LaunchDaemon plist that passed it stopped starting.
