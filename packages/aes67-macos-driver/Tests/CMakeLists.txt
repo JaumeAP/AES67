@@ -315,7 +315,22 @@ target_compile_features(TestRTCPMonitor PRIVATE cxx_std_17)
 
 # Test: the HTTP client, against a server made of a loopback socket.
 
-# Test: RTSP URL and response parsing, without a server.
+# Test: the RTSP client's messages -- a request written, a response read --
+# without a socket.
+add_executable(TestRTSPCodec
+    TestRTSPCodec.cpp
+)
+
+target_include_directories(TestRTSPCodec PRIVATE
+    ${PROJECT_SOURCE_DIR}
+)
+
+target_link_libraries(TestRTSPCodec PRIVATE aes67_net)
+
+target_link_libraries(TestRTSPCodec PRIVATE doctest_headers)
+target_compile_features(TestRTSPCodec PRIVATE cxx_std_17)
+
+# Test: RTSP URL parsing, without a server.
 add_executable(TestRTSPClient
     TestRTSPClient.cpp
 )
@@ -994,6 +1009,7 @@ add_test(NAME SAPSessionList COMMAND TestSAPSessionList)
 add_test(NAME SAPListenerSocket COMMAND TestSAPListenerSocket)
 add_test(NAME RTCPMonitor COMMAND TestRTCPMonitor)
 add_test(NAME RTSPClient COMMAND TestRTSPClient)
+add_test(NAME RTSPCodec COMMAND TestRTSPCodec)
 add_test(NAME SAPAnnouncer COMMAND TestSAPAnnouncer)
 add_test(NAME NetworkUtils COMMAND TestNetworkUtils)
 add_test(NAME PTPPeerObserver COMMAND TestPTPPeerObserver)
@@ -1072,6 +1088,7 @@ set_tests_properties(SAPSessionList PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SAPListenerSocket PROPERTIES LABELS "network" TIMEOUT 60)
 set_tests_properties(RTCPMonitor PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(RTSPClient PROPERTIES LABELS "unit" TIMEOUT 60)
+set_tests_properties(RTSPCodec PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(SAPAnnouncer PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NetworkUtils PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(PTPPeerObserver PROPERTIES LABELS "unit" TIMEOUT 60)
