@@ -114,4 +114,70 @@ int64_t ptpCorrectionToNanoseconds(int64_t first, int64_t second) {
     return (first >> 16) + (second >> 16) + (fractions >> 16);
 }
 
+namespace {
+
+/// The octets of the common header (sec 13.3.2).
+constexpr size_t kPTPHeaderSize = 34;
+/// versionPTP of IEEE 1588-2008.
+constexpr uint8_t kPTPVersion = 2;
+
+}  // namespace
+
+bool ptpParseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
+    if (data == nullptr || len < kPTPHeaderSize) return false;
+
+    header.transportAndType = data[0];
+    header.versionPTP = data[1] & 0x0F;
+
+    if (header.versionPTP != kPTPVersion) return false;
+
+    header.messageLength = (static_cast<uint16_t>(data[2]) << 8) | data[3];
+    header.domainNumber = data[4];
+    header.reserved1 = data[5];
+    header.flagField = (static_cast<uint16_t>(data[6]) << 8) | data[7];
+
+    header.correctionField = ptpReadCorrectionField(data);
+
+    header.reserved2 = 0;
+    for (int i = 0; i < 4; ++i) {
+        header.reserved2 = (header.reserved2 << 8) | data[16 + i];
+    }
+
+    ptpParsePortIdentity(data, 20, header.sourcePortIdentity);
+
+    header.sequenceId = (static_cast<uint16_t>(data[30]) << 8) | data[31];
+    header.controlField = data[32];
+    header.logMessageInterval = static_cast<int8_t>(data[33]);
+
+    return true;
+}
+
+bool ptpParseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts) {
+    ts.secondsHi = (static_cast<uint16_t>(data[offset]) << 8) |
+                    data[offset + 1];
+    ts.secondsLo = (static_cast<uint32_t>(data[offset + 2]) << 24) |
+                    (static_cast<uint32_t>(data[offset + 3]) << 16) |
+                    (static_cast<uint32_t>(data[offset + 4]) << 8) |
+                    data[offset + 5];
+    ts.nanoseconds = (static_cast<uint32_t>(data[offset + 6]) << 24) |
+                     (static_cast<uint32_t>(data[offset + 7]) << 16) |
+                     (static_cast<uint32_t>(data[offset + 8]) << 8) |
+                     data[offset + 9];
+    // Forty-eight bits of seconds do not fit in 64 bits of nanoseconds, and
+    // the arithmetic downstream is signed. Below 2^33 seconds -- the year
+    // 2242 -- a timestamp plus any two corrections does.
+    return ts.secondsHi < 2;
+}
+
+void ptpParseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id) {
+    for (int i = 0; i < 8; ++i) {
+        id.id[i] = data[offset + i];
+    }
+}
+
+void ptpParsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid) {
+    ptpParseClockIdentity(data, offset, pid.clockIdentity);
+    pid.portNumber = (static_cast<uint16_t>(data[offset + 8]) << 8) | data[offset + 9];
+}
+
 }  // namespace AES67

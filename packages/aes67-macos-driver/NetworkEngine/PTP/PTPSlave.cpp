@@ -775,7 +775,7 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
 
     PTPPortIdentity requestingPort;
-    parsePortIdentity(data, kRequestingPortOffset, requestingPort);
+    ptpParsePortIdentity(data, kRequestingPortOffset, requestingPort);
     if (!(requestingPort == selfPortId_)) return;      // answering someone else
 
     const bool isTwoStep = (header.flagField & kFlagTwoStep) != 0;
@@ -785,7 +785,7 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
         if (!waitingForPdelayResp_) return;
         if (header.sequenceId != pdelayReqSequenceId_) return;
 
-        if (!parseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
+        if (!ptpParseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
         t4_pdelayRespReceiveTimeNs_ = receiveTimeNs;
         pdelayRespCorrectionField_ = header.correctionField;
         pdelayResponder_ = header.sourcePortIdentity;
@@ -804,7 +804,7 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* 
     if (config_.delayMechanism != DelayMechanism::PeerToPeer) return;
 
     PTPPortIdentity requestingPort;
-    parsePortIdentity(data, kRequestingPortOffset, requestingPort);
+    ptpParsePortIdentity(data, kRequestingPortOffset, requestingPort);
     if (!(requestingPort == selfPortId_)) return;
 
     int64_t t3MinusT2 = 0;
@@ -817,7 +817,7 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* 
         if (!(header.sourcePortIdentity == pdelayResponder_)) return;
 
         PTPTimestamp t3;
-        if (!parseTimestamp(data, kTimestampOffset, t3)) return;
+        if (!ptpParseTimestamp(data, kTimestampOffset, t3)) return;
         t3MinusT2 = static_cast<int64_t>(t3.toNanoseconds())
                     - static_cast<int64_t>(t2_pdelayRequestReceipt_.toNanoseconds());
         waitingForPdelayFollowUp_ = false;
@@ -869,65 +869,6 @@ int PTPSlave::logIntervalToMs(int8_t logInterval) const {
     return static_cast<int>(ptpLogIntervalToMilliseconds(logInterval));
 }
 
-bool PTPSlave::parseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
-    if (len < kPTPHeaderSize) return false;
-
-    header.transportAndType = data[0];
-    header.versionPTP = data[1] & 0x0F;
-
-    // Verify PTP version
-    if (header.versionPTP != kPTPVersion) return false;
-
-    header.messageLength = (static_cast<uint16_t>(data[2]) << 8) | data[3];
-    header.domainNumber = data[4];
-    header.reserved1 = data[5];
-    header.flagField = (static_cast<uint16_t>(data[6]) << 8) | data[7];
-
-    // Correction field: 8 bytes, signed, nanoseconds * 2^16
-    header.correctionField = ptpReadCorrectionField(data);
-
-    header.reserved2 = 0;
-    for (int i = 0; i < 4; ++i) {
-        header.reserved2 = (header.reserved2 << 8) | data[16 + i];
-    }
-
-    parsePortIdentity(data, 20, header.sourcePortIdentity);
-
-    header.sequenceId = (static_cast<uint16_t>(data[30]) << 8) | data[31];
-    header.controlField = data[32];
-    header.logMessageInterval = static_cast<int8_t>(data[33]);
-
-    return true;
-}
-
-bool PTPSlave::parseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts) {
-    ts.secondsHi = (static_cast<uint16_t>(data[offset]) << 8) |
-                    data[offset + 1];
-    ts.secondsLo = (static_cast<uint32_t>(data[offset + 2]) << 24) |
-                    (static_cast<uint32_t>(data[offset + 3]) << 16) |
-                    (static_cast<uint32_t>(data[offset + 4]) << 8) |
-                    data[offset + 5];
-    ts.nanoseconds = (static_cast<uint32_t>(data[offset + 6]) << 24) |
-                     (static_cast<uint32_t>(data[offset + 7]) << 16) |
-                     (static_cast<uint32_t>(data[offset + 8]) << 8) |
-                     data[offset + 9];
-    // Forty-eight bits of seconds do not fit in 64 bits of nanoseconds, and
-    // the arithmetic downstream is signed. Below 2^33 seconds -- the year
-    // 2242 -- a timestamp plus any two corrections does.
-    return ts.secondsHi < 2;
-}
-
-void PTPSlave::parseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id) {
-    for (int i = 0; i < 8; ++i) {
-        id.id[i] = data[offset + i];
-    }
-}
-
-void PTPSlave::parsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid) {
-    parseClockIdentity(data, offset, pid.clockIdentity);
-    pid.portNumber = (static_cast<uint16_t>(data[offset + 8]) << 8) | data[offset + 9];
-}
-
 // ============================================================================
 // Message Handlers
 // ============================================================================
@@ -937,7 +878,7 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
     if (len < kPTPHeaderSize) return;
 
     PTPHeader header;
-    if (!parseHeader(data, len, header)) return;
+    if (!ptpParseHeader(data, len, header)) return;
 
     // Profile check: a gPTP master (majorSdoId 1) on this domain used to be
     // followed as if it were ours.
@@ -1099,7 +1040,7 @@ void PTPSlave::clearDelayHistory() {
 // part of the departure and whatever transparent clocks measured on the way.
 bool PTPSlave::completeSync(const uint8_t* data, int64_t followUpCorrection) {
     PTPTimestamp origin;
-    if (!parseTimestamp(data, kTimestampOffset, origin)) return false;
+    if (!ptpParseTimestamp(data, kTimestampOffset, origin)) return false;
     if (origin.isZero()) return false;
     lastSync_.t1Ns = static_cast<int64_t>(origin.toNanoseconds()) +
                      ptpCorrectionToNanoseconds(syncCorrectionField_, followUpCorrection);
@@ -1201,12 +1142,12 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
 
         // Verify the requesting port identity matches ours (bytes 44-53)
         PTPPortIdentity requestingPort;
-        parsePortIdentity(data, kRequestingPortOffset, requestingPort);
+        ptpParsePortIdentity(data, kRequestingPortOffset, requestingPort);
         if (!(requestingPort == selfPortId_)) return;
 
         // Parse t4 (master's receive timestamp of our Delay_Req)
         PTPTimestamp received;
-        if (!parseTimestamp(data, kTimestampOffset, received)) return;
+        if (!ptpParseTimestamp(data, kTimestampOffset, received)) return;
         waitingForDelayResp_ = false;
         if (received.isZero()) return;
 
@@ -1250,7 +1191,7 @@ void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
         data[kAnnounceGMVarianceOffset + 1];
     announce.dataset.priority2 = data[kAnnounceGMPriority2Offset];
     PTPClockIdentity announcedGrandmaster{};
-    parseClockIdentity(data, kAnnounceGMIdentityOffset, announcedGrandmaster);
+    ptpParseClockIdentity(data, kAnnounceGMIdentityOffset, announcedGrandmaster);
     announce.setGrandmasterId(announcedGrandmaster);
     announce.dataset.stepsRemoved =
         (static_cast<uint16_t>(data[kAnnounceStepsRemovedOffset]) << 8) |
@@ -1371,7 +1312,7 @@ void PTPSlave::calculateOffset(const SyncExchange& sync) {
     // What is filtered is t2 - t1, the offset with the path still in it: a
     // delay that is measured again moves the offset and not what the next
     // Sync is compared with. It always fits: both are below 2^63, see
-    // parseTimestamp.
+    // ptpParseTimestamp.
     const PTPOffsetTracker::Outcome outcome = offsets_.add(sync.t2Ns, sync.t2Ns - sync.t1Ns);
     if (outcome == PTPOffsetTracker::Outcome::Restarted) startAgainAfterStep(sync.t2Ns);
 

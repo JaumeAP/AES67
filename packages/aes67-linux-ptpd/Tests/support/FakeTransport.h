@@ -137,7 +137,7 @@ private:
 
     bool record(const uint8_t* data, size_t length, std::string&) {
         Sent message{{data, data + length}, {}, nowMs};
-        parseHeader(data, length, message.header);
+        ptpParseHeader(data, length, message.header);
         sent.push_back(message);
         return true;
     }

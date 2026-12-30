@@ -193,6 +193,23 @@ bool ptpIsForMasterOf(uint8_t ourMajorSdoId, PTPMessageType type, uint8_t majorS
 int64_t ptpReadCorrectionField(const uint8_t* message);
 void ptpWriteCorrectionField(uint8_t* message, int64_t correctionField);
 
+/// Decodes the common header (sec 13.3) from `data`, `len` octets long. False
+/// on a null pointer, a datagram shorter than the 34 octets of the header, or
+/// a versionPTP other than 2, and then `header` holds nothing to be read.
+bool ptpParseHeader(const uint8_t* data, size_t len, PTPHeader& header);
+
+/// A Timestamp (sec 5.3.3) at `offset`: six octets of seconds, four of
+/// nanoseconds, both big-endian. False when the seconds do not fit below 2^33
+/// (the year 2242): the arithmetic downstream is signed 64-bit nanoseconds.
+bool ptpParseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts);
+
+/// A ClockIdentity (sec 5.3.4) at `offset`: eight octets, copied as they are.
+void ptpParseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id);
+
+/// A PortIdentity (sec 5.3.5) at `offset`: a ClockIdentity, then the port number
+/// as two big-endian octets.
+void ptpParsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid);
+
 /// The whole nanoseconds of the sum of two correctionFields, rounded towards
 /// minus infinity. Summed in halves: the fields are 64 bits and come off the
 /// wire, so adding them as they are can overflow.

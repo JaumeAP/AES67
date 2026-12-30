@@ -191,16 +191,12 @@ private:
     // Delay request thread
     void delayReqThread();
 
-    // Message parsing
-    bool parseHeader(const uint8_t* data, size_t len, PTPHeader& header);
     /// One received message, checked and routed. Both sockets and
     /// deliverMessage() come through here, so a check added for one is a
-    /// check added for all of them.
+    /// check added for all of them. The header and timestamp decoding is the
+    /// core's (ptpParseHeader and the rest of PTPProtocolTypes.h).
     void dispatchMessage(const uint8_t* data, size_t len, uint64_t receiveTimeNs,
                          bool onEventSocket);
-    bool parseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts);
-    void parseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id);
-    void parsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid);
 
     /// Whether `sender` is the port of the master this slave has chosen. No
     /// master chosen, no sender qualifies. Takes and releases masterMutex_.

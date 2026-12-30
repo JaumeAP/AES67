@@ -279,7 +279,7 @@ bool PtpSockets::transmitTimestamp(uint16_t& sequenceId, uint64_t& transmitTimeN
         // the only event message this daemon sends, and it is the end of it.
         PTPHeader header{};
         if (transmitTimeNs == 0 || length < kSyncSize ||
-            !parseHeader(packet + length - kSyncSize, kSyncSize, header) ||
+            !ptpParseHeader(packet + length - kSyncSize, kSyncSize, header) ||
             header.getMessageType() != PTPMessageType::Sync) {
             continue;
         }

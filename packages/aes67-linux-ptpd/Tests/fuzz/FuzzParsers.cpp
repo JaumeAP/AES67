@@ -40,7 +40,7 @@ std::vector<std::vector<uint8_t>> seedCorpus() {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size > 4096) return 0;
     PTPHeader header{};
-    (void)parseHeader(data, size, header);
+    (void)ptpParseHeader(data, size, header);
     return 0;
 }
 
