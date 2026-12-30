@@ -2,7 +2,7 @@
 // FuzzParsers.cpp
 // aes67-linux-ptpd
 //
-// The one function of this daemon that reads bytes off the wire, fed what nobody wrote a test for.
+// The core's ptpParseHeader, which reads what this daemon receives, fed what nobody wrote a test for.
 //
 // Two entry points over one function. LLVMFuzzerTestOneInput is for
 // `-fsanitize=fuzzer` (-DAES67_LIBFUZZER=ON), which CI has and Apple's clang
@@ -40,7 +40,7 @@ std::vector<std::vector<uint8_t>> seedCorpus() {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size > 4096) return 0;
     PTPHeader header{};
-    (void)parseHeader(data, size, header);
+    (void)ptpParseHeader(data, size, header);
     return 0;
 }
 

@@ -1,8 +1,8 @@
 //
 // PtpWire.h
 // AES67 Linux PTP daemon
-// The bytes of the four messages a grandmaster puts on the wire, and the
-// header it reads back.
+// The bytes of the four messages a grandmaster puts on the wire. The header it
+// reads back is decoded by the core's ptpParseHeader.
 //
 // Platform-free on purpose, and the reason this file is separate from
 // everything else in the package: a socket cannot be tested without a
@@ -80,11 +80,6 @@ struct PortContext {
     uint8_t majorSdoId = 0;
 };
 
-/// The header fields a receiver needs from us. Returns false when the buffer
-/// is too short to hold one, which is the only way this can fail: every field
-/// is a fixed offset.
-bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out);
-
 /// Whether a message is for this port to read: of its domain, of its profile
 /// (ptpIsForMasterOf) and not of its own clock.
 bool isForPort(const PTPHeader& header, const PortContext& port);
@@ -97,7 +92,7 @@ PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& d
 PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header);
 
 /// The requesting port identity of a Delay_Req is its source port identity,
-/// so parseHeader is all a Delay_Resp needs. These four return the number of
+/// so ptpParseHeader is all a Delay_Resp needs. These four return the number of
 /// bytes written, which is the message's own size, and write nothing if the
 /// buffer is smaller than that.
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,

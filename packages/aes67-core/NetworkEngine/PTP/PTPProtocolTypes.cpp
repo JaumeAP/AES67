@@ -1,8 +1,8 @@
 //
 // PTPProtocolTypes.cpp
 // AES67 core
-// The two members of PTPClockIdentity that are not one line, and the checks
-// and the correctionField arithmetic every receiver shares.
+// The two members of PTPClockIdentity that are not one line, and the checks,
+// the correctionField arithmetic and the parsers every receiver shares.
 //
 // They were in the macOS driver's PTPSlave.cpp, which is where the type was
 // first used. The type itself is declared here in the core, so every other
@@ -19,6 +19,11 @@
 namespace AES67 {
 
 namespace {
+
+/// The octets of the common header (sec 13.3).
+constexpr size_t kPTPHeaderSize = 34;
+/// versionPTP of IEEE 1588-2008, the low nibble of octet 1.
+constexpr uint8_t kPTPVersion = 2;
 
 /// The octets a message of this type has at least (IEEE 1588-2008 sec 13.5 to
 /// 13.11), or 0 for a type nothing here reads.
@@ -68,12 +73,11 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
 
 PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
     constexpr size_t kUpToMessageLength = 4;
-    constexpr uint8_t kVersion = 2;
     if (data == nullptr || datagramLength < kUpToMessageLength) return PTPMessageCheck::Malformed;
 
     const size_t minimum =
         ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F));
-    if ((data[1] & 0x0F) != kVersion || minimum == 0) return PTPMessageCheck::NotOurs;
+    if ((data[1] & 0x0F) != kPTPVersion || minimum == 0) return PTPMessageCheck::NotOurs;
 
     const size_t messageLength = (static_cast<size_t>(data[2]) << 8) | data[3];
     if (messageLength < minimum || messageLength > datagramLength) {
@@ -112,6 +116,65 @@ void ptpWriteCorrectionField(uint8_t* message, int64_t correctionField) {
 int64_t ptpCorrectionToNanoseconds(int64_t first, int64_t second) {
     const int64_t fractions = (first & 0xFFFF) + (second & 0xFFFF);
     return (first >> 16) + (second >> 16) + (fractions >> 16);
+}
+
+bool ptpParseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
+    if (data == nullptr || len < kPTPHeaderSize) return false;
+
+    header.transportAndType = data[0];
+    // Whole, like the octet before it: the high nibble is the minor version,
+    // which the Linux daemon reports.
+    header.versionPTP = data[1];
+
+    if ((header.versionPTP & 0x0F) != kPTPVersion) return false;
+
+    header.messageLength = (static_cast<uint16_t>(data[2]) << 8) | data[3];
+    header.domainNumber = data[4];
+    header.reserved1 = data[5];
+    header.flagField = (static_cast<uint16_t>(data[6]) << 8) | data[7];
+
+    header.correctionField = ptpReadCorrectionField(data);
+
+    header.reserved2 = 0;
+    for (int i = 0; i < 4; ++i) {
+        header.reserved2 = (header.reserved2 << 8) | data[16 + i];
+    }
+
+    ptpParsePortIdentity(data, 20, header.sourcePortIdentity);
+
+    header.sequenceId = (static_cast<uint16_t>(data[30]) << 8) | data[31];
+    header.controlField = data[32];
+    header.logMessageInterval = static_cast<int8_t>(data[33]);
+
+    return true;
+}
+
+bool ptpParseTimestamp(const uint8_t* data, size_t offset, PTPTimestamp& ts) {
+    ts.secondsHi = (static_cast<uint16_t>(data[offset]) << 8) |
+                    data[offset + 1];
+    ts.secondsLo = (static_cast<uint32_t>(data[offset + 2]) << 24) |
+                    (static_cast<uint32_t>(data[offset + 3]) << 16) |
+                    (static_cast<uint32_t>(data[offset + 4]) << 8) |
+                    data[offset + 5];
+    ts.nanoseconds = (static_cast<uint32_t>(data[offset + 6]) << 24) |
+                     (static_cast<uint32_t>(data[offset + 7]) << 16) |
+                     (static_cast<uint32_t>(data[offset + 8]) << 8) |
+                     data[offset + 9];
+    // Forty-eight bits of seconds do not fit in 64 bits of nanoseconds, and
+    // the arithmetic downstream is signed. Below 2^33 seconds -- the year
+    // 2242 -- a timestamp plus any two corrections does.
+    return ts.secondsHi < 2;
+}
+
+void ptpParseClockIdentity(const uint8_t* data, size_t offset, PTPClockIdentity& id) {
+    for (int i = 0; i < 8; ++i) {
+        id.id[i] = data[offset + i];
+    }
+}
+
+void ptpParsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& pid) {
+    ptpParseClockIdentity(data, offset, pid.clockIdentity);
+    pid.portNumber = (static_cast<uint16_t>(data[offset + 8]) << 8) | data[offset + 9];
 }
 
 }  // namespace AES67

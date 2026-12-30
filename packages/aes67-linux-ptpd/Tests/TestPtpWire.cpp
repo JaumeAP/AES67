@@ -126,7 +126,7 @@ TEST_CASE("The Delay_Resp brings back the request's correctionField") {
     request[14] = 0x80;
 
     PTPHeader header{};
-    REQUIRE(parseHeader(request, sizeof(request), header));
+    REQUIRE(ptpParseHeader(request, sizeof(request), header));
     CHECK(header.correctionField == -163840);
 
     uint8_t message[kDelayRespSize];
@@ -193,7 +193,7 @@ TEST_CASE("Nothing is written into a buffer that cannot hold the message") {
     for (size_t i = 0; i < sizeof(small); ++i) CHECK(small[i] == 0xAA);
 }
 
-TEST_CASE("parseHeader reads back what the builders wrote") {
+TEST_CASE("ptpParseHeader reads back what the builders wrote") {
     uint8_t message[kAnnounceSize];
     PortContext port = testPort();
     port.domainNumber = 3;
@@ -204,7 +204,7 @@ TEST_CASE("parseHeader reads back what the builders wrote") {
             kAnnounceSize);
 
     PTPHeader header{};
-    REQUIRE(parseHeader(message, kAnnounceSize, header));
+    REQUIRE(ptpParseHeader(message, kAnnounceSize, header));
     CHECK(header.getMessageType() == PTPMessageType::Announce);
     CHECK(header.domainNumber == 3);
     CHECK(header.sequenceId == 9);
@@ -223,7 +223,7 @@ TEST_CASE("A port reads its own domain and profile, and not its own clock") {
         message[4] = domain;
         std::memcpy(message + 20, from.id.data(), 8);
         PTPHeader header{};
-        REQUIRE(parseHeader(message, sizeof(message), header));
+        REQUIRE(ptpParseHeader(message, sizeof(message), header));
         return isForPort(header, testPort());
     };
     PTPClockIdentity other;
@@ -245,8 +245,27 @@ TEST_CASE("A port reads its own domain and profile, and not its own clock") {
 TEST_CASE("A datagram shorter than a header is refused") {
     uint8_t message[kHeaderSize];
     std::memset(message, 0, sizeof(message));
+    message[1] = 2;
     PTPHeader header{};
-    CHECK(parseHeader(message, kHeaderSize - 1, header) == false);
-    CHECK(parseHeader(nullptr, kHeaderSize, header) == false);
-    CHECK(parseHeader(message, kHeaderSize, header));
+    CHECK(ptpParseHeader(message, kHeaderSize - 1, header) == false);
+    CHECK(ptpParseHeader(nullptr, kHeaderSize, header) == false);
+    CHECK(ptpParseHeader(message, kHeaderSize, header));
+}
+
+TEST_CASE("A header of another version of the protocol is refused") {
+    uint8_t message[kSyncSize];
+    REQUIRE(buildSync(message, sizeof(message), testPort(), 1, 0) == kSyncSize);
+    PTPHeader header{};
+    CHECK(ptpParseHeader(message, sizeof(message), header));
+
+    // The low nibble is versionPTP; the high one is not part of it, and
+    // IEEE 1588-2019 puts its minor version there.
+    message[1] = 0x12;
+    CHECK(ptpParseHeader(message, sizeof(message), header));
+
+    for (const uint8_t version : {0, 1, 3}) {
+        CAPTURE(static_cast<int>(version));
+        message[1] = version;
+        CHECK_FALSE(ptpParseHeader(message, sizeof(message), header));
+    }
 }

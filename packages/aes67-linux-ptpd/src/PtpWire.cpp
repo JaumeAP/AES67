@@ -54,24 +54,6 @@ void putHeader(uint8_t* out, const PortContext& port, PTPMessageType type,
 
 }  // namespace
 
-bool parseHeader(const uint8_t* data, size_t length, PTPHeader& out) {
-    if (data == nullptr || length < kHeaderSize) return false;
-
-    out = PTPHeader{};
-    out.transportAndType = data[0];
-    out.versionPTP = data[1];
-    out.messageLength = get16(data + 2);
-    out.domainNumber = data[4];
-    out.flagField = get16(data + 6);
-    out.correctionField = ptpReadCorrectionField(data);
-    std::memcpy(out.sourcePortIdentity.clockIdentity.id.data(), data + 20, 8);
-    out.sourcePortIdentity.portNumber = get16(data + 28);
-    out.sequenceId = get16(data + 30);
-    out.controlField = data[32];
-    out.logMessageInterval = static_cast<int8_t>(data[33]);
-    return true;
-}
-
 bool isForPort(const PTPHeader& header, const PortContext& port) {
     return header.domainNumber == port.domainNumber &&
            ptpIsForMasterOf(port.majorSdoId, header.getMessageType(), header.getMajorSdoId()) &&

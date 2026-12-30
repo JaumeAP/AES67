@@ -383,7 +383,7 @@ void Grandmaster::servicePort(PtpTransport::Channel channel, TimePoint now) {
 
     while (transport_.receive(channel, buffer, sizeof(buffer), length, receiveTimeNs)) {
         PTPHeader header{};
-        if (!parseHeader(buffer, length, header)) continue;
+        if (!ptpParseHeader(buffer, length, header)) continue;
         if (!isForPort(header, port_)) continue;
 
         // A length that does not fit the type or the datagram, or a timestamp
