@@ -1,7 +1,6 @@
 #!/bin/bash
 # Runs every package's own gate before any push, through scripts/gate.sh.
-# Replaces the deleted GitHub Actions workflow: nothing verifies these commits
-# server-side any more, so this is the only gate left.
+# The only check of the macOS half: GitHub Actions covers Linux only.
 #
 # Two speeds, on purpose. A push to a working branch gets the cheap half --
 # build and tests, seconds -- because that is where regressions show. A push to

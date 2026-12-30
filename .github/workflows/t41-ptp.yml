@@ -25,6 +25,7 @@ on:
 
 jobs:
   gate:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       # QNEthernet and Time come inside the t41-ptp submodule and the board

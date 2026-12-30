@@ -38,6 +38,7 @@ on:
 
 jobs:
   build:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,6 +97,7 @@ jobs:
   # Debian 12, for the reason linux-ptpd.yml gives: built against the older
   # glibc and libstdc++ it runs on the newer systems too.
   package:
+    if: ${{ !github.event.repository.private }}
     strategy:
       matrix:
         include:

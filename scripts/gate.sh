@@ -26,7 +26,7 @@
 # AES67Controller.app, and only the controller's own gate builds one. Running
 # the manager first only ever passed locally by accident, off whatever
 # AES67Controller.app a previous build happened to leave on disk -- a clean
-# checkout (a GitHub runner, packages/macos.yml) had no such leftover and
+# checkout (a GitHub runner, for one) had no such leftover and
 # failed the check every time.
 #
 # .githooks/pre-push runs this. Opt in per clone with
