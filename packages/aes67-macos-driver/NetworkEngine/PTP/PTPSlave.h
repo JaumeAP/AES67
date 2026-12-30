@@ -31,9 +31,11 @@
 // engine's configuration are plain data and live in the core:
 // NetworkEngine/PTP/PTPProtocolTypes.h. What is left here is the state machine
 // that owns the sockets and threads.
+#include "NetworkEngine/PTP/PTPDelayExchange.h"
 #include "NetworkEngine/PTP/PTPForeignMasterTable.h"
 #include "NetworkEngine/PTP/PTPLockedOffset.h"
 #include "NetworkEngine/PTP/PTPOffsetTracker.h"
+#include "NetworkEngine/PTP/PTPPathDelayFilter.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
 
 namespace AES67 {
@@ -215,8 +217,6 @@ private:
     void forgetParent();
     /// Forgets the path delay and its history, whichever mechanism measured it.
     void resetPathDelay();
-    /// Only the history: the delay in use stays until the next is measured.
-    void clearDelayHistory();
 
     // Message handling. dispatchMessage() has checked the length by then.
     void handleSync(const PTPHeader& header, const uint8_t* data,
@@ -224,10 +224,6 @@ private:
     void handleFollowUp(const PTPHeader& header, const uint8_t* data);
     void handleDelayResp(const PTPHeader& header, const uint8_t* data);
     void handleAnnounce(const PTPHeader& header, const uint8_t* data);
-    /// Records lastSync_ from the message that carries t1, a one-step Sync or
-    /// a Follow_Up. False when its timestamp is unusable. Call it holding
-    /// exchangeMutex_.
-    bool completeSync(const uint8_t* data, int64_t followUpCorrection);
 
     // Delay_Req transmission
     bool sendDelayReq();
@@ -244,17 +240,8 @@ private:
     void completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection);
     void storeFilteredPathDelay(int64_t delayNs);
 
-    // A Sync whose t1 and t2 are both known, t1 with the corrections already
-    // added. Kept as one value so that a t2 is never paired with the t1 of
-    // another Sync.
-    struct SyncExchange {
-        int64_t t1Ns{0};
-        int64_t t2Ns{0};
-        bool valid{false};
-    };
-
     // Offset of a complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
-    void calculateOffset(const SyncExchange& sync);
+    void calculateOffset(const PTPSyncTimes& sync);
     /// Forgets what a step of either clock may have spoiled. Takes and
     /// releases exchangeMutex_.
     void startAgainAfterStep(int64_t nowNs);
@@ -300,19 +287,7 @@ private:
     // The Sync and the Delay_Req exchanges in flight. One mutex for both: a
     // Delay_Req takes the last Sync with it.
     std::mutex exchangeMutex_;
-
-    // Sync state: waiting for Follow_Up with matching sequenceId
-    uint16_t lastSyncSequenceId_{0};
-    uint64_t t2_receiveTimeNs_{0};        // Our receive time of Sync message
-    bool waitingForFollowUp_{false};
-    int64_t syncCorrectionField_{0};      // Correction from Sync message
-    SyncExchange lastSync_;               // The last one complete
-
-    // Delay_Req state
-    uint16_t delayReqSequenceId_{0};
-    uint64_t t3_delayReqSendTimeNs_{0};   // Our send time of Delay_Req
-    bool waitingForDelayResp_{false};
-    SyncExchange delayReqSync_;           // The Sync that preceded that Delay_Req
+    PTPDelayExchange exchange_;
 
     // Computed values (atomics for lock-free reading from other threads)
     PTPLockedOffset offset_;
@@ -322,15 +297,7 @@ private:
     // The filter of t2 - t1 and the lock, the receive thread's own.
     PTPOffsetTracker offsets_;
 
-    // Path delay filtering
-
-    /// No network this slave can follow a master over takes a second: light
-    /// goes round the Earth seven times in one.
-    static constexpr int64_t kMaxPathDelayNs = 1000000000;
-    static constexpr size_t kDelayFilterSize = 8;
-    std::array<int64_t, kDelayFilterSize> delayHistory_;
-    size_t delayHistoryIndex_{0};
-    size_t delayHistoryCount_{0};
+    PTPPathDelayFilter delayFilter_;
 
     // When frequencyDriftPpb_ was last updated, by this machine's clock.
     int64_t lastDriftTimeNs_{0};

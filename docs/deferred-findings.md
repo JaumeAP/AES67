@@ -562,18 +562,17 @@ version and for less than a whole header.
 
 ### What the slave knows of its parent is loose members
 
-**Where:** `PTPSlave::forgetParent` and `PTPSlave::resetPathDelay`
+**Where:** `PTPSlave::forgetParent`
 (`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
 
-**What happens:** the parent, the exchanges in flight, the advertised intervals,
-the path delay's filter and the drift are separate members, and forgetting the
-parent means clearing each by hand. Only the offset's filter and the lock are a
-value of their own, `PTPOffsetTracker`. One added later and not cleared there
-carries over from a master to the next, which is a fault this class has had.
+**What happens:** the advertised intervals and the drift are separate members,
+and forgetting the parent means clearing each by hand. The exchanges in flight
+(`PTPDelayExchange`), the path delay's filter (`PTPPathDelayFilter`) and the
+offset's filter and lock (`PTPOffsetTracker`) are values of `aes67-core`. One
+added later and not cleared there carries over from a master to the next, which
+is a fault this class has had.
 
-**Suggested fix:** hold them as values that are replaced whole, in a class of
-`aes67-core` with no sockets or threads. The slave keeps the sockets, and the
-arithmetic is tested without one.
+**Suggested fix:** hold what is left as one value that is replaced whole.
 
 ### A lock outlives the Syncs it came from
 
