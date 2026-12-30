@@ -622,8 +622,8 @@ to do. Its cases then run in the plain gate.
 
 ### A slave starts on another interface when its own has no address
 
-**Where:** `PTPSlave::createSockets`
-(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlave.cpp`).
+**Where:** `PTPSlaveSockets::open`
+(`packages/aes67-macos-driver/NetworkEngine/PTP/PTPSlaveSockets.cpp`).
 
 **What happens:** when the interface it is given has no IPv4 address yet, as one
 may at boot, the group is joined on the system's default one. The start succeeds,
@@ -735,8 +735,8 @@ changes, and a reference that does nothing in place of a null pointer.
   suite of 2.2 s; `PTPDInterface` takes about 70.
 - `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
   production, and does not lock to a clock seconds away: remove it.
-- `PTPSlave::receiveThread` still waits with `select()` and ends its thread when
-  that fails, with the slave running and deaf. The `poll()` form of
+- `PTPSlaveSockets::receive` still waits with `select()`, and
+  `PTPSlave::receiveThread` ends when that fails, with the slave running and deaf. The `poll()` form of
   `waitReadable` in `SelectWait.h`, as `PTPMaster::receiveThread` uses it, has
   room for any descriptor, and the loop can try again.
 - An Announce is parsed in `PTPSlave::handleAnnounce` and in
@@ -750,6 +750,8 @@ changes, and a reference that does nothing in place of a null pointer.
   qualify under two locks and with two times. An Announce between them can make
   the port master for one tick of 200 ms. One lock and one time are enough.
 - `PTPSlave::stop` keeps the table of foreign masters until the next `start`.
+- `PTPSlaveCounters::resetForStart` leaves the sdoId mismatch and the four
+  peer-delay counts running over a restart. Zero them all.
 - `PTPForeignMasterTable::record` tests the same condition twice in a row, and
   `qualified && isLive(now)` is written four times.
 - `TestPTPT41Interop.cpp` and `TestPTPDelayExchange.cpp` keep copies of helpers
