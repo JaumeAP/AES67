@@ -217,8 +217,6 @@ private:
     void forgetParent();
     /// Forgets the path delay and its history, whichever mechanism measured it.
     void resetPathDelay();
-    /// Only the history: the delay in use stays until the next is measured.
-    void clearDelayHistory();
 
     // Message handling. dispatchMessage() has checked the length by then.
     void handleSync(const PTPHeader& header, const uint8_t* data,

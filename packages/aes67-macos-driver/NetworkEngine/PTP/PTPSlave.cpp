@@ -31,8 +31,6 @@
 #include <ifaddrs.h>
 #include <unistd.h>
 #include <cstring>
-#include <cmath>
-#include <algorithm>
 #include <sstream>
 #include <iomanip>
 #include <iostream>
@@ -1009,12 +1007,8 @@ void PTPSlave::forgetParent() {
 }
 
 void PTPSlave::resetPathDelay() {
-    clearDelayHistory();
-    pathDelayNs_.store(0, std::memory_order_release);
-}
-
-void PTPSlave::clearDelayHistory() {
     delayFilter_.clear();
+    pathDelayNs_.store(0, std::memory_order_release);
 }
 
 namespace {
@@ -1292,7 +1286,7 @@ void PTPSlave::startAgainAfterStep(int64_t nowNs) {
         std::lock_guard<std::mutex> lock(exchangeMutex_);
         exchange_.dropRequest();
     }
-    clearDelayHistory();
+    delayFilter_.clear();
     // A step is no drift, and the crystals are the ones they were.
     if (lastDriftTimeNs_ != 0) lastDriftTimeNs_ = nowNs;
 }
