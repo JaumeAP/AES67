@@ -113,7 +113,7 @@ TEST_CASE("Every field of the common header is read from its own octets") {
     REQUIRE(ptpParseHeader(message, sizeof(message), header));
     CHECK(header.getMajorSdoId() == 1);
     CHECK(header.getMessageType() == PTPMessageType::Announce);
-    CHECK(header.versionPTP == 2);
+    CHECK(header.versionPTP == 0x12);  // both nibbles: the minor one is reported
     CHECK(header.messageLength == 320);
     CHECK(header.domainNumber == 127);
     CHECK(header.reserved1 == 0xA5);

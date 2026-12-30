@@ -156,7 +156,7 @@ struct PTPHeader {
 };
 
 // ============================================================================
-// What every receiver has to check, and the correctionField
+// What every receiver has to check, the correctionField, and the parsers
 // ============================================================================
 
 enum class PTPMessageCheck : uint8_t {
@@ -198,6 +198,10 @@ void ptpWriteCorrectionField(uint8_t* message, int64_t correctionField);
 /// a versionPTP other than 2, and then `header` holds nothing to be read.
 bool ptpParseHeader(const uint8_t* data, size_t len, PTPHeader& header);
 
+/// The three below check no length: the caller has made sure, with
+/// ptpCheckMessage(), that the octets they read from `offset` on are there,
+/// 10 of them or, for a ClockIdentity, 8.
+///
 /// A Timestamp (sec 5.3.3) at `offset`: six octets of seconds, four of
 /// nanoseconds, both big-endian. False when the seconds do not fit below 2^33
 /// (the year 2242): the arithmetic downstream is signed 64-bit nanoseconds.

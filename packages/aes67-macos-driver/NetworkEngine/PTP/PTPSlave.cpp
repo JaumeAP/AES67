@@ -851,7 +851,7 @@ void PTPSlave::completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection) {
 }
 
 // ============================================================================
-// Message Parsing
+// Advertised Intervals
 // ============================================================================
 
 // IEEE 1588-2008 sec 7.7.2.1: logMessageInterval is log2 seconds, and 0x7F

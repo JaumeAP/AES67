@@ -1,8 +1,8 @@
 //
 // PTPProtocolTypes.cpp
 // AES67 core
-// The two members of PTPClockIdentity that are not one line, and the checks
-// and the correctionField arithmetic every receiver shares.
+// The two members of PTPClockIdentity that are not one line, and the checks,
+// the correctionField arithmetic and the parsers every receiver shares.
 //
 // They were in the macOS driver's PTPSlave.cpp, which is where the type was
 // first used. The type itself is declared here in the core, so every other
@@ -19,6 +19,11 @@
 namespace AES67 {
 
 namespace {
+
+/// The octets of the common header (sec 13.3).
+constexpr size_t kPTPHeaderSize = 34;
+/// versionPTP of IEEE 1588-2008, the low nibble of octet 1.
+constexpr uint8_t kPTPVersion = 2;
 
 /// The octets a message of this type has at least (IEEE 1588-2008 sec 13.5 to
 /// 13.11), or 0 for a type nothing here reads.
@@ -68,12 +73,11 @@ PTPClockIdentity PTPClockIdentity::fromMAC(const uint8_t mac[6]) {
 
 PTPMessageCheck ptpCheckMessage(const uint8_t* data, size_t datagramLength) {
     constexpr size_t kUpToMessageLength = 4;
-    constexpr uint8_t kVersion = 2;
     if (data == nullptr || datagramLength < kUpToMessageLength) return PTPMessageCheck::Malformed;
 
     const size_t minimum =
         ptpMinimumMessageLength(static_cast<PTPMessageType>(data[0] & 0x0F));
-    if ((data[1] & 0x0F) != kVersion || minimum == 0) return PTPMessageCheck::NotOurs;
+    if ((data[1] & 0x0F) != kPTPVersion || minimum == 0) return PTPMessageCheck::NotOurs;
 
     const size_t messageLength = (static_cast<size_t>(data[2]) << 8) | data[3];
     if (messageLength < minimum || messageLength > datagramLength) {
@@ -114,22 +118,15 @@ int64_t ptpCorrectionToNanoseconds(int64_t first, int64_t second) {
     return (first >> 16) + (second >> 16) + (fractions >> 16);
 }
 
-namespace {
-
-/// The octets of the common header (sec 13.3.2).
-constexpr size_t kPTPHeaderSize = 34;
-/// versionPTP of IEEE 1588-2008.
-constexpr uint8_t kPTPVersion = 2;
-
-}  // namespace
-
 bool ptpParseHeader(const uint8_t* data, size_t len, PTPHeader& header) {
     if (data == nullptr || len < kPTPHeaderSize) return false;
 
     header.transportAndType = data[0];
-    header.versionPTP = data[1] & 0x0F;
+    // Whole, like the octet before it: the high nibble is the minor version,
+    // which the Linux daemon reports.
+    header.versionPTP = data[1];
 
-    if (header.versionPTP != kPTPVersion) return false;
+    if ((header.versionPTP & 0x0F) != kPTPVersion) return false;
 
     header.messageLength = (static_cast<uint16_t>(data[2]) << 8) | data[3];
     header.domainNumber = data[4];
