@@ -20,16 +20,8 @@
 #include "Profiles/PtpIntervals.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/LinkLayerAddress.h"
-#include "NetworkEngine/NetworkUtils.h"
-#include "NetworkEngine/OwnMulticastOnly.h"
-#include "NetworkEngine/SelectWait.h"
 
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <net/if.h>
-#include <ifaddrs.h>
-#include <unistd.h>
+#include <cerrno>
 #include <cstring>
 #include <sstream>
 #include <iomanip>
@@ -43,16 +35,8 @@ namespace AES67 {
 // ============================================================================
 
 namespace {
-    // PTP multicast addresses (IEEE 1588-2008 Section 13.1)
-    constexpr const char* kPTPPrimaryMulticast = "224.0.1.129";   // Default domain
-    // Peer delay uses its own group: 224.0.0.107, link-local by design so a
-    // Pdelay exchange never crosses a bridge (IEEE 1588-2008 Annex D.3).
-    constexpr const char* kPTPPeerDelayMulticast = "224.0.0.107";
     constexpr size_t kMinPdelayRespSize = 54;
     constexpr size_t kRequestingPortOffset = 44;
-
-    // PTP UDP ports (IEEE 1588-2008 Section 13.1)
-    // Ports come from PTPSlaveConfig since 2026-08-31 (loopback-test knob).
 
     // PTP header size (IEEE 1588-2008 Section 13.3)
     constexpr size_t kPTPHeaderSize = 34;
@@ -80,9 +64,6 @@ namespace {
 
     // Flag field bits
     constexpr uint16_t kFlagTwoStep = 0x0200;
-
-    // Max receive buffer
-    constexpr size_t kMaxPTPMessageSize = 1500;
 
     // Announce timeout multiplier is configured via PTPSlaveConfig::announceTimeoutMultiplier
 
@@ -148,7 +129,7 @@ bool PTPSlave::start() {
     selfPortId_.portNumber = config_.portNumber;
 
     // Create multicast sockets
-    startFailed_ = !createSockets(errorsOut);
+    startFailed_ = !sockets_.open(config_, errorsOut);
     if (startFailed_) {
         errorsOut << "[PTPSlave] Failed to create PTP sockets on "
                   << config_.interfaceName << '\n';
@@ -163,14 +144,7 @@ bool PTPSlave::start() {
         forgetParent();
     }
     resetPathDelay();
-    syncCount_.store(0, std::memory_order_relaxed);
-    followUpCount_.store(0, std::memory_order_relaxed);
-    delayReqSentCount_.store(0, std::memory_order_relaxed);
-    delayRespCount_.store(0, std::memory_order_relaxed);
-    announceCount_.store(0, std::memory_order_relaxed);
-    domainMismatchCount_.store(0, std::memory_order_relaxed);
-    oneStepRejectedCount_.store(0, std::memory_order_relaxed);
-    malformedCount_.store(0, std::memory_order_relaxed);
+    counts_.resetForStart();
 
     running_.store(true, std::memory_order_release);
 
@@ -196,7 +170,7 @@ void PTPSlave::stop() {
     running_.store(false, std::memory_order_release);
 
     // Join first, close after. Closing here to unblock recv() was a data
-    // race on eventSocket_ and generalSocket_ -- plain ints written by this
+    // race on the two descriptors of sockets_ -- plain ints written by this
     // thread while receiveThread() read them to build its fd_set
     // (ThreadSanitizer, TestPTPClock) -- and worse than a race in principle:
     // a descriptor closed while another thread is about to select() on it can
@@ -212,7 +186,7 @@ void PTPSlave::stop() {
         delayReqThread_.join();
     }
 
-    closeSockets();
+    sockets_.close();
 
     // Whoever holds the last measurement has to let go of it: this slave is
     // stopped whenever its host takes the segment as master, and the consumer
@@ -223,12 +197,12 @@ void PTPSlave::stop() {
     }
     reportMeasurement(false);
 
-    std::cout << "[PTPSlave] Stopped. Stats: sync=" << syncCount_.load()
-              << " followUp=" << followUpCount_.load()
-              << " delayReq=" << delayReqSentCount_.load()
-              << " delayResp=" << delayRespCount_.load()
-              << " announce=" << announceCount_.load()
-              << " malformed=" << malformedCount_.load()
+    std::cout << "[PTPSlave] Stopped. Stats: sync=" << counts_.sync.load()
+              << " followUp=" << counts_.followUp.load()
+              << " delayReq=" << counts_.delayReqSent.load()
+              << " delayResp=" << counts_.delayResp.load()
+              << " announce=" << counts_.announce.load()
+              << " malformed=" << counts_.malformed.load()
               << '\n';
 }
 
@@ -264,13 +238,13 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
     diag.frequencyOffset = frequencyDriftPpb_.load(std::memory_order_acquire) / 1000.0; // PPB to PPM
     diag.currentDomain = config_.domain;
 
-    diag.syncMessagesReceived = syncCount_.load(std::memory_order_relaxed);
-    diag.followUpMessagesReceived = followUpCount_.load(std::memory_order_relaxed);
-    diag.delayReqMessagesSent = delayReqSentCount_.load(std::memory_order_relaxed);
-    diag.delayRespMessagesReceived = delayRespCount_.load(std::memory_order_relaxed);
-    diag.announceMessagesReceived = announceCount_.load(std::memory_order_relaxed);
-    diag.domainMismatchErrors = domainMismatchCount_.load(std::memory_order_relaxed);
-    diag.malformedMessageErrors = malformedCount_.load(std::memory_order_relaxed);
+    diag.syncMessagesReceived = counts_.sync.load(std::memory_order_relaxed);
+    diag.followUpMessagesReceived = counts_.followUp.load(std::memory_order_relaxed);
+    diag.delayReqMessagesSent = counts_.delayReqSent.load(std::memory_order_relaxed);
+    diag.delayRespMessagesReceived = counts_.delayResp.load(std::memory_order_relaxed);
+    diag.announceMessagesReceived = counts_.announce.load(std::memory_order_relaxed);
+    diag.domainMismatchErrors = counts_.domainMismatch.load(std::memory_order_relaxed);
+    diag.malformedMessageErrors = counts_.malformed.load(std::memory_order_relaxed);
 
     std::lock_guard<std::mutex> lock(masterMutex_);
     diag.isConnected = currentMaster_.has_value();
@@ -280,270 +254,19 @@ void PTPSlave::updateDiagnostics(PTPDiagnostics& diag) const {
 }
 
 // ============================================================================
-// Socket Management
-// ============================================================================
-
-bool PTPSlave::createSockets(std::ostream& errorsOut) {
-    // --- Event socket (port 319) ---
-    eventSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
-    if (eventSocket_ < 0) {
-        errorsOut << "[PTPSlave] Failed to create event socket: "
-                  << strerror(errno) << '\n';
-        return false;
-    }
-
-    // Allow address reuse (multiple PTP instances or coexistence with other PTP software)
-    int reuse = 1;
-    setsockopt(eventSocket_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-    setsockopt(eventSocket_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
-
-    // Enable SO_TIMESTAMP for kernel-level receive timestamps
-    int timestampOn = 1;
-    setsockopt(eventSocket_, SOL_SOCKET, SO_TIMESTAMP, &timestampOn, sizeof(timestampOn));
-
-    // Set receive timeout to allow periodic check of running_ flag
-    struct timeval tv;
-    tv.tv_sec = 0;
-    tv.tv_usec = 250000; // 250ms
-    setsockopt(eventSocket_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    // Bind to event port
-    struct sockaddr_in addr;
-    std::memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons(config_.eventPort);
-
-    if (bind(eventSocket_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
-        errorsOut << "[PTPSlave] Failed to bind event socket to port "
-                  << config_.eventPort << ": " << strerror(errno) << '\n';
-        closeSockets();
-        return false;
-    }
-
-    // Join PTP multicast group on our interface
-    hearOwnMulticastOnly(eventSocket_);
-    struct ip_mreq mreq;
-    std::memset(&mreq, 0, sizeof(mreq));
-    mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
-
-    // Get interface IP address for the multicast join
-    struct ifaddrs* ifaddrs_ptr = nullptr;
-    if (getifaddrs(&ifaddrs_ptr) == 0) {
-        for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
-            if (ifa->ifa_addr == nullptr) continue;
-            if (ifa->ifa_addr->sa_family == AF_INET &&
-                config_.interfaceName == ifa->ifa_name) {
-                mreq.imr_interface = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr;
-                break;
-            }
-        }
-        freeifaddrs(ifaddrs_ptr);
-    }
-
-    if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
-                  << " on event socket: " << strerror(errno) << '\n';
-        closeSockets();
-        return false;
-    }
-
-    // Peer delay lives on its own group; joined only when it is the
-    // configured mechanism, so an end-to-end setup sees no change.
-    if (config_.delayMechanism == DelayMechanism::PeerToPeer) {
-        struct ip_mreq peerMreq = mreq;
-        peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
-        if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
-                       sizeof(peerMreq)) < 0) {
-            errorsOut << "[PTPSlave] Failed to join multicast "
-                      << kPTPPeerDelayMulticast << " on event socket: "
-                      << strerror(errno) << '\n';
-            closeSockets();
-            return false;
-        }
-    }
-
-    // Set outgoing multicast interface
-    setsockopt(eventSocket_, IPPROTO_IP, IP_MULTICAST_IF,
-               &mreq.imr_interface, sizeof(mreq.imr_interface));
-
-    // Set multicast TTL
-    uint8_t ttl = 128;
-    setsockopt(eventSocket_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
-
-    // Multicast loopback: off unless the config asks for it (see
-    // PTPSlaveConfig::multicastLoopback for why the test needs it on).
-    uint8_t loop = config_.multicastLoopback ? 1 : 0;
-    setsockopt(eventSocket_, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
-
-    // The queue this port's PTP travels in. Unmarked by default, which is
-    // what it has always sent; a marked segment needs to be told.
-    if (config_.dscp >= 0) {
-        NetworkUtils::setQoSTrafficClass(eventSocket_, config_.dscp);
-    }
-
-    // --- General socket (port 320) ---
-    generalSocket_ = socket(AF_INET, SOCK_DGRAM, 0);
-    if (generalSocket_ < 0) {
-        errorsOut << "[PTPSlave] Failed to create general socket: "
-                  << strerror(errno) << '\n';
-        closeSockets();
-        return false;
-    }
-
-    setsockopt(generalSocket_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-    setsockopt(generalSocket_, SOL_SOCKET, SO_REUSEPORT, &reuse, sizeof(reuse));
-
-    // Receive timeout for general socket
-    setsockopt(generalSocket_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    if (config_.dscp >= 0) {
-        NetworkUtils::setQoSTrafficClass(generalSocket_, config_.dscp);
-    }
-
-    // Bind to general port
-    struct sockaddr_in gaddr;
-    std::memset(&gaddr, 0, sizeof(gaddr));
-    gaddr.sin_family = AF_INET;
-    gaddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    gaddr.sin_port = htons(config_.generalPort);
-
-    if (bind(generalSocket_, reinterpret_cast<struct sockaddr*>(&gaddr), sizeof(gaddr)) < 0) {
-        errorsOut << "[PTPSlave] Failed to bind general socket to port "
-                  << config_.generalPort << ": " << strerror(errno) << '\n';
-        closeSockets();
-        return false;
-    }
-
-    // Join multicast on general socket too
-    hearOwnMulticastOnly(generalSocket_);
-    if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
-        errorsOut << "[PTPSlave] Failed to join multicast " << kPTPPrimaryMulticast
-                  << " on general socket: " << strerror(errno) << '\n';
-        closeSockets();
-        return false;
-    }
-
-    // Pdelay_Resp_Follow_Up is a general message, so the peer group has to be
-    // joined on this socket as well.
-    if (config_.delayMechanism == DelayMechanism::PeerToPeer) {
-        struct ip_mreq peerMreq = mreq;
-        peerMreq.imr_multiaddr.s_addr = inet_addr(kPTPPeerDelayMulticast);
-        if (setsockopt(generalSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &peerMreq,
-                       sizeof(peerMreq)) < 0) {
-            errorsOut << "[PTPSlave] Failed to join multicast "
-                      << kPTPPeerDelayMulticast << " on general socket: "
-                      << strerror(errno) << '\n';
-            closeSockets();
-            return false;
-        }
-    }
-
-    // The general socket was receive-only until peer delay gave it something
-    // to send (Pdelay_Resp_Follow_Up), and a socket with no outgoing
-    // multicast interface answers "No route to host".
-    setsockopt(generalSocket_, IPPROTO_IP, IP_MULTICAST_IF,
-               &mreq.imr_interface, sizeof(mreq.imr_interface));
-    setsockopt(generalSocket_, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
-    setsockopt(generalSocket_, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
-
-    std::cout << "[PTPSlave] Sockets created: event=" << config_.eventPort
-              << " general=" << config_.generalPort
-              << " multicast=" << kPTPPrimaryMulticast << '\n';
-
-    return true;
-}
-
-void PTPSlave::closeSockets() {
-    if (eventSocket_ >= 0) {
-        close(eventSocket_);
-        eventSocket_ = -1;
-    }
-    if (generalSocket_ >= 0) {
-        close(generalSocket_);
-        generalSocket_ = -1;
-    }
-}
-
-// ============================================================================
 // Receive Thread — handles Sync (event), Follow_Up (general), Announce
 // ============================================================================
 
 void PTPSlave::receiveThread() {
-    uint8_t buf[kMaxPTPMessageSize];
+    const PTPSlaveSockets::Handler dispatch = [this](const uint8_t* data, size_t len,
+                                                     uint64_t receiveTimeNs, bool onEventSocket) {
+        dispatchMessage(data, len, receiveTimeNs, onEventSocket);
+    };
 
     while (running_.load(std::memory_order_acquire)) {
-        // Use select() to monitor both sockets
-        fd_set readfds;
-        FD_ZERO(&readfds);
-
-        int maxfd = -1;
-        addReadable(eventSocket_, &readfds, maxfd);
-        addReadable(generalSocket_, &readfds, maxfd);
-
-        if (maxfd < 0) break;
-
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 250000; // 250ms timeout
-
-        int ret = select(maxfd + 1, &readfds, nullptr, nullptr, &tv);
-        if (ret < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        // ret == 0, nothing arrived, goes on to the Announce timeout below:
-        // select() has cleared the set, so neither socket is read, and a
-        // segment gone silent is the case the receipt timeout is for
-        // (IEEE 1588-2008 sec 9.2.6.11).
-
-        // Check event socket (Sync; Delay_Resp is tolerated here too --
-        // it belongs on the general socket per Table 15, and that is
-        // where it is really handled since 2026-08-31, but accepting it
-        // on 319 costs nothing and covers a master that misplaces it)
-        if (eventSocket_ >= 0 && FD_ISSET(eventSocket_, &readfds)) {
-            // Use recvmsg to get kernel timestamp
-            struct msghdr msg;
-            struct iovec iov;
-            char control[256];
-
-            iov.iov_base = buf;
-            iov.iov_len = sizeof(buf);
-            msg.msg_name = nullptr;
-            msg.msg_namelen = 0;
-            msg.msg_iov = &iov;
-            msg.msg_iovlen = 1;
-            msg.msg_control = control;
-            msg.msg_controllen = sizeof(control);
-            msg.msg_flags = 0;
-
-            ssize_t n = recvmsg(eventSocket_, &msg, 0);
-            if (n >= static_cast<ssize_t>(kPTPHeaderSize)) {
-                // Extract kernel receive timestamp if available
-                uint64_t receiveTimeNs = getSystemTimeNs(); // fallback
-                struct cmsghdr* cmsg;
-                for (cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
-                     cmsg = CMSG_NXTHDR(&msg, cmsg)) {
-                    if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMP) {
-                        const struct timeval* tvp =
-                            reinterpret_cast<const struct timeval*>(CMSG_DATA(cmsg));
-                        receiveTimeNs = static_cast<uint64_t>(tvp->tv_sec) * 1000000000ULL +
-                                        static_cast<uint64_t>(tvp->tv_usec) * 1000ULL;
-                        break;
-                    }
-                }
-
-                dispatchMessage(buf, static_cast<size_t>(n), receiveTimeNs, true);
-            }
-        }
-
-        // Check general socket (Follow_Up, Announce)
-        if (generalSocket_ >= 0 && FD_ISSET(generalSocket_, &readfds)) {
-            ssize_t n = recv(generalSocket_, buf, sizeof(buf), 0);
-            if (n >= static_cast<ssize_t>(kPTPHeaderSize)) {
-                dispatchMessage(buf, static_cast<size_t>(n), 0, false);
-            }
-        }
+        const PTPSlaveSockets::Wait wait = sockets_.receive(dispatch);
+        if (wait == PTPSlaveSockets::Wait::Failed) break;
+        if (wait == PTPSlaveSockets::Wait::Interrupted) continue;
 
         // Check for announce timeout (master lost)
         followBestMaster(std::chrono::steady_clock::now());
@@ -650,56 +373,46 @@ void WritePortIdentity(uint8_t* msg, size_t offset, const PTPPortIdentity& id) {
 PTPSlave::PdelayReqMessage PTPSlave::beginPdelayReq(const std::function<uint64_t()>& now) {
     PdelayReqMessage msg{};
 
-    // The whole exchange in one step and before the request is on the wire.
-    // The neighbour may answer before the send returns, and with only the
-    // sequence recorded by then its answer was dropped, or measured with the
+    // The whole exchange is recorded in one step and before the request is on
+    // the wire. The neighbour may answer before the send returns, and with only
+    // the sequence recorded by then its answer was dropped, or measured with the
     // t1 of the request before.
     std::lock_guard<std::mutex> lock(pdelayMutex_);
     BuildPeerHeader(msg.data(), PTPMessageType::Pdelay_Req, msg.size(),
-                    static_cast<uint8_t>(config_.domain), selfPortId_,
-                    ++pdelayReqSequenceId_, false);
-    // originTimestamp is left zero: t1 is our own send time, taken below, and
-    // the responder never reads the field (sec 11.4.2).
+                    static_cast<uint8_t>(config_.domain), selfPortId_, 0, false);
+    // originTimestamp is left zero: t1 is our own send time, and the responder
+    // never reads the field (sec 11.4.2).
 
-    t4_pdelayRespReceiveTimeNs_ = 0;
-    t2_pdelayRequestReceipt_ = PTPTimestamp();
-    pdelayRespCorrectionField_ = 0;
-    waitingForPdelayResp_ = true;
-    waitingForPdelayFollowUp_ = false;
-    t1_pdelayReqSendTimeNs_ = now();
+    // t1 is read in there, last: only the id is left to write.
+    const uint16_t seqId = peerExchange_.request(now);
+    msg[30] = static_cast<uint8_t>((seqId >> 8) & 0xFF);
+    msg[31] = static_cast<uint8_t>(seqId & 0xFF);
     return msg;
 }
 
 bool PTPSlave::sendPdelayReq() {
-    if (eventSocket_ < 0) return false;
-
-    struct sockaddr_in dest;
-    std::memset(&dest, 0, sizeof(dest));
-    dest.sin_family = AF_INET;
-    dest.sin_addr.s_addr = inet_addr(kPTPPeerDelayMulticast);
-    dest.sin_port = htons(config_.eventPort);
+    if (!sockets_.isOpen(PTPSlaveSockets::Channel::Event)) return false;
 
     // t1 is read in there, right before sending.
-    const PdelayReqMessage msg = beginPdelayReq(&PTPSlave::getSystemTimeNs);
-    const ssize_t sent = sendto(eventSocket_, msg.data(), msg.size(), 0,
-                                reinterpret_cast<struct sockaddr*>(&dest),
-                                sizeof(dest));
-    if (sent < 0) {
+    const PdelayReqMessage msg = beginPdelayReq(&PTPSlaveSockets::systemTimeNs);
+    if (!sockets_.send(PTPSlaveSockets::Channel::Event, PTPSlaveSockets::Group::PeerDelay,
+                       msg.data(), msg.size())) {
         std::cerr << "[PTPSlave] Failed to send Pdelay_Req: " << strerror(errno)
                   << '\n';
         std::lock_guard<std::mutex> lock(pdelayMutex_);
-        waitingForPdelayResp_ = false;
+        peerExchange_.dropRequest();
         return false;
     }
 
-    pdelayReqSentCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.pdelayReqSent.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
 // A peer-to-peer port that never answers leaves its neighbour unable to
 // measure the link, so this end responds even though it is slave-only.
 bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) {
-    if (eventSocket_ < 0 || generalSocket_ < 0) return false;
+    if (!sockets_.isOpen(PTPSlaveSockets::Channel::Event) ||
+        !sockets_.isOpen(PTPSlaveSockets::Channel::General)) return false;
 
     uint8_t resp[kMinPdelayRespSize];
     BuildPeerHeader(resp, PTPMessageType::Pdelay_Resp, sizeof(resp),
@@ -708,13 +421,8 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     WriteTimestamp(resp, kTimestampOffset, receiptTimeNs);   // t2
     WritePortIdentity(resp, kRequestingPortOffset, request.sourcePortIdentity);
 
-    struct sockaddr_in dest;
-    std::memset(&dest, 0, sizeof(dest));
-    dest.sin_family = AF_INET;
-    dest.sin_addr.s_addr = inet_addr(kPTPPeerDelayMulticast);
-    dest.sin_port = htons(config_.eventPort);
-    if (sendto(eventSocket_, resp, sizeof(resp), 0,
-               reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest)) < 0) {
+    if (!sockets_.send(PTPSlaveSockets::Channel::Event, PTPSlaveSockets::Group::PeerDelay,
+                       resp, sizeof(resp))) {
         std::cerr << "[PTPSlave] Failed to send Pdelay_Resp: " << strerror(errno)
                   << '\n';
         return false;
@@ -722,7 +430,7 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
 
     // Two-step: the turnaround this end took is carried in the Follow_Up as
     // t3, so the requester can subtract it.
-    const uint64_t t3 = getSystemTimeNs();
+    const uint64_t t3 = PTPSlaveSockets::systemTimeNs();
     uint8_t followUp[kMinPdelayRespSize];
     BuildPeerHeader(followUp, PTPMessageType::Pdelay_Resp_FU, sizeof(followUp),
                     static_cast<uint8_t>(config_.domain), selfPortId_,
@@ -736,15 +444,14 @@ bool PTPSlave::sendPdelayResp(const PTPHeader& request, uint64_t receiptTimeNs) 
     WritePortIdentity(followUp, kRequestingPortOffset,
                       request.sourcePortIdentity);
 
-    dest.sin_port = htons(config_.generalPort);
-    if (sendto(generalSocket_, followUp, sizeof(followUp), 0,
-               reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest)) < 0) {
+    if (!sockets_.send(PTPSlaveSockets::Channel::General, PTPSlaveSockets::Group::PeerDelay,
+                       followUp, sizeof(followUp))) {
         std::cerr << "[PTPSlave] Failed to send Pdelay_Resp_Follow_Up: "
                   << strerror(errno) << '\n';
         return false;
     }
 
-    pdelayReqAnsweredCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.pdelayReqAnswered.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -762,26 +469,20 @@ void PTPSlave::handlePdelayResp(const PTPHeader& header, const uint8_t* data,
     ptpParsePortIdentity(data, kRequestingPortOffset, requestingPort);
     if (!(requestingPort == selfPortId_)) return;      // answering someone else
 
-    const bool isTwoStep = (header.flagField & kFlagTwoStep) != 0;
-    bool complete = false;
+    PTPTimestamp t2;
+    if (!ptpParseTimestamp(data, kTimestampOffset, t2)) return;
+
+    std::optional<PTPPeerAnswer> answer;
     {
         std::lock_guard<std::mutex> lock(pdelayMutex_);
-        if (!waitingForPdelayResp_) return;
-        if (header.sequenceId != pdelayReqSequenceId_) return;
-
-        if (!ptpParseTimestamp(data, kTimestampOffset, t2_pdelayRequestReceipt_)) return;
-        t4_pdelayRespReceiveTimeNs_ = receiveTimeNs;
-        pdelayRespCorrectionField_ = header.correctionField;
-        pdelayResponder_ = header.sourcePortIdentity;
-        waitingForPdelayResp_ = false;
-        waitingForPdelayFollowUp_ = isTwoStep;
-        complete = !isTwoStep;
+        answer = peerExchange_.response(
+            header.sequenceId, header.sourcePortIdentity,
+            static_cast<int64_t>(t2.toNanoseconds()), static_cast<int64_t>(receiveTimeNs),
+            header.correctionField, (header.flagField & kFlagTwoStep) != 0);
     }
-    pdelayRespCount_.fetch_add(1, std::memory_order_relaxed);
-
-    // One-step responder: it folded its turnaround into the correction field,
-    // so there is nothing left to wait for and t3 - t2 is zero.
-    if (complete) completePdelay(0, 0);
+    if (!answer) return;
+    counts_.pdelayResp.fetch_add(1, std::memory_order_relaxed);
+    if (answer->linkDelayNs) storeFilteredPathDelay(*answer->linkDelayNs);
 }
 
 void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* data) {
@@ -791,47 +492,21 @@ void PTPSlave::handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* 
     ptpParsePortIdentity(data, kRequestingPortOffset, requestingPort);
     if (!(requestingPort == selfPortId_)) return;
 
-    int64_t t3MinusT2 = 0;
+    PTPTimestamp t3;
+    if (!ptpParseTimestamp(data, kTimestampOffset, t3)) return;
+
+    std::optional<PTPPeerAnswer> answer;
     {
         std::lock_guard<std::mutex> lock(pdelayMutex_);
-        if (!waitingForPdelayFollowUp_) return;
-        if (header.sequenceId != pdelayReqSequenceId_) return;
-        // Its t3 is by the clock that gave t2. Where two ports answer the same
-        // request, that of the other one is another clock's.
-        if (!(header.sourcePortIdentity == pdelayResponder_)) return;
-
-        PTPTimestamp t3;
-        if (!ptpParseTimestamp(data, kTimestampOffset, t3)) return;
-        t3MinusT2 = static_cast<int64_t>(t3.toNanoseconds())
-                    - static_cast<int64_t>(t2_pdelayRequestReceipt_.toNanoseconds());
-        waitingForPdelayFollowUp_ = false;
+        answer = peerExchange_.followUp(header.sequenceId, header.sourcePortIdentity,
+                                        static_cast<int64_t>(t3.toNanoseconds()),
+                                        header.correctionField);
     }
-    pdelayRespFollowUpCount_.fetch_add(1, std::memory_order_relaxed);
-    completePdelay(t3MinusT2, header.correctionField);
-}
-
-// meanLinkDelay = ((t4 - t1) - (t3 - t2) - corrections) / 2, IEEE 1588-2008
-// sec 11.4.2. It goes through the same filter and the same published path
-// delay as the end-to-end measurement, so the offset arithmetic downstream
-// does not care which mechanism produced it.
-void PTPSlave::completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection) {
-    int64_t t1Ns = 0;
-    int64_t t4Ns = 0;
-    int64_t correctionNs = 0;
-    {
-        std::lock_guard<std::mutex> lock(pdelayMutex_);
-        if (t1_pdelayReqSendTimeNs_ == 0 || t4_pdelayRespReceiveTimeNs_ == 0) {
-            return;
-        }
-        t1Ns = static_cast<int64_t>(t1_pdelayReqSendTimeNs_);
-        t4Ns = static_cast<int64_t>(t4_pdelayRespReceiveTimeNs_);
-        correctionNs = ptpCorrectionToNanoseconds(pdelayRespCorrectionField_,
-                                                  followUpCorrection);
-    }
-
-    const int64_t linkDelay =
-        ((t4Ns - t1Ns) - t3MinusT2Ns - correctionNs) / 2;
-    storeFilteredPathDelay(linkDelay);
+    if (!answer) return;
+    counts_.pdelayRespFollowUp.fetch_add(1, std::memory_order_relaxed);
+    // The same filter and the same published path delay as the end-to-end
+    // measurement: the offset arithmetic does not care which produced it.
+    if (answer->linkDelayNs) storeFilteredPathDelay(*answer->linkDelayNs);
 }
 
 // ============================================================================
@@ -867,11 +542,11 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
     // Profile check: a gPTP master (majorSdoId 1) on this domain used to be
     // followed as if it were ours.
     if (config_.enforceMajorSdoId && header.getMajorSdoId() != config_.majorSdoId) {
-        sdoIdMismatchCount_.fetch_add(1, std::memory_order_relaxed);
+        counts_.sdoIdMismatch.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     if (header.domainNumber != config_.domain) {
-        domainMismatchCount_.fetch_add(1, std::memory_order_relaxed);
+        counts_.domainMismatch.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -881,7 +556,7 @@ void PTPSlave::dispatchMessage(const uint8_t* data, size_t len, uint64_t receive
     // for the length again.
     const PTPMessageCheck check = ptpCheckMessage(data, len);
     if (check == PTPMessageCheck::Malformed) {
-        malformedCount_.fetch_add(1, std::memory_order_relaxed);
+        counts_.malformed.fetch_add(1, std::memory_order_relaxed);
     }
     if (check != PTPMessageCheck::Ok) return;
 
@@ -1033,13 +708,13 @@ void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data,
     // timestamp. Counted rather than dropped in silence, because a master
     // this slave refuses looks exactly like no master at all.
     if (config_.twoStepOnly && !isTwoStep) {
-        oneStepRejectedCount_.fetch_add(1, std::memory_order_relaxed);
+        counts_.oneStepRejected.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
     if (!isFromParent(header.sourcePortIdentity)) return;
 
-    syncCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.sync.fetch_add(1, std::memory_order_relaxed);
 
     // Two-step: wait for Follow_Up with the precise t1.
     // One-step: origin timestamp in Sync IS t1.
@@ -1059,7 +734,7 @@ void PTPSlave::handleSync(const PTPHeader& header, const uint8_t* data,
 void PTPSlave::handleFollowUp(const PTPHeader& header, const uint8_t* data) {
     if (!isFromParent(header.sourcePortIdentity)) return;
 
-    followUpCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.followUp.fetch_add(1, std::memory_order_relaxed);
 
     std::optional<PTPSyncTimes> complete;
     {
@@ -1077,7 +752,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
     // t4 is on the clock t1 came from.
     if (!isFromParent(header.sourcePortIdentity)) return;
 
-    delayRespCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.delayResp.fetch_add(1, std::memory_order_relaxed);
 
     // logMinDelayReqInterval: the rate this master wants Delay_Req at
     // (IEEE 1588-2008 sec 9.5.11.2). Recorded whatever the message turns out
@@ -1121,7 +796,7 @@ void PTPSlave::handleDelayResp(const PTPHeader& header, const uint8_t* data) {
 }
 
 void PTPSlave::handleAnnounce(const PTPHeader& header, const uint8_t* data) {
-    announceCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.announce.fetch_add(1, std::memory_order_relaxed);
 
     // Parse announce data
     PTPAnnounceData announce;
@@ -1207,22 +882,14 @@ std::optional<PTPSlave::DelayReqMessage> PTPSlave::beginDelayReq(
 }
 
 bool PTPSlave::sendDelayReq() {
-    if (eventSocket_ < 0) return false;
-
-    // Send to multicast
-    struct sockaddr_in dest;
-    std::memset(&dest, 0, sizeof(dest));
-    dest.sin_family = AF_INET;
-    dest.sin_addr.s_addr = inet_addr(kPTPPrimaryMulticast);
-    dest.sin_port = htons(config_.eventPort);
+    if (!sockets_.isOpen(PTPSlaveSockets::Channel::Event)) return false;
 
     // t3 is read in there, right before sending.
-    const std::optional<DelayReqMessage> msg = beginDelayReq(&PTPSlave::getSystemTimeNs);
+    const std::optional<DelayReqMessage> msg = beginDelayReq(&PTPSlaveSockets::systemTimeNs);
     if (!msg.has_value()) return false;
 
-    ssize_t sent = sendto(eventSocket_, msg->data(), msg->size(), 0,
-                          reinterpret_cast<struct sockaddr*>(&dest), sizeof(dest));
-    if (sent < 0) {
+    if (!sockets_.send(PTPSlaveSockets::Channel::Event, PTPSlaveSockets::Group::Primary,
+                       msg->data(), msg->size())) {
         std::cerr << "[PTPSlave] Failed to send Delay_Req: "
                   << strerror(errno) << '\n';
         std::lock_guard<std::mutex> lock(exchangeMutex_);
@@ -1230,7 +897,7 @@ bool PTPSlave::sendDelayReq() {
         return false;
     }
 
-    delayReqSentCount_.fetch_add(1, std::memory_order_relaxed);
+    counts_.delayReqSent.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -1248,7 +915,7 @@ void PTPSlave::calculateOffset(const PTPSyncTimes& sync) {
 
     // offsetFromMaster = t2 - t1 - meanPathDelay (IEEE 1588-2008 sec 11.2),
     // with the delay the last exchanges measured: handleDelayResp() stores it
-    // end to end, completePdelay() peer to peer. Zero until one has. Taking it
+    // end to end, handlePdelayResp() and handlePdelayRespFollowUp() peer to peer. Zero until one has. Taking it
     // off fits in 64 bits as well: it is a second at most, and the times a
     // message may carry end six hundred million seconds before the bits do.
     const int64_t offset =
@@ -1334,13 +1001,6 @@ void PTPSlave::reportMeasurement(bool valid) {
 // ============================================================================
 // Utility
 // ============================================================================
-
-uint64_t PTPSlave::getSystemTimeNs() {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
-           static_cast<uint64_t>(ts.tv_nsec);
-}
 
 bool PTPSlave::getInterfaceMAC(uint8_t mac[6]) const {
     return copyInterfaceMAC(config_.interfaceName, mac);

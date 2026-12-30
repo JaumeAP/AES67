@@ -107,6 +107,7 @@ add_executable(TestPTPClock
     ../NetworkEngine/PTP/PTPClock.cpp
     ../NetworkEngine/PTP/PTPDInterface.cpp
     ../NetworkEngine/PTP/PTPSlave.cpp
+    ../NetworkEngine/PTP/PTPSlaveSockets.cpp
     ../NetworkEngine/PTP/PTPMaster.cpp
     ../NetworkEngine/PTP/PTPArbitrator.cpp
     ../NetworkEngine/PTP/CoreAudioClockSource.cpp
@@ -755,6 +756,7 @@ foreach(suite StreamManager SinkRepoint SinkRepointNetwork SenderRepoint MultiSt
         ../NetworkEngine/PTP/PTPClock.cpp
         ../NetworkEngine/PTP/PTPDInterface.cpp
         ../NetworkEngine/PTP/PTPSlave.cpp
+        ../NetworkEngine/PTP/PTPSlaveSockets.cpp
         ../NetworkEngine/PTP/PTPMaster.cpp
         ../NetworkEngine/PTP/PTPArbitrator.cpp
         ../NetworkEngine/PTP/CoreAudioClockSource.cpp

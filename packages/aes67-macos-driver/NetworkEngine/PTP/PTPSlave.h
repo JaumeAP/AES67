@@ -19,7 +19,6 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <iosfwd>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -36,7 +35,10 @@
 #include "NetworkEngine/PTP/PTPLockedOffset.h"
 #include "NetworkEngine/PTP/PTPOffsetTracker.h"
 #include "NetworkEngine/PTP/PTPPathDelayFilter.h"
+#include "NetworkEngine/PTP/PTPPeerDelayExchange.h"
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
+#include "NetworkEngine/PTP/PTPSlaveCounters.h"
+#include "NetworkEngine/PTP/PTPSlaveSockets.h"
 
 namespace AES67 {
 
@@ -97,31 +99,31 @@ public:
     // Non-zero means a master is on this domain that this slave will not
     // follow, which looks exactly like silence unless it is counted.
     int getOneStepRejectedCount() const {
-        return oneStepRejectedCount_.load(std::memory_order_relaxed);
+        return counts_.oneStepRejected.load(std::memory_order_relaxed);
     }
     int getSdoIdMismatchCount() const {
-        return sdoIdMismatchCount_.load(std::memory_order_relaxed);
+        return counts_.sdoIdMismatch.load(std::memory_order_relaxed);
     }
     // Messages of our domain dropped for a length or a timestamp the standard
     // does not allow. A master whose messages are all like that looks like
     // silence as well.
     int getMalformedCount() const {
-        return malformedCount_.load(std::memory_order_relaxed);
+        return counts_.malformed.load(std::memory_order_relaxed);
     }
 
     // Peer-delay counters. The link delay itself is getMeanPathDelayNs():
     // in peer-to-peer mode that is what the Pdelay exchange measured.
     int getPdelayReqSentCount() const {
-        return pdelayReqSentCount_.load(std::memory_order_relaxed);
+        return counts_.pdelayReqSent.load(std::memory_order_relaxed);
     }
     int getPdelayRespCount() const {
-        return pdelayRespCount_.load(std::memory_order_relaxed);
+        return counts_.pdelayResp.load(std::memory_order_relaxed);
     }
     int getPdelayRespFollowUpCount() const {
-        return pdelayRespFollowUpCount_.load(std::memory_order_relaxed);
+        return counts_.pdelayRespFollowUp.load(std::memory_order_relaxed);
     }
     int getPdelayReqAnsweredCount() const {
-        return pdelayReqAnsweredCount_.load(std::memory_order_relaxed);
+        return counts_.pdelayReqAnswered.load(std::memory_order_relaxed);
     }
 
     // Milliseconds for a logMessageInterval, or 0 when it is unusable
@@ -182,11 +184,6 @@ public:
     void updateDiagnostics(PTPDiagnostics& diag) const;
 
 private:
-    // Socket management
-    /// Says what went wrong to `errorsOut`.
-    bool createSockets(std::ostream& errorsOut);
-    void closeSockets();
-
     // Main receive thread
     void receiveThread();
 
@@ -235,9 +232,6 @@ private:
     void handlePdelayResp(const PTPHeader& header, const uint8_t* data,
                           uint64_t receiveTimeNs);
     void handlePdelayRespFollowUp(const PTPHeader& header, const uint8_t* data);
-    // linkDelay = ((t4 - t1) - (t3 - t2) - corrections) / 2, filtered and
-    // published as the path delay the offset arithmetic uses.
-    void completePdelay(int64_t t3MinusT2Ns, int64_t followUpCorrection);
     void storeFilteredPathDelay(int64_t delayNs);
 
     // Offset of a complete Sync: t2 - t1 - meanPathDelay. Once per Sync.
@@ -251,18 +245,13 @@ private:
     /// masterMutex_ and callbackMutex_ in turn: call it holding neither.
     void reportMeasurement(bool valid);
 
-    // Get current system time in nanoseconds
-    static uint64_t getSystemTimeNs();
-
     // Get MAC address of the configured interface
     bool getInterfaceMAC(uint8_t mac[6]) const;
 
     // Configuration
     PTPSlaveConfig config_;
 
-    // Sockets
-    int eventSocket_{-1};    // UDP port 319 (Sync, Delay_Req, Delay_Resp)
-    int generalSocket_{-1};  // UDP port 320 (Follow_Up, Announce)
+    PTPSlaveSockets sockets_;
 
     // Our clock identity
     PTPPortIdentity selfPortId_;
@@ -302,32 +291,11 @@ private:
     // When frequencyDriftPpb_ was last updated, by this machine's clock.
     int64_t lastDriftTimeNs_{0};
 
-    // Statistics
-    std::atomic<int> syncCount_{0};
-    std::atomic<int> followUpCount_{0};
-    std::atomic<int> delayReqSentCount_{0};
-    std::atomic<int> delayRespCount_{0};
-    std::atomic<int> announceCount_{0};
-    std::atomic<int> domainMismatchCount_{0};
-    std::atomic<int> oneStepRejectedCount_{0};
-    std::atomic<int> sdoIdMismatchCount_{0};
-    std::atomic<int> malformedCount_{0};
-    std::atomic<int> pdelayReqSentCount_{0};
-    std::atomic<int> pdelayRespCount_{0};
-    std::atomic<int> pdelayRespFollowUpCount_{0};
-    std::atomic<int> pdelayReqAnsweredCount_{0};
+    PTPSlaveCounters counts_;
 
-    // Peer-delay exchange in flight, all touched only by the receive and
-    // request threads under pdelayMutex_.
+    // Touched by the receive and request threads under pdelayMutex_.
     std::mutex pdelayMutex_;
-    uint16_t pdelayReqSequenceId_{0};
-    uint64_t t1_pdelayReqSendTimeNs_{0};
-    uint64_t t4_pdelayRespReceiveTimeNs_{0};
-    PTPTimestamp t2_pdelayRequestReceipt_;
-    int64_t pdelayRespCorrectionField_{0};
-    PTPPortIdentity pdelayResponder_;     // Who sent the Pdelay_Resp
-    bool waitingForPdelayResp_{false};
-    bool waitingForPdelayFollowUp_{false};
+    PTPPeerDelayExchange peerExchange_;
 
     // Intervals as advertised by the master, in milliseconds; 0 until one
     // has been heard, in which case the configured value stands.

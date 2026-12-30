@@ -239,6 +239,7 @@ set(AES67_NET_SOURCES
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
     NetworkEngine/PTP/PTPSlave.cpp
+    NetworkEngine/PTP/PTPSlaveSockets.cpp
     NetworkEngine/PTP/PTPService.cpp
     NetworkEngine/PTP/PTPMaster.cpp
     NetworkEngine/PTP/PTPPeerObserver.cpp
@@ -286,6 +287,7 @@ set(AES67_NET_PORTABLE_SOURCES
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
     NetworkEngine/PTP/PTPSlave.cpp
+    NetworkEngine/PTP/PTPSlaveSockets.cpp
     NetworkEngine/PTP/PTPMaster.cpp
     NetworkEngine/PTP/PTPService.cpp
     NetworkEngine/PTP/PTPPeerObserver.cpp
