@@ -12,6 +12,7 @@ name: ravenna
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-core/**'
@@ -34,6 +35,7 @@ on:
 
 jobs:
   gate:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       # doctest is a submodule of this repository and every suite includes it.

@@ -26,6 +26,7 @@ name: daemon-interop
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-macos-driver/NetworkEngine/**'
       - 'packages/aes67-macos-driver/Driver/**'
@@ -54,6 +55,7 @@ on:
 
 jobs:
   interop:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

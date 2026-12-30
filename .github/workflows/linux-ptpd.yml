@@ -12,6 +12,7 @@ name: linux-ptpd
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-linux-ptpd/**'
       - 'packages/aes67-core/**'
@@ -32,6 +33,7 @@ on:
 
 jobs:
   build:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -105,6 +107,7 @@ jobs:
   # older pair it runs on both, because the newer system carries the older
   # symbols and not the other way round.
   package:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-24.04-arm
     container: debian:bookworm
     steps:

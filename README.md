@@ -59,8 +59,9 @@ not travel with a repository:
 git config core.hooksPath .githooks
 ```
 
-Most of the workflows are for what this machine cannot check, and
-`macos.yml` is for a second opinion on what it can.
+The workflows are only for what this machine cannot check; what builds on a Mac
+is verified by the local gate alone, and no job runs while the repository is
+private.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that
 talks to the kernel does not build on a Mac at all, and packages it for the
 Pi. `.github/workflows/linux-audio.yml` does the same for the audio service,
@@ -69,11 +70,7 @@ whose ALSA half does not either, and packages it for arm64 and amd64.
 board build, which wants a PlatformIO toolchain. `.github/workflows/ravenna.yml`
 runs `aes67-profiles`, `aes67-core` and `aes67-ravenna` on Linux, because those
 three have no Apple in them and a portability nobody ever tests is a claim
-rather than a fact. `.github/workflows/macos.yml` builds the driver and the
-Manager app on a macOS runner and checks that the app comes out carrying both
--- a second Mac with a different Xcode, which is what the two packages that
-only ever built here were missing. None is a merge gate: what the others
-cover, no local run can, and that one repeats a local run on other hardware.
+rather than a fact. None is a merge gate: what they cover, no local run can.
 
 ## Building
 

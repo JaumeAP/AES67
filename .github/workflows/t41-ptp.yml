@@ -14,6 +14,7 @@ name: t41-ptp
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/t41-ptp'
       - '.github/workflows/t41-ptp.yml'
@@ -24,6 +25,7 @@ on:
 
 jobs:
   gate:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       # QNEthernet and Time come inside the t41-ptp submodule and the board

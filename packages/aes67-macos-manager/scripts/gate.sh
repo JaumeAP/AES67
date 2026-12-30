@@ -59,6 +59,20 @@ for lang in ca es en; do
 done
 test -x AES67Manager.app/Contents/MacOS/AES67Manager || {
   echo "FAIL: no app bundle produced" >&2; exit 1; }
+# When the driver package has been built, the app has to carry what it built: a
+# build that quietly embeds nothing ships an Install button with nothing behind
+# it. The daemon goes in Contents/MacOS because the LaunchDaemon plist's
+# BundleProgram names it there.
+driver_build="${AES67_BUILD_DIR:-../aes67-macos-driver/build}"
+if [ -d "$driver_build/AES67Driver.driver" ]; then
+  test -d AES67Manager.app/Contents/Resources/AES67Driver.driver || {
+    echo "FAIL: the app carries no AES67Driver.driver" >&2; exit 1; }
+fi
+if [ -x "$driver_build/aes67ptpd" ]; then
+  test -x AES67Manager.app/Contents/MacOS/aes67ptpd &&
+  test -f AES67Manager.app/Contents/Library/LaunchDaemons/com.aes67driver.ptpd.plist || {
+    echo "FAIL: the app carries no aes67ptpd or its LaunchDaemon" >&2; exit 1; }
+fi
 
 # ---------------------------------------------------------------------------
 # The analysis half, under AES67_ANALYSE=1. Swift has no clang-tidy, and the
