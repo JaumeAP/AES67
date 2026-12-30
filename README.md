@@ -28,7 +28,8 @@ platform-freedom contract, the driver has a CMake sanity check, `t41-ptp`
 compiles for the board. None of them depends on another package's gate to be
 covered.
 
-`scripts/gate.sh` runs the checks of every package in order and stops at the first failure. It
+`scripts/gate.sh` runs the checks of every package, or of the ones named as
+arguments, in order and stops at the first failure. It
 owns no checks of its own; it knows which packages there are and nothing about
 what any of them does.
 
@@ -50,10 +51,15 @@ packages/aes67-linux-audio/scripts/gate.sh
 packages/t41-ptp/scripts/gate.sh
 ```
 
-Verification is local. `.githooks/pre-push` runs `scripts/gate.sh` before every
-push and asks about the static analysis when the push is to the default branch;
-a fresh clone has to opt in once, because hook configuration is local and does
-not travel with a repository:
+Verification is local. Before a push, `.githooks/pre-push` runs the gates of the
+packages the pushed commits touch and of those built from them
+(`scripts/gate-select.sh` picks them, `scripts/test-gate-select.sh` checks the
+choice), and asks about the static analysis when the push is to the default
+branch. A change to the build outside `packages/`, or a push it cannot work out,
+runs every package; documentation alone runs nothing. A Mac leaves the two Linux
+packages to GitHub Actions, unless GitHub does not confirm that the repository
+is public. A fresh clone has to opt in once, because hook configuration is local
+and does not travel with a repository:
 
 ```bash
 git config core.hooksPath .githooks

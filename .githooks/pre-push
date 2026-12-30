@@ -1,5 +1,6 @@
 #!/bin/bash
-# Runs every package's own gate before any push, through scripts/gate.sh.
+# Runs, before a push, the gates of the packages it touches and of those built
+# from them, through scripts/gate.sh; scripts/gate-select.sh picks them.
 # The only check of the macOS half: GitHub Actions covers Linux only.
 #
 # Two speeds, on purpose. A push to a working branch gets the cheap half --
@@ -36,8 +37,10 @@ to_default_branch=0
 default_branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
 default_branch="${default_branch:-main}"
 
-while read -r _local_ref local_sha remote_ref _remote_sha; do
+refs=""
+while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
+  refs+="$local_ref $local_sha $remote_ref $remote_sha"$'\n'
   saw_refs=1
   [ "$local_sha" = "0000000000000000000000000000000000000000" ] || only_deletes=0
   [ "${remote_ref:-}" = "refs/heads/$default_branch" ] && to_default_branch=1
@@ -52,6 +55,14 @@ if [ "$only_deletes" = "1" ]; then
   echo "pre-push: deletion only, nothing to build"
   exit 0
 fi
+
+selection="$(printf '%s' "$refs" |
+  "$repo_root/scripts/gate-select.sh" "${1:-}" "${2:-}" "$default_branch")" || selection=all
+if [ -z "$selection" ]; then
+  echo "pre-push: nothing to build"
+  exit 0
+fi
+[ "$selection" = "all" ] && selection=""
 
 analyse="${AES67_ANALYSE:-}"
 if [ -z "$analyse" ] && [ "$to_default_branch" = "1" ]; then
@@ -80,8 +91,9 @@ if [ -z "$analyse" ] && [ "$to_default_branch" = "1" ]; then
 fi
 analyse="${analyse:-0}"
 
-echo "pre-push: running scripts/gate.sh"
-if AES67_ANALYSE="$analyse" "$repo_root/scripts/gate.sh"; then
+echo "pre-push: running scripts/gate.sh ${selection:-(every package)}"
+# Unquoted on purpose: one argument per package, none for every package.
+if AES67_ANALYSE="$analyse" "$repo_root/scripts/gate.sh" $selection; then
   exit 0
 fi
 echo "pre-push: build or tests failed -- push aborted. Fix, or push with --no-verify." >&2

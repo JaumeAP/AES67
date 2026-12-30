@@ -29,25 +29,38 @@
 # checkout (a GitHub runner, for one) had no such leftover and
 # failed the check every time.
 #
-# .githooks/pre-push runs this. Opt in per clone with
-# `git config core.hooksPath .githooks`, since hook configuration is local and
-# does not travel with a repository.
+# .githooks/pre-push runs this, with the packages scripts/gate-select.sh picks
+# for the push. Opt in per clone with `git config core.hooksPath .githooks`,
+# since hook configuration is local and does not travel with a repository.
 #
 #   scripts/gate.sh              the cheap half of every package
+#   scripts/gate.sh aes67-core   only the packages named, in the order above
 #   AES67_ANALYSE=1 scripts/gate.sh   plus each package's analysis half: clang-tidy,
 #                                     cppcheck, the suites under ASan and UBSan, the
 #                                     parsers fuzzed, and line coverage
-#
-# Arguments are passed through to each package gate, so `--clean` or
-# `--analyse` reach the ones that understand them and are refused by the ones
-# that do not -- which is why they are not forwarded by default.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+only="$*"
+# A name that matches no package must not pass for a gate that ran.
+for name in "$@"; do
+  case "$name" in
+    aes67-profiles|aes67-core|aes67-ravenna|aes67-macos-driver|aes67-macos-controller) ;;
+    aes67-macos-manager|aes67-linux-ptpd|aes67-linux-audio|t41-ptp) ;;
+    *) echo "FAIL: no package called $name" >&2; exit 2 ;;
+  esac
+done
+
 run() {
   local name="$1"; shift
+  if [ -n "$only" ]; then
+    case " $only " in
+      *" $name "*) ;;
+      *) return 0 ;;
+    esac
+  fi
   echo
   echo "######## $name"
   if ! "$@"; then
@@ -82,7 +95,7 @@ run "aes67-linux-audio"  packages/aes67-linux-audio/scripts/gate.sh
 # carry a second one of its own at external/ravenna-alsa-lkm, which meant the
 # same module at two revisions in one tree.
 lkm="external/aes67-linux-daemon/3rdparty/ravenna-alsa-lkm"
-if [ -d "$lkm/Butler" ]; then
+if [ -z "$only" ] && [ -d "$lkm/Butler" ]; then
   echo
   echo "######## ravenna-alsa-lkm"
   echo "==> Excluding Butler/ from the checkout (a binary nothing here uses)"
@@ -97,4 +110,4 @@ fi
 run "t41-ptp"            packages/t41-ptp/scripts/gate.sh
 
 echo
-echo "######## every package passed"
+echo "######## ${only:-every package} passed"
