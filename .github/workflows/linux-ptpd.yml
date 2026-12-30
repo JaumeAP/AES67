@@ -12,6 +12,7 @@ name: linux-ptpd
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-linux-ptpd/**'
       - 'packages/aes67-core/**'

@@ -22,6 +22,7 @@ name: ravenna-lkm
 
 on:
   push:
+    branches: [main]
     paths:
       # The pointer this repository tracks. The module itself is a submodule
       # of the daemon, so no filter here can name it: it moves when this does.

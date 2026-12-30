@@ -15,6 +15,7 @@ name: macos
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-macos-driver/**'
       - 'packages/aes67-macos-manager/**'

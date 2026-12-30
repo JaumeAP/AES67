@@ -26,6 +26,7 @@ name: daemon-interop
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-macos-driver/NetworkEngine/**'
       - 'packages/aes67-macos-driver/Driver/**'

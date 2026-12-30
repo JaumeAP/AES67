@@ -14,6 +14,7 @@ name: t41-ptp
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/t41-ptp'
       - '.github/workflows/t41-ptp.yml'

@@ -12,6 +12,7 @@ name: ravenna
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-ravenna/**'
       - 'packages/aes67-core/**'

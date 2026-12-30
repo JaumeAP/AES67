@@ -7,6 +7,7 @@ name: linux-audio
 
 on:
   push:
+    branches: [main]
     paths:
       - 'packages/aes67-linux-audio/**'
       - 'packages/aes67-macos-driver/NetworkEngine/**'
