@@ -1,13 +1,23 @@
 #!/bin/bash
-# Checks scripts/gate-select.sh in a throwaway repository, with curl and uname
-# replaced, so it builds nothing and asks the network nothing. Run it by hand
-# after changing the selection or a dependency between packages.
+# Checks scripts/gate-select.sh, and how .githooks/pre-push and scripts/gate.sh
+# take its answer, in a throwaway repository with curl and uname replaced, so it
+# builds nothing and asks the network nothing. It reads the real tree only for
+# the dependencies between packages. .githooks/pre-push runs it.
 set -uo pipefail
 
-select_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gate-select.sh"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+select_sh="$root/scripts/gate-select.sh"
+# A hook hands down variables that would point git at the real repository.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
+# "X Y" for each package X whose build files name package Y.
+edges="$(git -C "$root" grep -oE '\.\./(aes67-[a-z0-9-]+|t41-ptp)' -- \
+  'packages/*CMakeLists.txt' 'packages/*.sh' 'packages/*.py' ':!packages/*/external/*' |
+  sed -E 's#^packages/([^/]+)/[^:]*:\.\./(.+)$#\1 \2#' | awk '$1 != $2' | sort -u)" || exit 1
+
 tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 mkdir "$tmp/bin" "$tmp/repo"
 printf '#!/bin/sh\necho "$FAKE_OS"\n' > "$tmp/bin/uname"
@@ -16,7 +26,7 @@ chmod +x "$tmp/bin/uname" "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH" FAKE_OS=Darwin FAKE_REPLY='  "private": false,'
 
 cd "$tmp/repo" || exit 1
-git init -q
+git init -q || exit 1
 commit() {
   git add -A && git -c user.name=t -c user.email=t@example.invalid \
     -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm c --allow-empty
@@ -53,7 +63,7 @@ pushes() {
 apps="aes67-macos-driver aes67-macos-controller aes67-macos-manager"
 core="aes67-core aes67-ravenna $apps"
 
-check "documentation only" "" "$(pushes README.md docs/a.txt packages/aes67-core/README.md a.png)"
+check "documentation only" none "$(pushes README.md docs/a.txt packages/aes67-core/README.md a.png)"
 for file in CMakeLists.txt scripts/gate.sh external/x .githooks/pre-push .gitmodules packages/new/a.c; do
   check "$file" all "$(pushes "$file")"
 done
@@ -64,7 +74,7 @@ check "ravenna" "aes67-ravenna $apps" "$(pushes packages/aes67-ravenna/a.h)"
 check "driver" "$apps" "$(pushes packages/aes67-macos-driver/a.h)"
 check "manager" "$apps" "$(pushes packages/aes67-macos-manager/a.swift)"
 check "controller" "$apps" "$(pushes packages/aes67-macos-controller/a.swift)"
-check "Linux only, public" "" "$(pushes packages/aes67-linux-ptpd/a.c packages/aes67-linux-audio/a.c)"
+check "Linux only, public" none "$(pushes packages/aes67-linux-ptpd/a.c packages/aes67-linux-audio/a.c)"
 
 linux="packages/aes67-linux-ptpd/a.c"
 check "private" aes67-linux-ptpd "$(FAKE_REPLY='  "private": true,' pushes "$linux")"
@@ -77,12 +87,89 @@ check "core, private" "$core aes67-linux-audio aes67-linux-ptpd" \
 pushes packages/aes67-ravenna/a.h > /dev/null
 tip="$(git rev-parse HEAD)"
 check "new branch" "aes67-ravenna $apps" "$(ask "$tip" "$zero")"
-check "deletion" "" "$(ask "$zero" "$base")"
+check "deletion" none "$(ask "$zero" "$base")"
+check "empty input" all "$("$select_sh" origin "$url" main < /dev/null)"
+# With no room for a temporary file, bash 3.2 skips the loop that reads <<<.
+# Later versions use a pipe there, so only 3.2 can show it.
+if [ "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"')" = 3 ]; then
+  check "failed loop" all "$(trap '' XFSZ; ulimit -f 0; ask "$tip" "$base")"
+fi
 check "remote sha not here" all "$(ask "$tip" 1111111111111111111111111111111111111111)"
 check "no remote sha" all "$(ask "$tip" "")"
 git checkout -q --orphan unrelated
 commit
 check "no merge base" all "$(ask "$(git rev-parse HEAD)" "$zero")"
+
+# The dependencies the build files name: a change to Y has to select all that a
+# change to X does, for each X that needs Y.
+selection_of() { # package
+  local path="packages/$1/a.h" line
+  [ "$1" = t41-ptp ] && path=packages/t41-ptp
+  [ -f "$tmp/sel-$1" ] || FAKE_REPLY='' pushes "$path" > "$tmp/sel-$1"
+  read -r line < "$tmp/sel-$1"
+  echo "$line"
+}
+covers() { # Y X
+  local wide name
+  wide=" $(selection_of "$1") "
+  [ "$wide" = " all " ] && return 0
+  for name in $(selection_of "$2"); do
+    [[ $wide == *" $name "* ]] || return 1
+  done
+}
+
+case $'\n'"$edges"$'\n' in
+  *$'\naes67-core aes67-profiles\n'*) ;;
+  *) check "dependencies read from the tree" "aes67-core aes67-profiles among them" "$edges" ;;
+esac
+while read -r needs needed; do
+  [ -n "$needs" ] || continue
+  covers "$needed" "$needs" ||
+    check "$needs needs $needed" "a change to $needed selects $needs" "$(selection_of "$needed")"
+done <<< "$edges"
+covers aes67-ravenna aes67-linux-ptpd &&
+  check "a missing dependency is noticed" "not covered" covered
+
+# The hook, with the selector, the gate and this test replaced.
+mkdir -p scripts
+printf '#!/bin/sh\ncat > /dev/null\n[ -n "$FAKE_SELECTION" ] && echo "$FAKE_SELECTION"\nexit "${FAKE_STATUS:-0}"\n' \
+  > scripts/gate-select.sh
+printf '#!/bin/sh\necho "gate:$*"\n' > scripts/gate.sh
+printf '#!/bin/sh\nexit "${FAKE_TEST:-0}"\n' > scripts/test-gate-select.sh
+chmod +x scripts/*.sh
+
+hook() { # local sha
+  echo "refs/heads/x $1 refs/heads/x $base" |
+    AES67_ANALYSE=0 SKIP_LOCAL_CI=0 /bin/bash "$root/.githooks/pre-push" origin "$url" 2>/dev/null |
+    grep '^gate:'
+}
+
+check "hook: none" "" "$(FAKE_SELECTION=none hook "$tip")"
+check "hook: names" "gate:aes67-core t41-ptp" "$(FAKE_SELECTION='aes67-core t41-ptp' hook "$tip")"
+check "hook: all" "gate:" "$(FAKE_SELECTION=all hook "$tip")"
+check "hook: empty answer" "gate:" "$(FAKE_SELECTION='' hook "$tip")"
+check "hook: failed selector" "gate:" "$(FAKE_SELECTION=none FAKE_STATUS=1 hook "$tip")"
+check "hook: wrong map" "" "$(FAKE_SELECTION=all FAKE_TEST=1 hook "$tip")"
+cp "$select_sh" scripts/gate-select.sh
+check "hook and selector" "gate:aes67-ravenna $apps" "$(hook "$tip")"
+check "hook and selector: deletion" "" "$(hook "$zero")"
+
+# scripts/gate.sh, over packages that only say their name.
+all_packages="aes67-profiles $core aes67-linux-ptpd aes67-linux-audio t41-ptp"
+mkdir -p "$tmp/tree/scripts"
+cp "$root/scripts/gate.sh" "$tmp/tree/scripts/"
+for name in $all_packages; do
+  mkdir -p "$tmp/tree/packages/$name/scripts"
+  printf '#!/bin/sh\necho "gate:%s"\n' "$name" > "$tmp/tree/packages/$name/scripts/gate.sh"
+  chmod +x "$tmp/tree/packages/$name/scripts/gate.sh"
+done
+ran() {
+  /bin/bash "$tmp/tree/scripts/gate.sh" "$@" 2>/dev/null | grep '^gate:' | tr '\n' ' '
+}
+check "gate.sh, no names" "$(printf 'gate:%s ' $all_packages)" "$(ran)"
+check "gate.sh, two names" "gate:aes67-core gate:t41-ptp " "$(ran t41-ptp aes67-core)"
+/bin/bash "$tmp/tree/scripts/gate.sh" nonsense > /dev/null 2>&1
+check "gate.sh, unknown name" 2 "$?"
 
 [ "$failed" = 0 ] && echo "gate-select: all checks passed"
 exit "$failed"

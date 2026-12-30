@@ -11,7 +11,7 @@
 # deliberately not wired in here -- it has scripts/gate.sh instead.
 #
 # Every package verifies itself: scripts/gate.sh runs each package's own gate,
-# and .githooks/pre-push runs that.
+# and .githooks/pre-push runs it for the packages a push touches.
 #
 # The grandmaster box was a package here too. It is a project of its own again,
 # and takes this repository as a dependency at a fixed commit.

@@ -43,24 +43,25 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+# Every package, in the order they run. Controller before manager: the manager's
+# own gate requires AES67Controller.app to already exist (it checks the installer
+# carries it), and only the controller's gate builds it.
+packages="aes67-profiles aes67-core aes67-ravenna aes67-macos-driver
+aes67-macos-controller aes67-macos-manager aes67-linux-ptpd aes67-linux-audio
+t41-ptp"
+packages="${packages//$'\n'/ }"
+
 only="$*"
 # A name that matches no package must not pass for a gate that ran.
 for name in "$@"; do
-  case "$name" in
-    aes67-profiles|aes67-core|aes67-ravenna|aes67-macos-driver|aes67-macos-controller) ;;
-    aes67-macos-manager|aes67-linux-ptpd|aes67-linux-audio|t41-ptp) ;;
+  case " $packages " in
+    *" $name "*) ;;
     *) echo "FAIL: no package called $name" >&2; exit 2 ;;
   esac
 done
 
 run() {
   local name="$1"; shift
-  if [ -n "$only" ]; then
-    case " $only " in
-      *" $name "*) ;;
-      *) return 0 ;;
-    esac
-  fi
   echo
   echo "######## $name"
   if ! "$@"; then
@@ -69,18 +70,6 @@ run() {
     exit 1
   fi
 }
-
-run "aes67-profiles"     packages/aes67-profiles/scripts/gate.sh
-run "aes67-core"         packages/aes67-core/scripts/gate.sh
-run "aes67-ravenna"      packages/aes67-ravenna/scripts/gate.sh
-run "aes67-macos-driver" packages/aes67-macos-driver/scripts/gate.sh
-# Controller before manager: the manager's own gate requires
-# AES67Controller.app to already exist (it checks the installer carries it),
-# and only the controller's gate builds it.
-run "aes67-macos-controller" packages/aes67-macos-controller/scripts/gate.sh
-run "aes67-macos-manager" packages/aes67-macos-manager/scripts/gate.sh
-run "aes67-linux-ptpd"   packages/aes67-linux-ptpd/scripts/gate.sh
-run "aes67-linux-audio"  packages/aes67-linux-audio/scripts/gate.sh
 
 # The RAVENNA ALSA kernel module is a checkout, not a package: docs/ravenna-alsa-lkm.md
 # says why. What its wrapper's gate did, this does.
@@ -94,20 +83,34 @@ run "aes67-linux-audio"  packages/aes67-linux-audio/scripts/gate.sh
 # There is one checkout of it, inside the daemon. This repository used to
 # carry a second one of its own at external/ravenna-alsa-lkm, which meant the
 # same module at two revisions in one tree.
-lkm="external/aes67-linux-daemon/3rdparty/ravenna-alsa-lkm"
-if [ -z "$only" ] && [ -d "$lkm/Butler" ]; then
-  echo
-  echo "######## ravenna-alsa-lkm"
-  echo "==> Excluding Butler/ from the checkout (a binary nothing here uses)"
-  git -C "$lkm" sparse-checkout init --no-cone > /dev/null 2>&1 || true
-  printf '/*\n!/Butler/\n' | git -C "$lkm" sparse-checkout set --stdin > /dev/null 2>&1 \
-    || echo "note: sparse-checkout not available; Butler/ stays on disk, unused"
-fi
-if [ -f "$lkm/driver/Makefile" ] && [ "$(uname -s)" = "Linux" ] \
-   && [ -d "/lib/modules/$(uname -r)/build" ]; then
-  run "ravenna-alsa-lkm" make -C "$lkm/driver"
-fi
-run "t41-ptp"            packages/t41-ptp/scripts/gate.sh
+# It runs only with every package, just before t41-ptp.
+kernel_module() {
+  local lkm="external/aes67-linux-daemon/3rdparty/ravenna-alsa-lkm"
+  if [ -d "$lkm/Butler" ]; then
+    echo
+    echo "######## ravenna-alsa-lkm"
+    echo "==> Excluding Butler/ from the checkout (a binary nothing here uses)"
+    git -C "$lkm" sparse-checkout init --no-cone > /dev/null 2>&1 || true
+    printf '/*\n!/Butler/\n' | git -C "$lkm" sparse-checkout set --stdin > /dev/null 2>&1 \
+      || echo "note: sparse-checkout not available; Butler/ stays on disk, unused"
+  fi
+  if [ -f "$lkm/driver/Makefile" ] && [ "$(uname -s)" = "Linux" ] \
+     && [ -d "/lib/modules/$(uname -r)/build" ]; then
+    run "ravenna-alsa-lkm" make -C "$lkm/driver"
+  fi
+}
+
+for name in $packages; do
+  if [ -z "$only" ]; then
+    [ "$name" = "t41-ptp" ] && kernel_module
+  else
+    case " $only " in
+      *" $name "*) ;;
+      *) continue ;;
+    esac
+  fi
+  run "$name" "packages/$name/scripts/gate.sh"
+done
 
 echo
 echo "######## ${only:-every package} passed"

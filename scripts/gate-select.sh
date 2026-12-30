@@ -4,12 +4,17 @@
 #   scripts/gate-select.sh <remote name> <remote url> <default branch>
 #
 # Standard input is what git hands pre-push, one ref per line. Standard output
-# is one line: "all", the names scripts/gate.sh takes, or nothing when there is
-# nothing to build. Whatever cannot be determined answers "all".
+# is one line: "all", "none", or the names scripts/gate.sh takes. Whatever
+# cannot be determined answers "all", and the hook reads an empty answer or a
+# failed run the same way.
 #
 # A package is selected when the push changes it, or changes a package it is
-# built from. The map below comes from the CMakeLists and the build scripts, so
-# a new dependency between packages has to be added here.
+# built from. The map below comes from the CMakeLists and the build scripts;
+# scripts/test-gate-select.sh fails when they name a dependency it misses.
+#
+# The Linux rule: when the push selects packages one by one, a Mac leaves the two
+# Linux ones to GitHub Actions if GitHub confirms the repository is public. A run
+# of every package ("all") includes them.
 set -uo pipefail
 export LC_ALL=C
 
@@ -26,8 +31,10 @@ everything() {
 # The files the push changes, per ref: against what the remote has, or, for a
 # ref it does not have yet, against where it left the default branch.
 files=""
+saw_refs=0
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
+  saw_refs=1
   [[ $local_sha =~ $zeros ]] && continue # a deletion
   [ -n "${remote_sha:-}" ] || everything
   if [[ $remote_sha =~ $zeros ]]; then
@@ -39,6 +46,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     --ignore-submodules=none "$base" "$local_sha" -- 2>/dev/null)" || everything
   files+="$changed"$'\n'
 done
+[ "$saw_refs" = 1 ] || everything
 
 selected=" "
 add() {
@@ -75,7 +83,7 @@ while IFS= read -r path; do
     # script has not heard of.
     *) everything ;;
   esac
-done <<< "$files"
+done <<< "$files" || everything # bash 3.2 needs a temporary file for <<<
 
 # True only when GitHub itself says, to a request with no credentials, that the
 # repository is public. A private one answers 404 to that; no network, a rate
@@ -91,8 +99,8 @@ repository_is_public() {
   [[ $first == *false ]]
 }
 
-# A Mac does not build the Linux half: GitHub Actions does, on pull requests,
-# and those jobs are skipped while the repository is private.
+# GitHub Actions builds the Linux packages on pull requests, and skips those
+# jobs while the repository is private.
 if [[ $selected == *" aes67-linux-"* ]] && [ "$(uname -s)" = "Darwin" ] && repository_is_public; then
   selected="${selected/ aes67-linux-ptpd / }"
   selected="${selected/ aes67-linux-audio / }"
@@ -100,4 +108,5 @@ if [[ $selected == *" aes67-linux-"* ]] && [ "$(uname -s)" = "Darwin" ] && repos
 fi
 
 selected="${selected# }"
-echo "${selected% }"
+selected="${selected% }"
+echo "${selected:-none}"
