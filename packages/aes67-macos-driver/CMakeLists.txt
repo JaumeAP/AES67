@@ -251,6 +251,7 @@ set(AES67_NET_SOURCES
     NetworkEngine/Discovery/SAPAnnouncer.cpp
     NetworkEngine/Discovery/RTCPMonitor.cpp
     NetworkEngine/Discovery/RTSPClient.cpp
+    NetworkEngine/Discovery/RTSPCodec.cpp
     NetworkEngine/Discovery/ConnectionAPIServer.cpp
     NetworkEngine/Discovery/NodeAPIRouter.cpp
     NetworkEngine/Discovery/NodeAdvertiser.cpp
@@ -295,6 +296,7 @@ set(AES67_NET_PORTABLE_SOURCES
     NetworkEngine/Discovery/RTSPServer.cpp
     NetworkEngine/Discovery/SAPAnnouncer.cpp
     NetworkEngine/Discovery/RTSPClient.cpp
+    NetworkEngine/Discovery/RTSPCodec.cpp
     NetworkEngine/Discovery/SDPFetcher.cpp
 )
 add_library(aes67_net_portable STATIC ${AES67_NET_PORTABLE_SOURCES})

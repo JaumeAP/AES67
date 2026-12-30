@@ -70,7 +70,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const std::string text(reinterpret_cast<const char*>(data), size);
 
     (void)SAPListener::parseAnnouncement(reinterpret_cast<const char*>(data), size, "192.168.0.10");
-    (void)RTSPClient::parseResponse(text);
+    (void)RTSPCodec::parseResponse(text);
     { std::string host, path; uint16_t port = 0; (void)RTSPClient::parseURL(text, host, port, path); }
     (void)ConnectionAPIServer::parsePatch(text);
     { SDPFetcher::URLParts parts; (void)SDPFetcher::parseURL(text, parts); }
