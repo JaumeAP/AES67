@@ -31,6 +31,7 @@ using namespace AES67;
 using AES67::TestSupport::ConfigFile;
 using AES67::TestSupport::createTestMapping;
 using AES67::TestSupport::createTestSDP;
+using AES67::TestSupport::freePort;
 using AES67::TestSupport::PortHolder;
 using AES67::TestSupport::StillClocks;
 using AES67::TestSupport::waitFor;
@@ -137,9 +138,6 @@ SDPSession sessionIn(int domain, const std::string& name = "Mix") {
     sdp.ptpDomain = domain;
     return sdp;
 }
-
-/// A port nobody has just now.
-uint16_t freePort() { return PortHolder(0).port(); }
 
 /// Whether somebody has it: a socket that does not share it cannot, then.
 bool isTaken(uint16_t port) { return !PortHolder(port).holds(); }
