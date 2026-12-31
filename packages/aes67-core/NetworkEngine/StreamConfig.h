@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include "../Shared/Types.h"
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include <string>
@@ -150,12 +149,6 @@ public:
 
     /// The streams of the file that could be read.
     std::optional<std::vector<PersistedStreamConfig>> loadConfig();
-
-    // Save a single stream configuration (append or update)
-    bool saveStream(const PersistedStreamConfig& config);
-
-    // Remove a stream from saved configuration
-    bool removeStream(const StreamID& id);
 
     //
     // JSON Serialization

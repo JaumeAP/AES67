@@ -210,10 +210,9 @@ TEST_CASE("What is no file at the settings path turns the PTP clock off, and is 
 }
 
 TEST_CASE("A link to a settings file is read and saved through") {
-    TempConfig cfg("");
+    TempConfig cfg(R"({ "masterCapable": true })");
     const std::string target = cfg.path + ".target";
     std::filesystem::rename(cfg.path, target);
-    std::ofstream(target) << R"({ "masterCapable": true })";
     std::filesystem::create_symlink(target, cfg.path);
 
     PTPMasterSettingsManager manager;
