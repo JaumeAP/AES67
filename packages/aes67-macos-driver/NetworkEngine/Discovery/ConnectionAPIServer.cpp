@@ -328,7 +328,6 @@ void ConnectionAPIServer::Impl::wireApi() {
                                      bool masterEnable, std::string& error) {
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
-        patch.activateImmediate = true;
         if (!sdp.empty()) patch.transportFile = sdp;
         if (const auto receiver = api_.receiver(id)) {
             if (!receiver->staged.senderId.empty()) patch.senderId = receiver->staged.senderId;
@@ -351,7 +350,6 @@ void ConnectionAPIServer::Impl::wireApi() {
         }
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
-        patch.activateImmediate = true;
         if (!sdp.empty()) patch.transportFile = sdp;
         if (const auto sender = api_.sender(id)) {
             legOntoPatch(sender->staged.transportParams, /*forSender=*/true, patch);

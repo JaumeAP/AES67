@@ -194,8 +194,7 @@ TEST_CASE("A sender is re-addressed when the driver can do it") {
     // multicast_ip, and one parser reads both.
     CHECK(patch.multicastAddress.value_or("") == "239.81.83.67");
     CHECK(patch.port.value_or(0) == 6517);
-    CHECK(patch.activateImmediate);
-    CHECK(patch.masterEnable.value_or(false));
+    CHECK(patch.masterEnable);
 
     // And what it answers is where it was told to go, which is what a
     // controller reads back.
@@ -242,13 +241,12 @@ TEST_CASE("Patching a receiver reaches the driver") {
     REQUIRE(fixture.patches.size() == 1);
     const auto& [id, patch] = fixture.patches[0];
     CHECK(id == kReceiverId);
-    CHECK(patch.masterEnable.value_or(false) == true);
+    CHECK(patch.masterEnable);
     CHECK(patch.senderId.value_or("") == kSenderId);
     CHECK(patch.multicastAddress.value_or("") == "239.69.0.1");
     CHECK(patch.port.value_or(0) == 5004);
     CHECK(patch.interfaceAddress.value_or("") == "192.168.0.20");
     CHECK(patch.transportFile.has_value());
-    CHECK(patch.activateImmediate == true);
 
     // What comes back is what was asked for, which is what a controller
     // reads to confirm the staging.
@@ -334,14 +332,13 @@ TEST_CASE("A partial patch changes what it names and nothing else") {
               .status == 200);
     REQUIRE(fixture.patches.size() == 1);
     const ConnectionPatch& patch = fixture.patches[0].second;
-    CHECK(patch.masterEnable == std::optional<bool>(false));
+    CHECK_FALSE(patch.masterEnable);
     CHECK_FALSE(patch.senderId.has_value());
     CHECK(patch.multicastAddress.value_or("") == "239.69.0.9");
     CHECK(patch.port.value_or(0) == 5004);
     CHECK_FALSE(patch.sourceAddress.has_value());
     CHECK_FALSE(patch.interfaceAddress.has_value());
     CHECK_FALSE(patch.transportFile.has_value());
-    CHECK(patch.activateImmediate);
 }
 
 TEST_CASE("A null sender_id is not the same as not mentioning it") {
@@ -417,7 +414,7 @@ TEST_CASE("A transport file cannot forge the fields around it") {
     CHECK(patch.transportFile == std::optional<std::string>(data));
     // What the receiver had, not what the data says; the port is the file's
     // to say, and this file has none.
-    CHECK(patch.masterEnable == std::optional<bool>(true));
+    CHECK(patch.masterEnable);
     CHECK_FALSE(patch.port.has_value());
 }
 
@@ -671,7 +668,7 @@ TEST_CASE("A header name is matched whatever its case") {
     CHECK(std::string(answer).find("200 OK") != std::string::npos);
 
     REQUIRE(fixture.patches.size() == 1);
-    CHECK(fixture.patches[0].second.masterEnable.value_or(true) == false);
+    CHECK_FALSE(fixture.patches[0].second.masterEnable);
 }
 
 TEST_CASE("The same answers come back over a real socket") {
@@ -697,7 +694,7 @@ TEST_CASE("The same answers come back over a real socket") {
                        "application/json");
     CHECK(patched.status == 200);
     REQUIRE(fixture.patches.size() == 1);
-    CHECK(fixture.patches[0].second.masterEnable.value_or(true) == false);
+    CHECK_FALSE(fixture.patches[0].second.masterEnable);
 
     const HTTPResponse missing = client.get(base() + "/single/receivers/nope/staged/");
     CHECK(missing.status == 404);
