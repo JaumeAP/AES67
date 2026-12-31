@@ -70,9 +70,6 @@ extension DriverManager {
     private static let ptpMasterConfigPath =
         "/Library/Application Support/AES67Driver/ptp_master.json"
 
-    /// The default of ptpEnabled, the one PTPMasterSettings.h has: the clock is on.
-    static let ptpEnabledDefault = true
-
     /// Beside the settings file: what the driver applied (PTPMasterSettingsManager::appliedPath).
     private static let ptpAppliedPath =
         "/Library/Application Support/AES67Driver/ptp_applied.json"
@@ -204,14 +201,14 @@ extension DriverManager {
         guard let data = FileManager.default.contents(atPath: path),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
-            ptpEnabled = fileExists ? (applied?["ptpEnabled"] as? Bool ?? false) : Self.ptpEnabledDefault
+            ptpEnabled = fileExists ? (applied?["ptpEnabled"] as? Bool ?? false) : true
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
-        ptpEnabled = obj["ptpEnabled"] as? Bool ?? Self.ptpEnabledDefault
+        ptpEnabled = obj["ptpEnabled"] as? Bool ?? true
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
 
