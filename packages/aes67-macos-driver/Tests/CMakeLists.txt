@@ -500,8 +500,8 @@ target_include_directories(TestSelectWait PRIVATE
 target_link_libraries(TestSelectWait PRIVATE doctest_headers)
 target_compile_features(TestSelectWait PRIVATE cxx_std_17)
 
-# Test: what a slave computes from any master's messages, handed to it the
-# same way.
+# Test: what a slave computes from any master's messages, replayed through
+# PTPSlave::deliverMessage.
 add_executable(TestPTPSlave
     TestPTPSlave.cpp
 )

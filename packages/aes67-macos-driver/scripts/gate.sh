@@ -1,8 +1,6 @@
 #!/bin/bash
-# Local replacement for the GitHub Actions "Build and Test" workflow, which
-# was disabled on 2026-08-25 and deleted from the repo: every build now runs
-# on this machine. The steps mirror what the workflow ran, so a green run
-# here means what a green run there used to mean.
+# The macOS build and tests of this package. They run on this machine only: the
+# workflows in the repository's .github/workflows check what a Mac cannot.
 #
 # Usage:
 #   scripts/gate.sh            incremental build in build/
@@ -108,10 +106,10 @@ fi
 ( cd "$build_dir" && ctest "${ctest_args[@]}" ) \
   || { echo "FAIL: tests" >&2; exit 1; }
 
-# The core is its own repository now, and it carries its own check. Running it
-# from here rather than reimplementing it: this build is a consumer of that
-# library, and a consumer that lets a platform header into it would find out at
-# somebody else's build.
+# The core is the sibling package aes67-core, and it carries its own check.
+# Running it from here rather than reimplementing it: this build is a consumer
+# of that library, and a consumer that lets a platform header into it would find
+# out at somebody else's build.
 echo "==> Core stays platform-free"
 if [ -x ../aes67-core/scripts/check-platform-free.sh ]; then
   ( cd ../aes67-core && scripts/check-platform-free.sh ) \
