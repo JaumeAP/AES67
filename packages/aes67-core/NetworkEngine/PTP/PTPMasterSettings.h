@@ -10,7 +10,6 @@
 #pragma once
 
 #include "NetworkEngine/PTP/PTPIntervals.h"
-#include "Profiles/PTPRoleConstraint.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -101,11 +100,6 @@ struct PTPMasterSettings {
     int dscp{-1};
 };
 
-/// The settings with masterCapable set by the PTP role the active compatibility
-/// profile fixes: true for ForcedMaster, false for ForcedSlave, the file's
-/// value for Any.
-PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role);
-
 class PTPMasterSettingsManager {
 public:
     PTPMasterSettingsManager();
@@ -117,13 +111,6 @@ public:
     PTPMasterSettings load();
 
     bool save(const PTPMasterSettings& settings);
-
-    /// Writes what the driver applied, beside the settings file: the PTP role
-    /// of the profile, the master capability that role gives, and ptpEnabled as
-    /// it was read. ManagerApp shows these, so it needs no reading of its own.
-    bool saveApplied(PTPRoleConstraint role, const PTPMasterSettings& applied);
-    /// The path saveApplied() writes to.
-    std::string appliedPath() const;
 
     const std::string& getConfigPath() const;
 

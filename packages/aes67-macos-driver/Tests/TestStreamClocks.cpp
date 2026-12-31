@@ -24,7 +24,7 @@ struct Noted : DomainClocks {
     std::vector<std::string> calls;
     std::set<int> locked;
 
-    void start(int domain, PTPRoleConstraint) override { calls.push_back("start " + std::to_string(domain)); }
+    void start(int domain) override { calls.push_back("start " + std::to_string(domain)); }
     void stop(int domain) override { calls.push_back("stop " + std::to_string(domain)); }
     PTPDiagnostics diagnostics(int domain) const override {
         PTPDiagnostics of;
@@ -62,24 +62,24 @@ TEST_CASE("Only A Lock That Is Required Is Waited For") {
 TEST_CASE("A Clock Runs From Its First Stream Until PTP Is Off") {
     Noted noted;
     StreamClocks clocks(noted);
-    clocks.need({0}, PTPRoleConstraint::Any);
+    clocks.need({0});
     CHECK(noted.news().empty());   // PTP is off
 
     clocks.setEnabled(true);
-    clocks.need({-1, 0, 5}, PTPRoleConstraint::Any);
+    clocks.need({-1, 0, 5});
     CHECK(noted.news() == Calls{"on", "start 0", "start 5"});
-    clocks.need({5, 7}, PTPRoleConstraint::Any);
+    clocks.need({5, 7});
     CHECK(noted.news() == Calls{"start 7"});
-    clocks.need({}, PTPRoleConstraint::Any);
+    clocks.need({});
     CHECK(noted.news().empty());
 
     clocks.setEnabled(false);
     CHECK(noted.news() == Calls{"off", "stop 0", "stop 5", "stop 7"});
-    clocks.need({0}, PTPRoleConstraint::Any);
+    clocks.need({0});
     clocks.stopAll();
     CHECK(noted.news().empty());
     clocks.setEnabled(true);
-    clocks.need({0}, PTPRoleConstraint::Any);
+    clocks.need({0});
     CHECK(noted.news() == Calls{"on", "start 0"});
 
     // And until its owner goes.

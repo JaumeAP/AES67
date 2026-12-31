@@ -258,7 +258,11 @@ void AES67Device::Initialize() {
     // Before anything that lets the network add, patch or move a stream: what
     // came in earlier would be saved over streams nobody has read, and would
     // not wait for the PTP lock.
-    LoadStreams(activeProfile.ptpRole);
+    // The profile's PTP role is what the clocks are started with: a profile that
+    // fixes this driver as master or as slave sets its master capability before
+    // any clock runs.
+    PTPClockManager::getInstance().setRoleConstraint(activeProfile.ptpRole);
+    LoadStreams();
 
     // SAP discovery. Listens for other devices' session announcements so
     // ManagerApp can offer them and receive streams can auto-follow a moved
@@ -701,7 +705,7 @@ void AES67Device::Initialize() {
     AES67_LOG("AES67Device::Initialize() complete");
 }
 
-void AES67Device::LoadStreams(PTPRoleConstraint ptpRole) {
+void AES67Device::LoadStreams() {
     // PTP. On unless the installation has turned it off — see
     // PTPMasterSettings::ptpEnabled for why that default is what it is.
     {
@@ -712,11 +716,6 @@ void AES67Device::LoadStreams(PTPRoleConstraint ptpRole) {
         AES67_LOGF("AES67Device: PTP %s (require lock: %s)",
                    ptpSettings.ptpEnabled ? "enabled" : "disabled",
                    ptpSettings.requireLock ? "yes" : "no");
-        // What is applied, for ManagerApp: the role of the profile and the
-        // master capability it gives over the file.
-        if (!ptpSettingsManager.saveApplied(ptpRole, withPTPRoleConstraint(ptpSettings, ptpRole))) {
-            AES67_LOG("AES67Device: could not write the applied PTP state");
-        }
     }
 
     // Set device sample rate in StreamManager

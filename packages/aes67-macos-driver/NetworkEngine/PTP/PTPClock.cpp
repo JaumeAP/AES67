@@ -60,6 +60,15 @@ uint64_t LocalClock::getTimeMicroseconds() const {
 // PTPClock Implementation
 //
 
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role) {
+    switch (role) {
+        case PTPRoleConstraint::ForcedMaster: settings.masterCapable = true; break;
+        case PTPRoleConstraint::ForcedSlave: settings.masterCapable = false; break;
+        case PTPRoleConstraint::Any: break;
+    }
+    return settings;
+}
+
 PTPClock::PTPClock(int domain, PTPRoleConstraint role)
     : domain_(domain)
     , running_(false)
@@ -458,7 +467,12 @@ void PTPClockManager::setPTPEnabled(bool enabled) {
     globalEnabled_ = enabled;
 }
 
-std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain, PTPRoleConstraint role) {
+void PTPClockManager::setRoleConstraint(PTPRoleConstraint role) {
+    std::lock_guard<std::mutex> lock(clocksMutex_);
+    roleConstraint_ = role;
+}
+
+std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
     std::lock_guard<std::mutex> lock(clocksMutex_);
 
     auto it = clocks_.find(domain);
@@ -467,7 +481,7 @@ std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain, PTPRole
     }
 
     // Create new clock for this domain
-    auto clock = std::make_shared<PTPClock>(domain, role);
+    auto clock = std::make_shared<PTPClock>(domain, roleConstraint_);
     clock->start();
     clocks_[domain] = clock;
 
@@ -544,13 +558,13 @@ uint64_t PTPClockManager::getLocalTime() const {
 // PTPClockManager Media Clock Recovery Methods
 //
 
-void PTPClockManager::recordMediaClockReference(int domain, PTPRoleConstraint role, uint32_t rtpTimestamp,
+void PTPClockManager::recordMediaClockReference(int domain, uint32_t rtpTimestamp,
                                                  uint64_t ptpArrivalTimeNs, uint32_t sampleRate) {
     if (!globalEnabled_) {
         return;
     }
 
-    auto clock = getClockForDomain(domain, role);
+    auto clock = getClockForDomain(domain);
     if (clock) {
         clock->recordMediaClockReference(rtpTimestamp, ptpArrivalTimeNs, sampleRate);
     }

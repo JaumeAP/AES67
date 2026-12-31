@@ -17,15 +17,6 @@
 
 namespace AES67 {
 
-PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role) {
-    switch (role) {
-        case PTPRoleConstraint::ForcedMaster: settings.masterCapable = true; break;
-        case PTPRoleConstraint::ForcedSlave: settings.masterCapable = false; break;
-        case PTPRoleConstraint::Any: break;
-    }
-    return settings;
-}
-
 PTPMasterSettingsManager::PTPMasterSettingsManager() {
     std::string existing = findExistingConfig();
     if (!existing.empty()) {
@@ -47,28 +38,6 @@ PTPMasterSettingsManager::PTPMasterSettingsManager() {
 PTPMasterSettingsManager::~PTPMasterSettingsManager() = default;
 
 const std::string& PTPMasterSettingsManager::getConfigPath() const { return configPath_; }
-
-std::string PTPMasterSettingsManager::appliedPath() const {
-    return (std::filesystem::path(configPath_).parent_path() / "ptp_applied.json").string();
-}
-
-bool PTPMasterSettingsManager::saveApplied(PTPRoleConstraint role, const PTPMasterSettings& applied) {
-    if (!ensureConfigDirectoryExists()) return false;
-    const char* roleName = role == PTPRoleConstraint::ForcedMaster ? "ForcedMaster"
-                         : role == PTPRoleConstraint::ForcedSlave  ? "ForcedSlave"
-                                                                   : "Any";
-    std::ofstream file(appliedPath());
-    if (!file.is_open()) {
-        AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", appliedPath().c_str());
-        return false;
-    }
-    file << "{\n"
-         << "  \"role\": \"" << roleName << "\",\n"
-         << "  \"masterCapable\": " << (applied.masterCapable ? "true" : "false") << ",\n"
-         << "  \"ptpEnabled\": " << (applied.ptpEnabled ? "true" : "false") << "\n"
-         << "}\n";
-    return true;
-}
 
 std::vector<std::string> PTPMasterSettingsManager::getConfigSearchPaths() {
     return configSearchPaths("AES67_PTP_MASTER_CONFIG_PATH", kDefaultConfigFile);

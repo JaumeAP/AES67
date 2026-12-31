@@ -7,7 +7,6 @@
 #pragma once
 
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
-#include "Profiles/PTPRoleConstraint.h"
 
 #include <atomic>
 #include <cstdint>
@@ -23,8 +22,7 @@ class DomainClocks {
 public:
     virtual ~DomainClocks() = default;
 
-    /// The clock of a domain starts with the PTP role of the active profile.
-    virtual void start(int domain, PTPRoleConstraint role) = 0;
+    virtual void start(int domain) = 0;
     virtual void stop(int domain) = 0;
     /// Also whether the clock has locked.
     virtual PTPDiagnostics diagnostics(int domain) const = 0;
@@ -70,11 +68,11 @@ public:
     /// Starts the clocks of these domains that do not run yet, one for all the
     /// streams of a domain. One that runs is not stopped for want of a stream:
     /// other devices may follow it.
-    void need(const std::set<int>& domains, PTPRoleConstraint role) {
+    void need(const std::set<int>& domains) {
         if (!enabled()) return;
         for (const int domain : domains) {
             if (domain < 0 || running_.count(domain) != 0) continue;
-            clocks_.start(domain, role);
+            clocks_.start(domain);
             running_.insert(domain);
         }
     }

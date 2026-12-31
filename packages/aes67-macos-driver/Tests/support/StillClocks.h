@@ -13,7 +13,7 @@ namespace AES67::TestSupport {
 class StillClocks : public DomainClocks {
 public:
     explicit StillClocks(bool locked) : locked_(locked) {}
-    void start(int, PTPRoleConstraint) override {}
+    void start(int) override {}
     void stop(int) override {}
     PTPDiagnostics diagnostics(int) const override {
         PTPDiagnostics all;
