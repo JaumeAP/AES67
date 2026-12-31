@@ -214,6 +214,29 @@ bool PTPMasterSettingsManager::save(const PTPMasterSettings& settings) {
     json << "  \"dscp\": " << settings.dscp << "\n";
     json << "}\n";
 
+    // An entry at the path that load() reads as off (a dangling link, an empty
+    // directory) is replaced by the file. A directory that holds something is
+    // left alone: the save fails and says why.
+    std::error_code statusError;
+    const auto status = std::filesystem::symlink_status(configPath_, statusError);
+    if (!statusError && status.type() != std::filesystem::file_type::not_found &&
+        !std::filesystem::is_regular_file(configPath_, statusError)) {
+        std::error_code removeError;
+        const bool isLink = status.type() == std::filesystem::file_type::symlink;
+        const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
+                                    std::filesystem::is_empty(configPath_, removeError) && !removeError;
+        if (!isLink && !emptyDirectory) {
+            AES67_LOGF("PTPMasterSettingsManager: %s is not a file and is not empty; not saving over it",
+                       configPath_.c_str());
+            return false;
+        }
+        std::filesystem::remove(configPath_, removeError);
+        if (removeError) {
+            AES67_LOGF("PTPMasterSettingsManager: Failed to remove %s before saving", configPath_.c_str());
+            return false;
+        }
+    }
+
     std::ofstream file(configPath_);
     if (!file.is_open()) {
         AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", configPath_.c_str());

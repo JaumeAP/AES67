@@ -179,6 +179,32 @@ TEST_CASE("A directory at the settings path turns the PTP clock off") {
     std::filesystem::remove(cfg.path);
 }
 
+TEST_CASE("Saving replaces a dangling symlink at the settings path") {
+    TempConfig cfg("");
+    std::filesystem::remove(cfg.path);
+    std::filesystem::create_symlink(cfg.path + ".missing-target", cfg.path);
+
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings settings;
+    settings.ptpEnabled = false;
+    CHECK(manager.save(settings));
+    CHECK(std::filesystem::is_regular_file(cfg.path));
+    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
+}
+
+TEST_CASE("Saving does not replace a directory that holds something") {
+    TempConfig cfg("");
+    std::filesystem::remove(cfg.path);
+    std::filesystem::create_directory(cfg.path);
+    std::ofstream(cfg.path + "/keep") << "x";
+
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings settings;
+    CHECK_FALSE(manager.save(settings));
+    CHECK(std::filesystem::is_directory(cfg.path));
+    std::filesystem::remove_all(cfg.path);
+}
+
 TEST_CASE("A dangling symlink at the settings path turns the PTP clock off") {
     TempConfig cfg("");
     std::filesystem::remove(cfg.path);
