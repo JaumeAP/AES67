@@ -88,19 +88,14 @@ class DriverManager: ObservableObject {
         appliedPTPRole != nil && shownPTPRole != activeCompatibilityProfile.ptpRole
     }
 
-    /// Whether the driver is master capable: what it applied, when it has
-    /// written that; otherwise the profile's fixed role, or the saved setting.
+    /// Whether the driver is master capable: what it applied, as the driver
+    /// computed it from the profile's role; the saved setting before it has written that.
     var effectiveMasterCapable: Bool {
-        if let appliedMasterCapable { return appliedMasterCapable }
-        switch activeCompatibilityProfile.ptpRole {
-        case .forcedMaster: return true
-        case .forcedSlave: return false
-        case .any: return ptpMasterCapable
-        }
+        appliedMasterCapable ?? ptpMasterCapable
     }
     /// Whether the driver runs a PTP clock at all. On by default, as in
     /// PTPMasterSettings, which says why.
-    @Published var ptpEnabled: Bool = true
+    @Published var ptpEnabled: Bool = DriverManager.ptpEnabledDefault
     /// Whether to refuse audio until the clock locks. Only meaningful with
     /// ptpEnabled; off by default because on a system carrying audio
     /// today it can only take audio away.
