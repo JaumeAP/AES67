@@ -54,16 +54,13 @@ std::string PTPMasterSettingsManager::appliedPath() const {
 
 bool PTPMasterSettingsManager::saveApplied(PTPRoleConstraint role, const PTPMasterSettings& applied) {
     if (!ensureConfigDirectoryExists()) return false;
-    const char* roleName = role == PTPRoleConstraint::ForcedMaster ? "ForcedMaster"
-                         : role == PTPRoleConstraint::ForcedSlave  ? "ForcedSlave"
-                                                                   : "Any";
     std::ofstream file(appliedPath());
     if (!file.is_open()) {
         AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", appliedPath().c_str());
         return false;
     }
     file << "{\n"
-         << "  \"role\": \"" << roleName << "\",\n"
+         << "  \"role\": \"" << ptpRoleName(role) << "\",\n"
          << "  \"masterCapable\": " << (applied.masterCapable ? "true" : "false") << ",\n"
          << "  \"ptpEnabled\": " << (applied.ptpEnabled ? "true" : "false") << "\n"
          << "}\n";

@@ -23,4 +23,14 @@ enum class PTPRoleConstraint {
                    ///< DAC3202.
 };
 
+/// The name a role is written under (ptp_applied.json), the one ManagerApp reads.
+inline const char* ptpRoleName(PTPRoleConstraint role) {
+    switch (role) {
+        case PTPRoleConstraint::ForcedMaster: return "ForcedMaster";
+        case PTPRoleConstraint::ForcedSlave: return "ForcedSlave";
+        case PTPRoleConstraint::Any: return "Any";
+    }
+    return "Any";
+}
+
 } // namespace AES67
