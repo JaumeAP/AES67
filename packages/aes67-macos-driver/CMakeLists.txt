@@ -235,6 +235,7 @@ set(AES67_NET_SOURCES
     NetworkEngine/NetworkUtils.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/StreamAdmission.cpp
     NetworkEngine/RTP/SimpleRTP.cpp
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp
