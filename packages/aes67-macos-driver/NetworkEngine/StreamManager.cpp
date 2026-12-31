@@ -753,7 +753,7 @@ std::vector<StreamInfo> StreamManager::getActiveStreams() const {
     return streams;
 }
 
-std::vector<SDPSession> StreamManager::getTransmitSessions() const {
+std::vector<SDPSession> StreamManager::getTransmitSessions() {
     // The full SDP of every TX stream — what SAP announcement broadcasts so
     // other AES67 gear can discover and subscribe to what this driver
     // sends. RX streams are not announced: they are things this driver
@@ -765,6 +765,7 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
         // kept in the stream, which would be saved with a grandmaster that may
         // be gone, and compared by it with the streams that are received.
         SDPSession& session = stream.second;
+        clocks_.refresh(session.ptpDomain);
         const FollowedGrandmaster followed = clocks_.followed(session.ptpDomain);
         if (!followed.identity.empty()) session.ptpMasterMAC = followed.identity;
         session.sessionVersion = announcedSessionVersion(session.sessionVersion, followed.since);
