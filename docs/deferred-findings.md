@@ -247,6 +247,17 @@ fixes it.
 
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: `senderCase` takes `last` and returns a bool that means three things (not quiet, not started, done), so the retry reads its own flag. An enum with the three outcomes would name them.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: on the last try the three conditions of `senderCase` (quiet before the lock, started after it, the port held) are separate CHECKs, but a retry logs only that the sender was not quiet or not started, not which condition failed.
+- `packages/aes67-core/Tests/TestPTPMasterSettings.cpp`: cleanup is manual and inconsistent. `removeEntry` runs at the end of each test, one test uses `remove_all`, `~TempConfig` removes only the file, and `makeEntry` calls `create_directory` and `create_symlink` without an error code, so a throw skips cleanup. One cleanup path in `~TempConfig` would hold it.
+- `packages/aes67-profiles/Profiles/ConfigPaths.cpp`: `findExistingConfig` takes a regular file before any other entry on the search path. A directory or a dangling link at `AES67_PTP_MASTER_CONFIG_PATH` is then skipped when a regular file exists under HOME, and that file decides the setting. Return the first existing entry in search order, regular or not, and let `load()` read it as off.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: `replaceNonRegularEntry` treats a symlink whose target cannot be reached (an unmounted volume, EACCES) as dangling, and the rename then replaces the link. Only a target whose parent directory exists should count as dangling.
+- `packages/aes67-core/NetworkEngine/TextStore.cpp`: `TextFile::write` writes a temporary file, reads it back, and renames it, with fsync of the folder; `replaceNonRegularEntry` (PTPMasterSettings.cpp) writes a temporary file and renames it, with no read-back and no fsync. `TextFile::write` also resolves a link and writes through its target, while the PTP path replaces a dangling link, so one shared helper would change the link policy of one of them. Decide the shared policy first, then share the write.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: `replaceNonRegularEntry` opens `<settings>.tmp` with a plain `ofstream` on the replace path. A pre-existing `.tmp` is truncated, a symlink there is written through, and a FIFO there blocks `save()` on the dangling-link and empty-directory path. Open it with `O_CREAT|O_EXCL|O_NOFOLLOW` under a unique name, or refuse a non-regular temp path before opening.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: `replaceNonRegularEntry` reuses one `statusError` for the `exists()` call, and has the same cleanup-and-fail block twice. Its two booleans (`danglingLink`, `emptyDirectory`) also drive a directory removal in the middle of the flow; one classification enum would name the cases.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: `danglingLink` is `!exists()`, which is also true for a stat error such as EACCES or a symlink loop, so a valid link is replaced. Only `no_such_file_or_directory` should count as dangling.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: an empty directory is removed before the rename; if the rename fails, the entry is gone and `load()` reads PTP on. Recreate the directory on a rename failure.
+- `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: a `symlink_status` error (EACCES) reads as no entry, so an unreadable override path is skipped and `load()` reads PTP on. An error other than `not_found` should count as an entry.
+- `packages/aes67-core/Tests/TestPTPMasterSettings.cpp`: the HOME test of a directory on the search path leaves HOME as "" when it was unset. There are no tests for a write failure, a leftover `.tmp` on refusal, or an uninspectable entry.
+- `packages/aes67-core/Tests/TestPTPMasterSettings.cpp`: the HOME test repeats the `TMPDIR` expression of `TempConfig`, restores HOME to an empty string when it was unset, and returns silently when a system settings file exists, so on such a machine it checks nothing. One temp-directory helper, `unsetenv` when HOME was unset, and a setup that does not depend on the machine would fix it.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a quiet sender that never starts waits 5 s on each of three tries, so each `audioFirst` value takes about 15 s and the case about 30 s, against the 60 s `TIMEOUT` of the whole binary. A shorter wait on the tries that are not last, or a longer timeout for this binary, would keep a defect from timing out.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a try of the sender case that is dropped (the sender did not start after the lock) is logged to stderr only, so a sender that stalls on the first tries and starts on the last passes. Counting the dropped tries and failing on any of them would bring back the flake the retry removes.
 - `packages/aes67-macos-driver/Tests/support/PortHolder.h`: `isTaken` is `!holds()`, so a failed probe (`socket()` or the fd limit) reads as a port taken, and the test blames the sender for an early bind. `PortHolder` should report the errno, and the case should fail naming the probe error.
@@ -446,12 +457,7 @@ the doubt to end before its first packet.
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
   hold it in one place.
-- A directory or a dangling symlink at the settings path is read as PTP on
-  (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
-  reads nothing, and `exists()` is false for a dangling link. Any existing entry
-  that is not a readable regular file should count as off. The driver's lookup
-  (`ConfigPaths.cpp`, stat and `S_ISREG`) can also pick another file than the
-  Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
+- The driver's lookup of the settings file (`ConfigPaths.cpp`, stat and `S_ISREG`) can pick another file than the Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
 - The Manager keeps the saved `ptpMasterCapable` and the derived
   `effectiveMasterCapable` for one concept (`DriverManager.swift`), and the rule
   that picks between them lives in a doc comment. Publish only the effective

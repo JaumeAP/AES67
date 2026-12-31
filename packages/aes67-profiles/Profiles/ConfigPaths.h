@@ -42,6 +42,17 @@ std::vector<std::string> configSearchPaths(const char* envVar, const std::string
 std::string findExistingConfig(const char* envVar, const std::string& fileName,
                                bool systemBeforeHome = false);
 
+/// Whether something is at `path` that is not a regular file: a directory, or
+/// a symlink whose target is missing. A missing path is not such an entry.
+bool isNonRegularEntry(const std::string& path);
+
+/// `findExistingConfig`, and when that finds nothing, the first path from
+/// `configSearchPaths` that holds a non-regular entry, or "" when none does.
+/// For a reader that must treat such an entry as its file, and not fall back
+/// to its defaults because the entry cannot be read as one.
+std::string findExistingOrNonRegularConfig(const char* envVar, const std::string& fileName,
+                                           bool systemBeforeHome = false);
+
 /// The first path from `configSearchPaths` this process could actually write
 /// to, or the first path in that order when none of them is.
 ///

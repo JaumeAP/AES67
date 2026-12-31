@@ -169,6 +169,132 @@ TEST_CASE("An existing file that cannot be read turns the PTP clock off") {
     CHECK(manager.load().ptpEnabled == false);
 }
 
+namespace {
+
+/// What the settings path holds in a test that is not a file.
+enum class Entry { EmptyDirectory, DanglingLink, LinkToDirectory };
+
+/// Replaces the file that TempConfig wrote with the entry asked for.
+void makeEntry(const std::string& path, Entry kind) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path + ".missing-target", ec);   // left by an earlier run
+    switch (kind) {
+    case Entry::EmptyDirectory:
+        std::filesystem::create_directory(path);
+        break;
+    case Entry::DanglingLink:
+        std::filesystem::create_symlink(path + ".missing-target", path);
+        break;
+    case Entry::LinkToDirectory:
+        std::filesystem::create_directory(path + ".target");
+        std::filesystem::create_symlink(path + ".target", path);
+        break;
+    }
+}
+
+/// Removes what makeEntry made, whatever the test left of it.
+void removeEntry(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path + ".target", ec);
+    std::filesystem::remove(path + ".missing-target", ec);   // a write through the link creates it
+    std::filesystem::remove(path + ".tmp", ec);
+}
+
+}  // namespace
+
+TEST_CASE("A directory at the settings path turns the PTP clock off") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::EmptyDirectory);
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+    removeEntry(cfg.path);
+}
+
+TEST_CASE("Saving does not replace a symlink to a directory") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::LinkToDirectory);
+
+    PTPMasterSettingsManager manager;
+    CHECK_FALSE(manager.save(PTPMasterSettings{}));
+    CHECK(std::filesystem::is_symlink(cfg.path));
+    removeEntry(cfg.path);
+}
+
+TEST_CASE("A failed write beside a dangling link leaves the link where it was") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::DanglingLink);
+    std::filesystem::create_directory(cfg.path + ".tmp");   // the file cannot be opened
+
+    PTPMasterSettingsManager manager;
+    CHECK_FALSE(manager.save(PTPMasterSettings{}));
+    CHECK(std::filesystem::is_symlink(cfg.path));
+    removeEntry(cfg.path);
+}
+
+TEST_CASE("Saving replaces a dangling symlink at the settings path") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::DanglingLink);
+
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings settings;
+    settings.ptpEnabled = false;
+    CHECK(manager.save(settings));
+    CHECK(std::filesystem::is_regular_file(cfg.path));
+    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
+    removeEntry(cfg.path);
+}
+
+TEST_CASE("Saving does not replace a directory that holds something") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::EmptyDirectory);
+    std::ofstream(cfg.path + "/keep") << "x";
+
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings settings;
+    CHECK_FALSE(manager.save(settings));
+    CHECK(std::filesystem::is_directory(cfg.path));
+    std::filesystem::remove_all(cfg.path);
+}
+
+TEST_CASE("A directory on the home search path turns the PTP clock off when no file exists") {
+    // The system path is searched too: when a settings file is there, this case
+    // would read that one instead, so it is skipped.
+    const std::string systemFile = "/Library/Application Support/AES67Driver/ptp_master.json";
+    std::error_code ec;
+    if (std::filesystem::exists(systemFile, ec)) {
+        MESSAGE("skipped: a settings file exists at the system path");
+        return;
+    }
+    const std::string base = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp")
+                             + "/aes67-ptp-home-test";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(
+        base + "/Library/Application Support/AES67Driver/ptp_master.json");
+
+    const char* savedHome = std::getenv("HOME");
+    const std::string home = savedHome ? savedHome : "";
+    setenv("HOME", base.c_str(), 1);
+    setenv("AES67_PTP_MASTER_CONFIG_PATH", (base + "/missing/ptp_master.json").c_str(), 1);
+
+    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
+
+    unsetenv("AES67_PTP_MASTER_CONFIG_PATH");
+    setenv("HOME", home.c_str(), 1);
+    std::filesystem::remove_all(base);
+}
+
+TEST_CASE("A dangling symlink at the settings path turns the PTP clock off") {
+    TempConfig cfg("");
+    makeEntry(cfg.path, Entry::DanglingLink);
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+    removeEntry(cfg.path);
+}
+
 TEST_CASE("Saving and loading round-trips every field") {
     TempConfig cfg("{}");
 

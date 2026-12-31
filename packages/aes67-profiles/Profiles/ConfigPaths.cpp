@@ -52,6 +52,23 @@ std::string findExistingConfig(const char* envVar, const std::string& fileName,
     return "";
 }
 
+bool isNonRegularEntry(const std::string& path) {
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    return !ec && status.type() != std::filesystem::file_type::not_found &&
+           !std::filesystem::is_regular_file(path, ec);
+}
+
+std::string findExistingOrNonRegularConfig(const char* envVar, const std::string& fileName,
+                                           bool systemBeforeHome) {
+    const std::string existing = findExistingConfig(envVar, fileName, systemBeforeHome);
+    if (!existing.empty()) return existing;
+    for (const auto& path : configSearchPaths(envVar, fileName, systemBeforeHome)) {
+        if (isNonRegularEntry(path)) return path;
+    }
+    return "";
+}
+
 namespace {
 
 /// Whether this process could create `filePath` without being told no.
