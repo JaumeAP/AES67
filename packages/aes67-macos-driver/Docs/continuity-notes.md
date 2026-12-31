@@ -6,8 +6,6 @@ Active branch: none. Every session's branch is merged into `main` with `--no-ff`
 
 Configuration: CLAUDE.md in repo; workflow skills at user scope as the `session-rules` plugin, not vendored here. `.claude/` no longer carries skills or settings.
 
-Git workflow: autonomous local merge (no pull request) per git-rules. Response style: Catalan replies, English code/commits. Start replies with `Rebut: <order>`. Numbered lists only, no bold/headers/tables.
-
 Architecture invariants: RT-safe thread boundaries (IO thread touches only `RTSafeStreamInterface` and the lock-free ring buffers, never `StreamManager`), AudioServerPlugIn via libASPL. Stream configs persist as JSON, and the role a stream runs in is a field in that file (`PersistedStreamConfig::isTransmit`), not something read back out of the announced direction -- a sender announces `a=recvonly`, because that is what a reader of the description can do with it.
 
 Platform-free core: `packages/aes67-core`, a sibling package in this monorepo, consumed with `add_subdirectory` — SDP, RTP wire header, jitter buffer, packet pool, PLL, resampling, channel mapping, configuration, the ring buffer, the RT-safe view over it, the PTP time types and clock-source interface, and the PTP peer, RTCP receiver and Dolby model tables. What stays here is macOS plus `aes67_net`, the socket layer, which supplies the four `NetworkUtils` symbols the core declares without implementing. The boundary was reviewed on 2026-09-03 and deliberately left where it is. Its test suites run from the root `ctest` since 2026-09-05. Clone with `--recurse-submodules`: its tests need `external/doctest`, the core needs `packages/t41-ptp` for `ptp-bmca.h`, and the driver's tests need it for the PTP fixtures.
