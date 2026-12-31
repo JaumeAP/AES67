@@ -30,6 +30,23 @@ using Framing = Ravenna::BodyFraming::Kind;
 /// Of an answer in all, with its headers and the sizes of its chunks.
 constexpr size_t kMostToRead = HTTPClient::kMaxBodyBytes + 8192;
 
+/// The path as the request line can carry it: blanks, controls and bytes above
+/// 0x7E percent-encoded, so that none of them ends the line or adds a field to
+/// it. All the rest stays, what is already encoded included.
+std::string escapedPath(const std::string& path) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    std::string escaped;
+    escaped.reserve(path.size());
+    for (const unsigned char c : path) {
+        if (c > 0x20 && c < 0x7F) {
+            escaped += static_cast<char>(c);
+        } else {
+            escaped += {'%', kHex[c >> 4], kHex[c & 0x0F]};
+        }
+    }
+    return escaped;
+}
+
 /// The status of an answer, or 0 when its first line gives none: "HTTP/1.1 200
 /// OK", where the words after the number may be missing.
 int statusOf(const std::string& raw) {
@@ -112,7 +129,7 @@ HTTPResponse HTTPClient::perform(const std::string& method,
     // Not 1.0, though a server must not answer that in chunks (RFC 9112 sec
     // 6.1): there are front ends that refuse it with 426.
     std::ostringstream request;
-    request << method << " " << path << " HTTP/1.1\r\n"
+    request << method << " " << escapedPath(path) << " HTTP/1.1\r\n"
             << "Host: " << host_ << ":" << port_ << "\r\n"
             << "User-Agent: AES67macOSDriver\r\n";
     if (!accept_.empty()) request << "Accept: " << accept_ << "\r\n";
