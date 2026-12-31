@@ -239,6 +239,7 @@ bool senderCase(bool audioFirst, uint16_t port, bool last) {
         heldBeforeLock = heldBeforeLock || isTaken(port);
         std::this_thread::sleep_for(10ms);
     } while (std::chrono::steady_clock::now() < windowEnd);
+    heldBeforeLock = heldBeforeLock || isTaken(port);   // the gap after the last sleep
     CHECK_FALSE(heldBeforeLock);
 
     mac.clocks.lock(domain);
