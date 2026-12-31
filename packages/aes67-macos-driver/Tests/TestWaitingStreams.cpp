@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -256,7 +257,7 @@ TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After
             const uint16_t port = freePort();
             REQUIRE(port != 0);
             if (senderCase(audioFirst, port, attempt == kSenderAttempts)) break;
-            std::cerr << "TestWaitingStreams: sender did not start on port " << port
+            std::cerr << "TestWaitingStreams: sender not quiet or not started on port " << port
                       << ", try " << attempt << " of " << kSenderAttempts << '\n';
         }
     }
