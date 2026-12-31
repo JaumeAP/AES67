@@ -503,3 +503,4 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the default `ptpEnabled` is written in four places (`PTPMasterSettings.h`, `DriverManager.swift`, and two branches of `loadPTPMasterSettings()`); one source of defaults would hold it.
 - `packages/aes67-macos-manager/Views/PTPDiagnosticView.swift`: 1025 lines, already over 1000 before the PTP-on-by-default branch; the PTP section could move to its own file.
 - `packages/aes67-macos-driver/NetworkEngine/PTP/CoreAudioClockSource.h`: a rewrapped comment line runs past the usual width.
+- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `FileManager.fileExists` is false when the stat fails, so an existing but unreadable settings file counts as missing and shows PTP on; the driver reads it as off. A failed stat should count as existing.
