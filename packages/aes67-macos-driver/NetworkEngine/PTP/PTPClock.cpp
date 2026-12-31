@@ -60,14 +60,8 @@ uint64_t LocalClock::getTimeMicroseconds() const {
 // PTPClock Implementation
 //
 
-namespace {
-std::atomic<PTPRoleConstraint> gPTPRoleConstraint{PTPRoleConstraint::Any};
-} // namespace
-
-void setPTPRoleConstraint(PTPRoleConstraint role) { gPTPRoleConstraint.store(role); }
-
-PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings) {
-    switch (gPTPRoleConstraint.load()) {
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role) {
+    switch (role) {
         case PTPRoleConstraint::ForcedMaster: settings.masterCapable = true; break;
         case PTPRoleConstraint::ForcedSlave: settings.masterCapable = false; break;
         case PTPRoleConstraint::Any: break;
@@ -75,7 +69,7 @@ PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings) {
     return settings;
 }
 
-PTPClock::PTPClock(int domain)
+PTPClock::PTPClock(int domain, PTPRoleConstraint role)
     : domain_(domain)
     , running_(false)
     , localClock_(std::make_unique<LocalClock>())
@@ -92,7 +86,7 @@ PTPClock::PTPClock(int domain)
     // to false and this is a no-op: identical to the driver's behavior
     // before this feature existed.
     PTPMasterSettingsManager settingsManager;
-    PTPMasterSettings masterSettings = withPTPRoleConstraint(settingsManager.load());
+    PTPMasterSettings masterSettings = withPTPRoleConstraint(settingsManager.load(), role);
     // What the installation set: priorities, rates, delay mechanism and
     // the DSCP. Read when the engines are built, just below.
     ptpdInterface_->setSettings(masterSettings);
@@ -473,6 +467,11 @@ void PTPClockManager::setPTPEnabled(bool enabled) {
     globalEnabled_ = enabled;
 }
 
+void PTPClockManager::setRoleConstraint(PTPRoleConstraint role) {
+    std::lock_guard<std::mutex> lock(clocksMutex_);
+    roleConstraint_ = role;
+}
+
 std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
     std::lock_guard<std::mutex> lock(clocksMutex_);
 
@@ -482,7 +481,7 @@ std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
     }
 
     // Create new clock for this domain
-    auto clock = std::make_shared<PTPClock>(domain);
+    auto clock = std::make_shared<PTPClock>(domain, roleConstraint_);
     clock->start();
     clocks_[domain] = clock;
 

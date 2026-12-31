@@ -23,14 +23,10 @@
 
 namespace AES67 {
 
-/// The PTP role the active compatibility profile fixes (ForcedMaster,
-/// ForcedSlave or Any). Set before the clocks are started; a clock started
-/// while it is set takes its master capability from the role, whatever the
-/// settings file says.
-void setPTPRoleConstraint(PTPRoleConstraint role);
-/// The settings with masterCapable set by the role: true for ForcedMaster,
-/// false for ForcedSlave, the file's value for Any.
-PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings);
+/// The settings with masterCapable set by the PTP role the active compatibility
+/// profile fixes: true for ForcedMaster, false for ForcedSlave, the file's
+/// value for Any.
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role);
 
 // Forward declarations
 struct SDPSession;
@@ -79,7 +75,9 @@ public:
 //
 class PTPClock {
 public:
-    explicit PTPClock(int domain);
+    /// A clock that finds the network interface itself. The role is the PTP
+    /// role of the active profile; it sets master capability over the file.
+    PTPClock(int domain, PTPRoleConstraint role);
     /// A clock over an interface that is set up already, with no network
     /// interface to look for.
     PTPClock(int domain, std::unique_ptr<PTPDInterface> ptpdInterface);
@@ -248,6 +246,10 @@ public:
     // Clock Management
     //
 
+    // The PTP role clocks created from now on are started with. Set by the
+    // driver's Initialize, before any stream loads.
+    void setRoleConstraint(PTPRoleConstraint role);
+
     // Get or create PTP clock for domain
     std::shared_ptr<PTPClock> getClockForDomain(int domain);
 
@@ -320,6 +322,7 @@ private:
 
     // Clock instances
     std::map<int, std::shared_ptr<PTPClock>> clocks_;
+    PTPRoleConstraint roleConstraint_ = PTPRoleConstraint::Any;  // guarded by clocksMutex_
     mutable std::mutex clocksMutex_;
 
     // Global enable/disable

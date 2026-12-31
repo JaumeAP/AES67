@@ -261,7 +261,7 @@ void AES67Device::Initialize() {
     // The profile's PTP role is what the clocks are started with: a profile that
     // fixes this driver as master or as slave sets its master capability before
     // any clock runs.
-    setPTPRoleConstraint(activeProfile.ptpRole);
+    PTPClockManager::getInstance().setRoleConstraint(activeProfile.ptpRole);
     LoadStreams();
 
     // SAP discovery. Listens for other devices' session announcements so

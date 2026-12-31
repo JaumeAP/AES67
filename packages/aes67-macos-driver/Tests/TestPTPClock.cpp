@@ -90,7 +90,7 @@ TEST_CASE("PTP Clock Creation") {
     std::cout << "Test: PTPClock creation... ";
 
     // Create PTP clock for domain 0
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     CHECK(!clock.isRunning());
     CHECK(!clock.isLocked());
@@ -103,9 +103,9 @@ TEST_CASE("PTP Clock Multiple Domains") {
     std::cout << "Test: PTPClock multiple domains... ";
 
     // Create clocks for different domains
-    PTPClock clock0(0);
-    PTPClock clock1(1);
-    PTPClock clock2(127);
+    PTPClock clock0(0, PTPRoleConstraint::Any);
+    PTPClock clock1(1, PTPRoleConstraint::Any);
+    PTPClock clock2(127, PTPRoleConstraint::Any);
 
     CHECK(clock0.getDomain() == 0);
     CHECK(clock1.getDomain() == 1);
@@ -117,7 +117,7 @@ TEST_CASE("PTP Clock Multiple Domains") {
 TEST_CASE("PTP Clock Time Retrieval") {
     std::cout << "Test: PTPClock time retrieval... ";
 
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     // Should be able to get time even when not running
     uint64_t timeNs = clock.getTime();
@@ -137,7 +137,7 @@ TEST_CASE("PTP Clock Time Retrieval") {
 TEST_CASE("PTP Clock Offset") {
     std::cout << "Test: PTPClock offset tracking... ";
 
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     // Initial offset should be 0 when not locked
     int64_t offset = clock.getOffsetNs();
@@ -186,7 +186,7 @@ TEST_CASE("PTP Time Is Local Time Minus The Offset From The Master") {
 TEST_CASE("PTP Clock Quality") {
     std::cout << "Test: PTPClock quality parameters... ";
 
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     // Clock class and accuracy should be queryable
     uint8_t clockClass = clock.getClockClass();
@@ -202,7 +202,7 @@ TEST_CASE("PTP Clock Quality") {
 TEST_CASE("PTP Clock Master ID") {
     std::cout << "Test: PTPClock master ID retrieval... ";
 
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     // Should be able to query master clock ID
     std::string masterID = clock.getMasterClockID();
@@ -442,14 +442,14 @@ TEST_CASE("PTP Domain Ranges") {
     // Valid domains are 0-127 (IEEE 1588)
 
     // Test boundary values
-    PTPClock clock0(0);
+    PTPClock clock0(0, PTPRoleConstraint::Any);
     CHECK(clock0.getDomain() == 0);
 
-    PTPClock clock127(127);
+    PTPClock clock127(127, PTPRoleConstraint::Any);
     CHECK(clock127.getDomain() == 127);
 
     // Test typical AES67 domain (usually 0)
-    PTPClock clockAES67(0);
+    PTPClock clockAES67(0, PTPRoleConstraint::Any);
     CHECK(clockAES67.getDomain() == 0);
 
     std::cout << "PASS" << std::endl;
@@ -462,7 +462,7 @@ TEST_CASE("PTP Domain Ranges") {
 TEST_CASE("PTP Clock States") {
     std::cout << "Test: PTP clock state transitions... ";
 
-    PTPClock clock(0);
+    PTPClock clock(0, PTPRoleConstraint::Any);
 
     // Initial state: not running, not locked
     CHECK(!clock.isRunning());
@@ -482,22 +482,18 @@ TEST_CASE("PTP Clock States") {
 
 TEST_CASE("A Profile That Fixes The Role Sets The Clock's Master Capability") {
     // The file says master capable, and the profile decides over it; with no
-    // fixed role the file's value stands.
+    // fixed role the file's value stands. The role is passed in, so each
+    // check states its own role and no check depends on the one before it.
     PTPMasterSettings masterFile;
     masterFile.masterCapable = true;
     PTPMasterSettings slaveFile;
 
-    setPTPRoleConstraint(PTPRoleConstraint::Any);
-    CHECK(withPTPRoleConstraint(masterFile).masterCapable);
-    CHECK_FALSE(withPTPRoleConstraint(slaveFile).masterCapable);
+    CHECK(withPTPRoleConstraint(masterFile, PTPRoleConstraint::Any).masterCapable);
+    CHECK_FALSE(withPTPRoleConstraint(slaveFile, PTPRoleConstraint::Any).masterCapable);
 
-    setPTPRoleConstraint(PTPRoleConstraint::ForcedMaster);
-    CHECK(withPTPRoleConstraint(slaveFile).masterCapable);
-    CHECK(withPTPRoleConstraint(masterFile).masterCapable);
+    CHECK(withPTPRoleConstraint(slaveFile, PTPRoleConstraint::ForcedMaster).masterCapable);
+    CHECK(withPTPRoleConstraint(masterFile, PTPRoleConstraint::ForcedMaster).masterCapable);
 
-    setPTPRoleConstraint(PTPRoleConstraint::ForcedSlave);
-    CHECK_FALSE(withPTPRoleConstraint(masterFile).masterCapable);
-    CHECK_FALSE(withPTPRoleConstraint(slaveFile).masterCapable);
-
-    setPTPRoleConstraint(PTPRoleConstraint::Any);
+    CHECK_FALSE(withPTPRoleConstraint(masterFile, PTPRoleConstraint::ForcedSlave).masterCapable);
+    CHECK_FALSE(withPTPRoleConstraint(slaveFile, PTPRoleConstraint::ForcedSlave).masterCapable);
 }
