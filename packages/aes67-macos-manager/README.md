@@ -46,9 +46,13 @@ installed driver. It does not include the driver's headers.
 ```
 
 The disk image takes the whole delivery, so standalone it needs these first, in
-this order (from the root, `cmake --build build --target dmg` does it all):
+this order (from the root, `cmake --build build --target dmg` does it all).
+The driver is the first of them: the Manager embeds it and the Controller links
+its libraries, so without it there is no image. `build-dmg.sh` also refuses an
+installer whose apps are not the ones built now.
 
 ```bash
+(cd ../aes67-macos-driver && cmake -S . -B build && cmake --build build)
 ../aes67-macos-controller/build.sh  # the Controller, which the installer carries
 ./build.sh                          # the Manager, with the driver inside
 ./build-installer.sh                # AES67Install.app, with both apps inside

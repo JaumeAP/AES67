@@ -18,8 +18,9 @@ DRIVER_BUNDLE="$BUILD_DIR/AES67Driver.driver"
 PTPD_BINARY="$BUILD_DIR/aes67ptpd"
 PTPD_PLIST="Resources/com.aes67driver.ptpd.plist"
 
-# Incremental build: only the compilation is skipped, when no Swift source is
-# newer than the start of the last one that ended well. That start is the date
+# Incremental build: only the compilation is skipped, when neither a Swift source
+# nor this script, with its flags and list of sources, is newer than the start of
+# the last one that ended well. That start is the date
 # of a file of its own: the binary's is that of its signature, later than a
 # source that was saved while it was being compiled. What the app carries is
 # put in it every time. The app is in the source tree, where every build folder
@@ -29,7 +30,7 @@ BINARY="AES67Manager.app/Contents/MacOS/AES67Manager"
 STAMP=".AES67Manager.stamp"
 COMPILE=1
 if [ "$FORCE" -eq 0 ] && [ -f "$BINARY" ] && [ -f "$STAMP" ] &&
-   [ -z "$(find . -name '*.swift' -newer "$STAMP" 2>/dev/null)" ]; then
+   [ -z "$(find . \( -name '*.swift' -o -name build.sh \) -newer "$STAMP" 2>/dev/null)" ]; then
     COMPILE=0
     echo "AES67 Manager: Up to date, not compiled again"
 fi
