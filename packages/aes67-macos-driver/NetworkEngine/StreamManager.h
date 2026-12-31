@@ -627,9 +627,6 @@ private:
     // reads it both with streamsMutex_ held (via addStream) and without it
     // (called directly), so it can't take the lock itself.
     std::atomic<CompatibilityProfileKind> profileKind_{CompatibilityProfileKind::AES67};
-    // Set when the first PTP clock is asked for: from then on the profile, and so
-    // the PTP role every clock takes, cannot change (setCompatibilityProfile refuses).
-    std::atomic<bool> ptpRoleFixed_{false};
 
     // Running totals for CompatibilityProfile::maxTotalChannels — atomic
     // for the same reason profileKind_ is: canAddStream() must be callable

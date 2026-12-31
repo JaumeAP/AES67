@@ -96,7 +96,6 @@ void StreamManager::settleClocks() {
     // driver applies at Initialize, so a clock started here takes it too.
     const PTPRoleConstraint role =
         CompatibilityProfile::forKind(profileKind_.load(std::memory_order_relaxed)).ptpRole;
-    if (!domains.empty()) ptpRoleFixed_.store(true, std::memory_order_relaxed);
     clocks_.need(domains, role);
     if (waiting) lockWatch_.wake();
 }
@@ -1011,13 +1010,6 @@ size_t StreamManager::getStreamCount() const {
 //
 
 void StreamManager::setCompatibilityProfile(CompatibilityProfileKind kind) {
-    // A clock already started keeps the PTP role it was started with, and the
-    // applied state says that role: a later change would leave them apart.
-    if (ptpRoleFixed_.load(std::memory_order_relaxed)) {
-        AES67_LOG("StreamManager: compatibility profile not changed: PTP clocks are running "
-                  "with the role of the first profile; it takes effect after a restart");
-        return;
-    }
     // Atomic rather than mutex-guarded: canAddStream() reads this, and it
     // is already called with streamsMutex_ held (from addStream) as well as
     // without it (when called directly) — so it can neither take the lock
