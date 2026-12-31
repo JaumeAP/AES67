@@ -182,7 +182,7 @@ struct ProfileParametersView: View {
             ptpDomainRow
             parameterRow(
                 "Clock source",
-                value: driverManager.ptpMasterCapable
+                value: driverManager.effectiveMasterCapable
                     ? (driverManager.ptpClockSourceKind == "internal"
                        ? "Internal (this Mac)" : "Locked to another audio device")
                     : "External (slave only)",
@@ -453,7 +453,7 @@ struct ProfileParametersView: View {
             switch profile.ptpRole {
             case .forcedMaster: return "Master (grandmaster)"
             case .forcedSlave:  return "Slave"
-            case .any:          return driverManager.ptpMasterCapable
+            case .any:          return driverManager.effectiveMasterCapable
                                     ? "Master when BMCA elects us" : "Slave only"
             }
         }()

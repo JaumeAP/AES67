@@ -587,7 +587,7 @@ struct PTPDiagnosticView: View {
                             ))
                         }
 
-                        if driverManager.ptpMasterCapable {
+                        if driverManager.effectiveMasterCapable {
                             Picker("Clock source:", selection: selectedClockSourceID) {
                                 ForEach(clockSources) { option in
                                     Text(option.name).tag(option.id)
@@ -908,7 +908,7 @@ struct PTPDiagnosticView: View {
         // init above (added after it) — set separately, still mock, but at
         // least tracking the one real setting on this screen: if master
         // capability is off, there's nothing to simulate winning BMCA with.
-        if driverManager.ptpMasterCapable {
+        if driverManager.effectiveMasterCapable {
             ptpDiagnostics?.role = .master
             ptpDiagnostics?.everWasMaster = true
             ptpDiagnostics?.masterClockID = "SELF (acting as grandmaster)"

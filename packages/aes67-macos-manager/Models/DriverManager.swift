@@ -64,6 +64,18 @@ class DriverManager: ObservableObject {
     @Published var discoveryRunsEveryRoute: Bool = false
 
     @Published var ptpMasterCapable: Bool = false
+
+    /// Whether the driver is master capable. The active profile's fixed role
+    /// decides when it has one (ForcedMaster true, ForcedSlave false, as the
+    /// driver applies it); the saved setting decides otherwise. Read this, not
+    /// ptpMasterCapable, wherever the screen or the simulation depends on the role.
+    var effectiveMasterCapable: Bool {
+        switch activeCompatibilityProfile.ptpRole {
+        case .forcedMaster: return true
+        case .forcedSlave: return false
+        case .any: return ptpMasterCapable
+        }
+    }
     /// Whether the driver runs a PTP clock at all. On by default, as in
     /// PTPMasterSettings, which says why.
     @Published var ptpEnabled: Bool = true
