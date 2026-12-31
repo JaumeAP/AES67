@@ -215,7 +215,9 @@ extension DriverManager {
     /// first, which decides the default.
     func loadPTPMasterSettings() {
         let path = Self.ptpMasterConfigPath
-        let fileExists = FileManager.default.fileExists(atPath: path)
+        // A stat that fails for any reason but a missing file still means a file is there.
+        var info = stat()
+        let fileExists = stat(path, &info) == 0 || errno != ENOENT
         let data = FileManager.default.contents(atPath: path)
         guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {

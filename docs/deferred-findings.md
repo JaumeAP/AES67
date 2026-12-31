@@ -182,8 +182,7 @@ fixes it.
   the text to see whether the stream it adds is that one. Keep the parsed entry.
 
 - **`StreamConfig.h` declares what nobody uses.** `loadConfig`, `fromJSON` and
-  the helper `readable` have callers in tests only, and `saveStream` and
-  `removeStream` are declared and not defined.
+  the helper `readable` have callers in tests only.
 
 - **`ManagedStream` copies the saved configuration field by field.**
   What is not copied is lost at the next save: the
@@ -249,7 +248,6 @@ fixes it.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: on the last try the three conditions of `senderCase` (quiet before the lock, started after it, the port held) are separate CHECKs, but a retry logs only that the sender was not quiet or not started, not which condition failed.
 - `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: `save()` is called by tests only; the Manager writes the file itself. Remove it, or let the Manager's write be the one the tests hold to.
 - `packages/aes67-profiles/Profiles/ConfigPaths.cpp`: `findExistingEntry` passes over a path in a folder it may not enter, so an override there reads as PTP on. Accepted: counting it as an entry would let a home that coreaudiod may not enter turn PTP off and hide the system file.
-- `packages/aes67-core/Tests/TestPTPMasterSettings.cpp`: the case for a link to a settings file writes the file twice; give the JSON to `TempConfig` and drop the second write.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a quiet sender that never starts waits 5 s on each of three tries, so each `audioFirst` value takes about 15 s and the case about 30 s, against the 60 s `TIMEOUT` of the whole binary. A shorter wait on the tries that are not last, or a longer timeout for this binary, would keep a defect from timing out.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a try of the sender case that is dropped (the sender did not start after the lock) is logged to stderr only, so a sender that stalls on the first tries and starts on the last passes. Counting the dropped tries and failing on any of them would bring back the flake the retry removes.
 - `packages/aes67-macos-driver/Tests/support/PortHolder.h`: `isTaken` is `!holds()`, so a failed probe (`socket()` or the fd limit) reads as a port taken, and the test blames the sender for an early bind. `PortHolder` should report the errno, and the case should fail naming the probe error.
@@ -591,4 +589,3 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the default `ptpEnabled` is written in four places (`PTPMasterSettings.h`, `DriverManager.swift`, and two branches of `loadPTPMasterSettings()`); one source of defaults would hold it.
 - `packages/aes67-macos-manager/Views/PTPDiagnosticView.swift`: 1025 lines, already over 1000 before the PTP-on-by-default branch; the PTP section could move to its own file.
 - `packages/aes67-macos-driver/NetworkEngine/PTP/CoreAudioClockSource.h`: a rewrapped comment line runs past the usual width.
-- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `FileManager.fileExists` is false when the stat fails, so an existing but unreadable settings file counts as missing and shows PTP on; the driver reads it as off. A failed stat should count as existing.
