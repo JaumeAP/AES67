@@ -14,6 +14,8 @@
 #include "doctest.h"
 
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
+#include "support/OwnHome.h"
+#include "support/TempFolder.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -36,33 +38,14 @@ namespace {
 ///
 /// The file has a folder to itself, which goes with all that a test left in it.
 struct TempConfig {
-    std::filesystem::path folder;
-    std::string path;
+    const AES67::TestSupport::TempFolder folder{"ptp-master"};
+    const std::string path{(folder.path() / "ptp_master.json").string()};
 
-    explicit TempConfig(const std::string& contents)
-        : folder(std::filesystem::temp_directory_path() / ("aes67-ptp-master-" + std::to_string(getpid())))
-        , path((folder / "ptp_master.json").string()) {
-        std::filesystem::create_directories(folder);
+    explicit TempConfig(const std::string& contents) {
         std::ofstream(path) << contents;
         setenv("AES67_PTP_MASTER_CONFIG_PATH", path.c_str(), 1);
     }
-    ~TempConfig() {
-        unsetenv("AES67_PTP_MASTER_CONFIG_PATH");
-        std::error_code ec;
-        std::filesystem::remove_all(folder, ec);
-    }
-};
-
-/// HOME is this folder for as long as this lives.
-struct TempHome {
-    const char* const before = std::getenv("HOME");
-    const std::string saved = before ? before : "";
-
-    explicit TempHome(const std::filesystem::path& folder) { setenv("HOME", folder.c_str(), 1); }
-    ~TempHome() {
-        if (before) setenv("HOME", saved.c_str(), 1);
-        else unsetenv("HOME");
-    }
+    ~TempConfig() { unsetenv("AES67_PTP_MASTER_CONFIG_PATH"); }
 };
 
 }  // namespace
@@ -228,11 +211,9 @@ TEST_CASE("What is no file at the settings path turns the PTP clock off, and is 
 
 TEST_CASE("The first entry on the search path decides, though a later one is a file") {
     TempConfig cfg("");
-    const std::filesystem::path inHome =
-        cfg.folder / "Library/Application Support/AES67Driver/ptp_master.json";
-    std::filesystem::create_directories(inHome.parent_path());
+    const AES67::TestSupport::OwnHome home("ptp-master");
+    const std::filesystem::path inHome = home.settings() / "ptp_master.json";
     std::ofstream(inHome) << R"({ "ptpEnabled": true })";
-    const TempHome home(cfg.folder);
 
     std::filesystem::remove(cfg.path);
     CHECK(PTPMasterSettingsManager().getConfigPath() == inHome.string());   // the override is missing
