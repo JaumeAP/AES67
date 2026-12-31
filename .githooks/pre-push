@@ -44,23 +44,25 @@ done <<< "$refs"
 # every package.
 selection="$(printf '%s\n' "$refs" |
   "$repo_root/scripts/gate-select.sh" "${1:-}" "${2:-}" "$default_branch")" || selection=all
+
+# The choice rests on a dependency map written by hand; this takes seconds and
+# fails when the build files name a dependency the map misses. It runs also when
+# nothing is selected: a dependency added to a Linux package alone is that case.
+if ! "$repo_root/scripts/test-gate-select.sh"; then
+  echo "pre-push: the package selection is wrong -- push aborted. Fix scripts/gate-select.sh." >&2
+  exit 1
+fi
+
 if [ "$selection" = "none" ]; then
   echo "pre-push: nothing to build"
   exit 0
 fi
 [ "$selection" = "all" ] && selection=""
 
-# The choice rests on a dependency map written by hand; this takes seconds and
-# fails when the build files name a dependency the map misses.
-if ! "$repo_root/scripts/test-gate-select.sh"; then
-  echo "pre-push: the package selection is wrong -- push aborted. Fix scripts/gate-select.sh." >&2
-  exit 1
-fi
-
 analyse="${AES67_ANALYSE:-}"
 if [ -z "$analyse" ] && [ "$to_default_branch" = "1" ]; then
   if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    printf 'pre-push: pushing to %s. Run static analysis too? [Y/n]' \
+    printf 'pre-push: pushing to %s. Run static analysis too? [Y/n] ' \
       "$default_branch" > /dev/tty
     # Three outcomes, not two. A person pressing enter means yes, so an empty
     # line accepts. But read failing -- end of file, nothing on the other side

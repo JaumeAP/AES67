@@ -1,8 +1,9 @@
 #!/bin/bash
 # Local replacement for the GitHub Actions "Build and Test" workflow, which
-# was disabled on 2026-08-25 and deleted from the repo: every build now runs
-# on this machine. The steps mirror what the workflow ran, so a green run
-# here means what a green run there used to mean.
+# was disabled on 2026-08-25 and deleted from the repo: the macOS half is built
+# on this machine (the workflows that are there now cover other packages). The
+# steps mirror what that workflow ran, so a green run here means what a green
+# run of it used to mean.
 #
 # Usage:
 #   scripts/gate.sh            incremental build in build/

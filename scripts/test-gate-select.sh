@@ -12,9 +12,17 @@ select_sh="$root/scripts/gate-select.sh"
 unset $(git rev-parse --local-env-vars)
 
 # "X Y" for each package X whose build files name package Y.
-edges="$(git -C "$root" grep -oE '\.\./(aes67-[a-z0-9-]+|t41-ptp)' -- \
-  'packages/*CMakeLists.txt' 'packages/*.sh' 'packages/*.py' ':!packages/*/external/*' |
-  sed -E 's#^packages/([^/]+)/[^:]*:\.\./(.+)$#\1 \2#' | awk '$1 != $2' | sort -u)" || exit 1
+read_edges() {
+  # The flags undo what the user's configuration would add to each line.
+  git -C "$root" grep --no-color --no-line-number --no-column -oE '\.\./(aes67-[a-z0-9-]+|t41-ptp)' -- \
+    'packages/*CMakeLists.txt' 'packages/*.sh' 'packages/*.py' ':!packages/*/external/*' |
+    sed -E 's#^packages/([^/]+)/[^:]*:\.\./(.+)$#\1 \2#' | awk '$1 != $2' | sort -u
+}
+edges="$(read_edges)" || exit 1
+configured="$(GIT_CONFIG_COUNT=3 \
+  GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=always \
+  GIT_CONFIG_KEY_1=grep.lineNumber GIT_CONFIG_VALUE_1=true \
+  GIT_CONFIG_KEY_2=grep.column GIT_CONFIG_VALUE_2=true read_edges)" || exit 1
 
 tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -63,6 +71,8 @@ pushes() {
 apps="aes67-macos-driver aes67-macos-controller aes67-macos-manager"
 core="aes67-core aes67-ravenna $apps"
 
+check "the user's git configuration" "$edges" "$configured"
+
 check "documentation only" none "$(pushes README.md docs/a.txt packages/aes67-core/README.md a.png)"
 for file in CMakeLists.txt scripts/gate.sh external/x .githooks/pre-push .gitmodules packages/new/a.c; do
   check "$file" all "$(pushes "$file")"
@@ -88,6 +98,13 @@ pushes packages/aes67-ravenna/a.h > /dev/null
 tip="$(git rev-parse HEAD)"
 check "new branch" "aes67-ravenna $apps" "$(ask "$tip" "$zero")"
 check "deletion" none "$(ask "$zero" "$base")"
+# A release tag points at what the default branch already has, so there is no
+# difference to select by.
+tag_push() { # local sha
+  echo "refs/tags/v1 $1 refs/tags/v1 $zero" | "$select_sh" origin "$url" main 2>/dev/null
+}
+check "tag" all "$(tag_push "$base")"
+check "tag deletion" none "$(tag_push "$zero")"
 check "empty input" all "$("$select_sh" origin "$url" main < /dev/null)"
 # With no room for a temporary file, bash 3.2 skips the loop that reads <<<.
 # Later versions use a pipe there, so only 3.2 can show it.
@@ -150,6 +167,11 @@ check "hook: all" "gate:" "$(FAKE_SELECTION=all hook "$tip")"
 check "hook: empty answer" "gate:" "$(FAKE_SELECTION='' hook "$tip")"
 check "hook: failed selector" "gate:" "$(FAKE_SELECTION=none FAKE_STATUS=1 hook "$tip")"
 check "hook: wrong map" "" "$(FAKE_SELECTION=all FAKE_TEST=1 hook "$tip")"
+# A dependency added to a Linux package alone selects nothing, and has to be
+# noticed all the same.
+echo "refs/heads/x $tip refs/heads/x $base" |
+  FAKE_SELECTION=none FAKE_TEST=1 SKIP_LOCAL_CI=0 /bin/bash "$root/.githooks/pre-push" origin "$url" > /dev/null 2>&1
+check "hook: wrong map, nothing selected" 1 "$?"
 cp "$select_sh" scripts/gate-select.sh
 check "hook and selector" "gate:aes67-ravenna $apps" "$(hook "$tip")"
 check "hook and selector: deletion" "" "$(hook "$zero")"
