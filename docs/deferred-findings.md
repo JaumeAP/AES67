@@ -413,6 +413,10 @@ the doubt to end before its first packet.
   the `PTPRoleConstraint` enum; a small header would do.
 - `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
   in three places; one private accessor would hold it.
+- The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
+  `withPTPEnabledDefault` changes the first after the load. One
+  `std::optional<bool>` for the saved value and one role-aware accessor would
+  hold it in one place.
 - The Manager does not apply the forced-master default. On a new installation
   with a profile that forces master, the driver starts with PTP off
   (`withPTPEnabledDefault`), but `DriverManager+PTP.swift` still shows

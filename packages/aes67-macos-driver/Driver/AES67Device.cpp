@@ -258,7 +258,7 @@ void AES67Device::Initialize() {
     // Before anything that lets the network add, patch or move a stream: what
     // came in earlier would be saved over streams nobody has read, and would
     // not wait for the PTP lock.
-    LoadStreams(activeProfile.ptpRole == PTPRoleConstraint::ForcedMaster);
+    LoadStreams(activeProfile.ptpRole);
 
     // SAP discovery. Listens for other devices' session announcements so
     // ManagerApp can offer them and receive streams can auto-follow a moved
@@ -701,14 +701,14 @@ void AES67Device::Initialize() {
     AES67_LOG("AES67Device::Initialize() complete");
 }
 
-void AES67Device::LoadStreams(bool forcedMaster) {
+void AES67Device::LoadStreams(PTPRoleConstraint ptpRole) {
     // PTP. On unless the installation has turned it off — see
     // PTPMasterSettings::ptpEnabled for why that default is what it is, and
     // withPTPEnabledDefault for the profile that fixes this Mac as master.
     {
         PTPMasterSettingsManager ptpSettingsManager;
         const PTPMasterSettings ptpSettings =
-            withPTPEnabledDefault(ptpSettingsManager.load(), forcedMaster);
+            withPTPEnabledDefault(ptpSettingsManager.load(), ptpRole == PTPRoleConstraint::ForcedMaster);
         streamManager_->setRequirePTPLock(ptpSettings.requireLock);
         streamManager_->setPTPEnabled(ptpSettings.ptpEnabled);
         AES67_LOGF("AES67Device: PTP %s (require lock: %s)",
