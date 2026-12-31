@@ -70,10 +70,6 @@ extension DriverManager {
     private static let ptpMasterConfigPath =
         "/Library/Application Support/AES67Driver/ptp_master.json"
 
-    /// Beside the settings file: what the driver applied (PTPMasterSettingsManager::appliedPath).
-    private static let ptpAppliedPath =
-        "/Library/Application Support/AES67Driver/ptp_applied.json"
-
     /// "Internal" plus every CoreAudio device that exposes its own clock
     /// domain (kAudioDevicePropertyClockDomain != 0) — same criterion as
     /// AudioClockDeviceList::listClockCapableAudioDevices() on the driver
@@ -184,24 +180,30 @@ extension DriverManager {
         }
     }
 
+    /// The ptpEnabled of a settings file that does not parse as JSON, read the
+    /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
+    /// means on; a file that cannot be read means off; otherwise the first
+    /// "ptpEnabled": true or false in its text, and on when there is none.
+    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool) -> Bool {
+        guard fileExists else { return true }
+        guard let data else { return false }
+        let text = String(decoding: data, as: UTF8.self)
+        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return true }
+        return text[range] == "true"
+    }
+
     /// Loads the persisted choice, defaulting to a PTP clock that only
     /// follows (master capability off) if the file doesn't exist yet.
     func loadPTPMasterSettings() {
-        // What the driver wrote as applied. Its ptpEnabled is the one it read,
-        // so a settings file this side cannot parse still gets the value the
-        // driver acts on. Without that file the driver has not run since the
-        // settings were last written, and PTP is shown off.
-        let applied = FileManager.default.contents(atPath: Self.ptpAppliedPath)
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        appliedPTPRole = applied?["role"] as? String
-        appliedMasterCapable = applied?["masterCapable"] as? Bool
-
         let path = Self.ptpMasterConfigPath
         let fileExists = FileManager.default.fileExists(atPath: path)
-        guard let data = FileManager.default.contents(atPath: path),
+        let data = FileManager.default.contents(atPath: path)
+        guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
-            ptpEnabled = fileExists ? (applied?["ptpEnabled"] as? Bool ?? false) : true
+            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists)
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return

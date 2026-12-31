@@ -65,33 +65,11 @@ class DriverManager: ObservableObject {
 
     @Published var ptpMasterCapable: Bool = false
 
-    /// What the driver last applied, from ptp_applied.json; nil until the driver
-    /// has written it. The screen shows these, because the driver applies a
-    /// newly selected profile only when Core Audio next starts it.
-    @Published var appliedPTPRole: String? = nil
-    @Published var appliedMasterCapable: Bool? = nil
-
-    /// The PTP role the screen shows: the one the driver applied, or the active
-    /// profile's when the driver has not written its state yet.
-    var shownPTPRole: PTPRoleConstraint {
-        switch appliedPTPRole {
-        case "ForcedMaster": return .forcedMaster
-        case "ForcedSlave": return .forcedSlave
-        case "Any": return .any
-        default: return activeCompatibilityProfile.ptpRole
-        }
-    }
-
-    /// Whether the selected profile's role differs from the one the driver
-    /// applied: the change takes effect after a restart.
-    var ptpRestartPending: Bool {
-        appliedPTPRole != nil && shownPTPRole != activeCompatibilityProfile.ptpRole
-    }
-
-    /// Whether the driver is master capable: what it applied, when it has
-    /// written that; otherwise the profile's fixed role, or the saved setting.
+    /// Whether the driver is master capable. The active profile's fixed role
+    /// decides when it has one (ForcedMaster true, ForcedSlave false, as the
+    /// driver applies it); the saved setting decides otherwise. Read this, not
+    /// ptpMasterCapable, wherever the screen or the simulation depends on the role.
     var effectiveMasterCapable: Bool {
-        if let appliedMasterCapable { return appliedMasterCapable }
         switch activeCompatibilityProfile.ptpRole {
         case .forcedMaster: return true
         case .forcedSlave: return false

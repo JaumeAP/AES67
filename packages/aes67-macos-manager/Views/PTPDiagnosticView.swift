@@ -568,7 +568,7 @@ struct PTPDiagnosticView: View {
                         // master) — free otherwise, same fixed/free pattern
                         // as AddStreamView's PTP Domain Stepper. See
                         // DriverManager's CompatibilityProfileOption.
-                        let ptpRole = driverManager.shownPTPRole
+                        let ptpRole = driverManager.activeCompatibilityProfile.ptpRole
                         if ptpRole != .any {
                             let forcedMaster = (ptpRole == .forcedMaster)
                             HStack {
@@ -585,11 +585,6 @@ struct PTPDiagnosticView: View {
                                 get: { driverManager.ptpMasterCapable },
                                 set: { driverManager.ptpMasterCapable = $0; driverManager.savePTPMasterSettings() }
                             ))
-                        }
-
-                        if driverManager.ptpRestartPending {
-                            Text("Takes effect after restart: the driver applies the selected profile's PTP role when Core Audio next starts it. Until then it runs with the role shown above.")
-                                .foregroundColor(.secondary)
                         }
 
                         if driverManager.effectiveMasterCapable {
