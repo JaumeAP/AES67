@@ -225,7 +225,11 @@ bool senderCase(bool audioFirst, uint16_t port, bool last) {
     mac.manager.setIOActive(true);
     const auto sessions = mac.manager.getTransmitSessions();
     const int domain = sessions.empty() ? 0 : sessions.front().ptpDomain;
-    const bool quiet = mac.waits(id) && !isTaken(port) && sessions.size() == 1;
+    CHECK(mac.waits(id));
+    CHECK(sessions.size() == 1);
+    // Nothing may hold the port before the lock. Another program can hold it,
+    // since freePort() only proves it was free a moment ago: then this try is dropped.
+    const bool quiet = !isTaken(port);
     if (!quiet && !last) return false;
     CHECK(quiet);
 

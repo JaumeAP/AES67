@@ -247,7 +247,7 @@ fixes it.
 
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: `senderCase` takes `last` and returns a bool that means three things (not quiet, not started, done), so the retry reads its own flag. An enum with the three outcomes would name them.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: on the last try the three conditions of `senderCase` (quiet before the lock, started after it, the port held) are separate CHECKs, but a retry logs only that the sender was not quiet or not started, not which condition failed.
-- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a quiet sender that never starts waits 5 s on each of three tries, so the case takes about 30 s per `audioFirst` value, against the 60 s `TIMEOUT` of the whole binary. A shorter wait on the tries that are not last, or a longer timeout for this binary, would keep a defect from timing out.
+- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a quiet sender that never starts waits 5 s on each of three tries, so each `audioFirst` value takes about 15 s and the case about 30 s, against the 60 s `TIMEOUT` of the whole binary. A shorter wait on the tries that are not last, or a longer timeout for this binary, would keep a defect from timing out.
 - The first steps of the Manager (`QuickStartView.swift`) search for streams and
   never find any: `discoveredStreams` is only ever emptied, so the list, its row
   and `addDiscoveredStream` cannot be reached. Show the sessions that the driver
