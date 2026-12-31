@@ -17,15 +17,13 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 
 using AES67::PTPMasterSettings;
 using AES67::PTPMasterSettingsManager;
-
-#include <filesystem>
-#include <unistd.h>
 
 namespace {
 

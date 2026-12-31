@@ -476,10 +476,6 @@ TEST_CASE("PTP Clock States") {
     std::cout << "PASS" << std::endl;
 }
 
-//
-// Main Test Runner
-//
-
 TEST_CASE("A Profile That Fixes The Role Sets The Clock's Master Capability") {
     // The file says master capable, and the profile decides over it; with no
     // fixed role the file's value stands. The role is passed in, so each
@@ -497,3 +493,7 @@ TEST_CASE("A Profile That Fixes The Role Sets The Clock's Master Capability") {
     CHECK_FALSE(withPTPRoleConstraint(masterFile, PTPRoleConstraint::ForcedSlave).masterCapable);
     CHECK_FALSE(withPTPRoleConstraint(slaveFile, PTPRoleConstraint::ForcedSlave).masterCapable);
 }
+
+//
+// Main Test Runner
+//

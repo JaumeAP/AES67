@@ -413,6 +413,14 @@ the doubt to end before its first packet.
   the `PTPRoleConstraint` enum; a small header would do.
 - `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
   in three places; one private accessor would hold it.
+- The Manager keeps the saved `ptpMasterCapable` and the derived
+  `effectiveMasterCapable` for one concept (`DriverManager.swift`), and the rule
+  that picks between them lives in a doc comment. Publish only the effective
+  value, keep the saved one private as `savedMasterCapable`, and bind the toggle
+  to the saved one.
+- `CLAUDE.md` carries a GLOSSARY.md wording change in commit `61bb14a5`, unrelated
+  to the PTP default. It was not split out: splitting needs a history rewrite on a
+  branch that is already pushed.
 
 ### The rules for who measures can only be tested with sockets and waits
 
