@@ -61,13 +61,17 @@ uint64_t LocalClock::getTimeMicroseconds() const {
 //
 
 namespace {
-std::atomic<bool> gPTPForcedMaster{false};
+std::atomic<PTPRoleConstraint> gPTPRoleConstraint{PTPRoleConstraint::Any};
 } // namespace
 
-void setPTPForcedMaster(bool forced) { gPTPForcedMaster.store(forced); }
+void setPTPRoleConstraint(PTPRoleConstraint role) { gPTPRoleConstraint.store(role); }
 
-PTPMasterSettings withForcedMaster(PTPMasterSettings settings) {
-    if (gPTPForcedMaster.load()) settings.masterCapable = true;
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings) {
+    switch (gPTPRoleConstraint.load()) {
+        case PTPRoleConstraint::ForcedMaster: settings.masterCapable = true; break;
+        case PTPRoleConstraint::ForcedSlave: settings.masterCapable = false; break;
+        case PTPRoleConstraint::Any: break;
+    }
     return settings;
 }
 
@@ -88,7 +92,7 @@ PTPClock::PTPClock(int domain)
     // to false and this is a no-op: identical to the driver's behavior
     // before this feature existed.
     PTPMasterSettingsManager settingsManager;
-    PTPMasterSettings masterSettings = withForcedMaster(settingsManager.load());
+    PTPMasterSettings masterSettings = withPTPRoleConstraint(settingsManager.load());
     // What the installation set: priorities, rates, delay mechanism and
     // the DSCP. Read when the engines are built, just below.
     ptpdInterface_->setSettings(masterSettings);

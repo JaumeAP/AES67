@@ -480,12 +480,24 @@ TEST_CASE("PTP Clock States") {
 // Main Test Runner
 //
 
-TEST_CASE("A Profile That Fixes The Master Makes The Clock Master Capable") {
-    // The file says slave only, as a missing one does; the profile says master.
-    PTPMasterSettings slaveOnly;
-    CHECK_FALSE(withForcedMaster(slaveOnly).masterCapable);
-    setPTPForcedMaster(true);
-    CHECK(withForcedMaster(slaveOnly).masterCapable);
-    setPTPForcedMaster(false);
-    CHECK_FALSE(withForcedMaster(slaveOnly).masterCapable);
+TEST_CASE("A Profile That Fixes The Role Sets The Clock's Master Capability") {
+    // The file says master capable, and the profile decides over it; with no
+    // fixed role the file's value stands.
+    PTPMasterSettings masterFile;
+    masterFile.masterCapable = true;
+    PTPMasterSettings slaveFile;
+
+    setPTPRoleConstraint(PTPRoleConstraint::Any);
+    CHECK(withPTPRoleConstraint(masterFile).masterCapable);
+    CHECK_FALSE(withPTPRoleConstraint(slaveFile).masterCapable);
+
+    setPTPRoleConstraint(PTPRoleConstraint::ForcedMaster);
+    CHECK(withPTPRoleConstraint(slaveFile).masterCapable);
+    CHECK(withPTPRoleConstraint(masterFile).masterCapable);
+
+    setPTPRoleConstraint(PTPRoleConstraint::ForcedSlave);
+    CHECK_FALSE(withPTPRoleConstraint(masterFile).masterCapable);
+    CHECK_FALSE(withPTPRoleConstraint(slaveFile).masterCapable);
+
+    setPTPRoleConstraint(PTPRoleConstraint::Any);
 }

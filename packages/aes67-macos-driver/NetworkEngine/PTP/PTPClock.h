@@ -12,6 +12,7 @@
 #include <thread>
 #include <atomic>
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
+#include "Profiles/CompatibilityProfile.h"
 #include <memory>
 #include <map>
 #include <mutex>
@@ -22,12 +23,14 @@
 
 namespace AES67 {
 
-/// Whether the active compatibility profile fixes this driver as PTP master
-/// (ForcedMaster). Set before the clocks are started; a clock started while it
-/// is set is master capable whatever the settings file says.
-void setPTPForcedMaster(bool forced);
-/// The settings with masterCapable raised when the profile forces master.
-PTPMasterSettings withForcedMaster(PTPMasterSettings settings);
+/// The PTP role the active compatibility profile fixes (ForcedMaster,
+/// ForcedSlave or Any). Set before the clocks are started; a clock started
+/// while it is set takes its master capability from the role, whatever the
+/// settings file says.
+void setPTPRoleConstraint(PTPRoleConstraint role);
+/// The settings with masterCapable set by the role: true for ForcedMaster,
+/// false for ForcedSlave, the file's value for Any.
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings);
 
 // Forward declarations
 struct SDPSession;
