@@ -85,7 +85,13 @@ func runSDPImportTests() {
     check(refusal(head + media + "a=rtpmap:97 opus/48000/2\r\n") == .unsupportedEncoding("OPUS"),
           "an encoding that is not carried")
     check(refusal(head + media) == .missingFormat, "a format that nothing says")
-    check(refusal(head + media + "a=rtpmap:97 L24/0/2\r\n") == .invalidSampleRate(0), "a rate of nothing")
+    check(refusal(head + media + "a=rtpmap:97 L24/0/2\r\n") == .invalidSampleRate, "a rate of nothing")
+    check(refusal("v=0\r\nc=IN IP4 239.1.1.1/32\r\n" + first) == .missingSessionName, "no name")
+    check(refusal("s=x\r\nc=IN IP4 239.1.1.999\r\n" + first) == .malformedLine("c=IN IP4 239.1.1.999"),
+          "an octet above 255")
+    let long = String(repeating: "a", count: 200) + ".example"
+    let said = SDPParseError.invalidMulticastAddress(long).errorDescription ?? ""
+    check(said.hasSuffix(String(repeating: "a", count: 120)) && said.count < 160, "a long address is cut")
     check(refusal(head + "m=audio 0 RTP/AVP 97\r\n") == .invalidPort(0), "a media that is not to be used")
 
     // A session of the list: as it is shown, and the rest by its description.
@@ -100,12 +106,10 @@ func runSDPImportTests() {
     checkEqual(heard?.description, "Discovered over SAP + NMOS from 192.168.1.50", "who found it")
     check(heard?.encoding == "L16" && heard?.sampleRate == 96000 && heard?.numChannels == 6 && heard?.ttl == 15,
           "the format and the TTL it describes")
-    check(heard?.ptpDomain == 3, "the domain the driver heard")
-    check((try? SDPImport.parse(session([.nmos], sdp: described)))?.ptpDomain == 5,
-          "the domain it states, when only NMOS knows it")
-    let undescribed = try? SDPImport.parse(session([.rtsp], sdp: ""))
-    check(undescribed?.sampleRate == 48000 && undescribed?.multicastIP == "239.2.2.2", "without a description")
+    check(heard?.ptpDomain == 3, "the domain it is listed with")
     var why: SDPParseError?
+    do { _ = try SDPImport.parse(session([.rtsp], sdp: "")) } catch { why = error as? SDPParseError }
+    check(why == .emptyContent, "nothing says what it is without a description")
     do { _ = try SDPImport.parse(session([.sap], port: 70000, sdp: described)) } catch { why = error as? SDPParseError }
     check(why == .invalidPort(70000), "a port that is none")
     do { _ = try SDPImport.parse(session([.sap], sdp: head + video)) } catch { why = error as? SDPParseError }

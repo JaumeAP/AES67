@@ -10,43 +10,6 @@
 
 import Foundation
 
-// MARK: - SDP Parsing Error
-
-enum SDPParseError: LocalizedError, Equatable {
-    case emptyContent
-    case noAudioMediaSection
-    case malformedLine(String)
-    case missingFormat
-    case unsupportedEncoding(String)
-    case invalidSampleRate(UInt32)
-    case invalidPort(Int)
-    case missingMulticastAddress
-    case invalidMulticastAddress(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .emptyContent:
-            return "SDP content is empty"
-        case .noAudioMediaSection:
-            return "No audio media section found (m=audio line)"
-        case .malformedLine(let line):
-            return "A line of the SDP cannot be read: \(line.prefix(120))"
-        case .missingFormat:
-            return "Nothing says the format of the audio (a=rtpmap line)"
-        case .invalidSampleRate(let rate):
-            return "Invalid sample rate: \(rate)"
-        case .unsupportedEncoding(let encoding):
-            return "Unsupported encoding: \(encoding.prefix(120))"
-        case .invalidPort(let port):
-            return "Invalid port number: \(port)"
-        case .missingMulticastAddress:
-            return "Missing multicast address (c= line)"
-        case .invalidMulticastAddress(let addr):
-            return "Invalid multicast address: \(addr)"
-        }
-    }
-}
-
 // MARK: - Parsed SDP Result
 
 struct ParsedSDPInfo {
@@ -85,14 +48,11 @@ enum SDPImport {
             }
         }
 
-        guard !lines.address.isEmpty else { throw SDPParseError.missingMulticastAddress }
-        guard isUsableAddress(lines.address) else {
+        if !lines.address.isEmpty && !isUsableAddress(lines.address) {
             throw SDPParseError.invalidMulticastAddress(lines.address)
         }
-        guard lines.port > 0 else { throw SDPParseError.invalidPort(0) }
+        if let problem = lines.problem { throw problem }
         guard let format = lines.format else { throw SDPParseError.missingFormat }
-        guard format.isCarried else { throw SDPParseError.unsupportedEncoding(format.encoding) }
-        guard format.sampleRate > 0 else { throw SDPParseError.invalidSampleRate(0) }
 
         parsed.multicastIP = lines.address
         parsed.ttl = lines.ttl
@@ -105,10 +65,10 @@ enum SDPImport {
     }
 
     /// The stream of a session that was found on the network. It is added as
-    /// the list shows it, and the rest is what its description says, or the
-    /// defaults when nobody handed one over.
+    /// the list shows it, and the rest is what its description says. Without
+    /// one nothing says its format, so it is refused.
     static func parse(_ session: UnifiedSession) throws -> ParsedSDPInfo {
-        var parsed = session.sdp.isEmpty ? ParsedSDPInfo() : try parse(session.sdp)
+        var parsed = try parse(session.sdp)
         guard let port = UInt16(exactly: session.port) else {
             throw SDPParseError.invalidPort(session.port)
         }
@@ -116,16 +76,15 @@ enum SDPImport {
         parsed.multicastIP = session.multicastAddress
         parsed.port = port
         parsed.description = "Discovered over \(session.routeLabel) from \(session.sourceAddress)"
-        // One known only by NMOS is listed with domain 0 whatever it states.
-        if session.routes != [.nmos] { parsed.ptpDomain = session.ptpDomain }
+        parsed.ptpDomain = session.ptpDomain
         return parsed
     }
 
     /// An IPv4 multicast address, 224.0.0.0 to 239.255.255.255, or a unicast
     /// one, for testing.
     private static func isUsableAddress(_ address: String) -> Bool {
-        let parts = address.components(separatedBy: ".")
-        guard parts.count == 4, let first = Int(parts[0]) else { return false }
+        guard SDPLines.isIPv4(address[...]),
+              let first = address.split(separator: ".").first.flatMap({ Int($0) }) else { return false }
         return first >= 1 && first <= 239
     }
 }
