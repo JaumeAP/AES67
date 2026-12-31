@@ -15,6 +15,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/SDPParser.h"
+
 #include "support/LoopbackSocket.h"
 
 #include "NetworkEngine/Discovery/SDPFetcher.h"
@@ -360,6 +362,34 @@ TEST_CASE("RTSP Lines May End In A Bare Line Feed") {
         "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
     CHECK(result.error == "");
     CHECK(result.text == kSDP);
+}
+
+TEST_CASE("An RTSP Answer With No Length Has No Body") {
+    // RFC 2326 sec 12.14. What came with the head may be the first piece only.
+    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n" + kSDP);
+    REQUIRE(server.start());
+    const auto result = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK(result.text.empty());
+    CHECK(result.error.find("empty DESCRIBE body") != std::string::npos);
+}
+
+TEST_CASE("An RTSP Description That Is Refused Says Which Line") {
+    std::string sdp = kSDP;
+    const size_t at = sdp.find("m=audio ");
+    REQUIRE(at != std::string::npos);
+    sdp.replace(at, 8, "m=audio x");
+    std::string why;
+    REQUIRE_FALSE(AES67::SDPParser::parseString(sdp, &why).has_value());
+    REQUIRE_FALSE(why.empty());
+
+    OneShotHTTP server("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: " +
+                       std::to_string(sdp.size()) + "\r\n\r\n" + sdp);
+    REQUIRE(server.start());
+    const auto result = SDPFetcher::fetch(
+        "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/");
+    CHECK_FALSE(result.ok());
+    CHECK(result.error.find(why) != std::string::npos);
 }
 
 TEST_CASE("An RTSP Answer That Breaks Off Is Not A Description") {
