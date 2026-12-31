@@ -166,6 +166,8 @@ private:
 public:
     void deliverMessage(const uint8_t* data, size_t length, const std::string& sourceIp) {
         if (length < 34) return; // shorter than a PTP header — ignore
+        // Version 1 has its domain name where version 2 has the domain number.
+        if ((data[1] & 0x0F) != 2) return;
 
         const uint8_t messageType = data[0] & 0x0F;
         const int domain = data[4];

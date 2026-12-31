@@ -177,4 +177,28 @@ void ptpParsePortIdentity(const uint8_t* data, size_t offset, PTPPortIdentity& p
     pid.portNumber = (static_cast<uint16_t>(data[offset + 8]) << 8) | data[offset + 9];
 }
 
+PTPAnnounceData ptpParseAnnounce(const PTPHeader& header, const uint8_t* data) {
+    const auto word = [data](size_t at) {
+        return static_cast<uint16_t>((data[at] << 8) | data[at + 1]);
+    };
+    // originTimestamp at 34 and currentUtcOffset at 44 are not read. The second
+    // is for a clock that has to be set to UTC, and no port here sets one: a
+    // slave gives the grandmaster's own timescale, which is what
+    // a=mediaclk:direct counts in (RFC 7273 sec 5.2).
+    PTPAnnounceData announce{};
+    announce.setSourcePort(header.sourcePortIdentity);
+    announce.dataset.priority1 = data[47];
+    announce.dataset.clockClass = data[48];
+    announce.dataset.clockAccuracy = data[49];
+    announce.dataset.offsetScaledLogVariance = word(50);
+    announce.dataset.priority2 = data[52];
+    PTPClockIdentity grandmaster{};
+    ptpParseClockIdentity(data, 53, grandmaster);
+    announce.setGrandmasterId(grandmaster);
+    announce.dataset.stepsRemoved = word(61);
+    announce.timeSource = data[63];
+    announce.logAnnounceInterval = header.logMessageInterval;
+    return announce;
+}
+
 }  // namespace AES67

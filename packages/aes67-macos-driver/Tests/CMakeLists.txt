@@ -500,8 +500,8 @@ target_include_directories(TestSelectWait PRIVATE
 target_link_libraries(TestSelectWait PRIVATE doctest_headers)
 target_compile_features(TestSelectWait PRIVATE cxx_std_17)
 
-# Test: what a slave computes from any master's messages, handed to it the
-# same way.
+# Test: what a slave computes from any master's messages, handed to it through
+# deliverMessage(), as TestPTPMasterBoxInterop does with the box's.
 add_executable(TestPTPSlave
     TestPTPSlave.cpp
 )
@@ -1031,9 +1031,9 @@ endif()
 # machine.
 #
 # Every test also gets a TIMEOUT. The gate runs from a pre-push hook, so a
-# hung test blocks the push forever with no output; the slowest suite today
-# is IntegrationAudioPath at ~2.2s, so 60s is generous by more than an order
-# of magnitude and still bounded.
+# hung test blocks the push forever with no output. Most suites take a few
+# seconds at most, so 60s is generous and still bounded; the slowest is
+# PTPDInterface at about 70s, which has a limit of its own.
 set_tests_properties(RTPReceiver PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(RTPTransmitter PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(StreamStart PROPERTIES LABELS "unit" TIMEOUT 60)

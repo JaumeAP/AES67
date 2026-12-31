@@ -2,7 +2,8 @@
 // PTPDInterface.cpp
 // AES67 macOS Driver
 // PTP Interface — bridges PTPSlave (real IEEE 1588) with the rest of the driver.
-// Falls back to stub mode when real PTP is unavailable or explicitly disabled.
+// Stub mode, with no network PTP at all, is only what the constructor is asked
+// for. A slave that cannot start leaves no lock and is tried again.
 //
 
 #include "PTPDInterface.h"
@@ -180,9 +181,13 @@ bool PTPDInterface::noteStart(const char* what, bool started) {
 }
 
 bool PTPDInterface::startSlave() {
-    // Before it starts: from then on it is the one that writes.
-    clearLock();
+    // Before it starts: from then on it is the one that writes. But a daemon
+    // that is the source says what there is until the slave has started, and
+    // one that cannot leaves that as it was.
+    const bool daemonSays = source_.load() == Source::Daemon;
+    if (!daemonSays) clearLock();
     if (!noteStart("PTP slave", ptpSlave_->start())) return false;
+    if (daemonSays) clearLock();
     source_.store(Source::Slave);
     return true;
 }

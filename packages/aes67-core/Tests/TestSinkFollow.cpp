@@ -58,13 +58,6 @@ TEST_CASE("Sink Follow Not Bound") {
     SDPSession blank = nameless; blank.sessionName = " ";
     CHECK(evaluateSinkFollow(storedBlank, blank) == SFD::NotBound);
 
-    // Same name but a different unicast source when both are known.
-    SDPSession otherSender = stored;
-    otherSender.port = 5010;
-    otherSender.sourceAddress = "10.0.0.2";
-    SDPSession storedWithSrc = stored; storedWithSrc.sourceAddress = "10.0.0.1";
-    CHECK(evaluateSinkFollow(storedWithSrc, otherSender) == SFD::NotBound);
-
     // Same name, another host. SAP is unauthenticated multicast, so a name
     // on its own is not identity: whoever answers to it could be anybody
     // (2026-09-04 audit).

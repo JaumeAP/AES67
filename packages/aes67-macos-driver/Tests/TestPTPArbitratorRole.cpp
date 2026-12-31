@@ -22,11 +22,11 @@ TEST_CASE("The Grandmaster Has No Deviation, Which Is Not One Of Zero") {
     PTPArbitratorConfig config;
     config.interfaceName = "lo0";
     config.clockSourceKind = PTPClockSourceKind::Internal;
-    config.masterConfig.eventPort = 20319;
-    config.masterConfig.generalPort = 20320;
+    config.masterConfig.eventPort = 20329;  // not TestPTPArbitrator's
+    config.masterConfig.generalPort = 20330;
     config.masterConfig.logAnnounceInterval = -2;  // master after 750 ms of silence
-    config.slaveConfig.eventPort = 20319;
-    config.slaveConfig.generalPort = 20320;
+    config.slaveConfig.eventPort = 20329;
+    config.slaveConfig.generalPort = 20330;
 
     PTPArbitrator arbitrator(config);
     REQUIRE(arbitrator.start());

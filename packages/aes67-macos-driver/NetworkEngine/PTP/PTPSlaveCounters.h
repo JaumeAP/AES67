@@ -27,11 +27,12 @@ struct PTPSlaveCounters {
     std::atomic<int> pdelayRespFollowUp{0};
     std::atomic<int> pdelayReqAnswered{0};
 
-    /// What start() sets to zero. The sdoId and peer-delay counts run on over a
-    /// restart.
+    /// What start() sets to zero: all of them.
     void resetForStart() {
         for (std::atomic<int>* count : {&sync, &followUp, &delayReqSent, &delayResp, &announce,
-                                        &domainMismatch, &oneStepRejected, &malformed}) {
+                                        &domainMismatch, &oneStepRejected, &sdoIdMismatch,
+                                        &malformed, &pdelayReqSent, &pdelayResp,
+                                        &pdelayRespFollowUp, &pdelayReqAnswered}) {
             count->store(0, std::memory_order_relaxed);
         }
     }
