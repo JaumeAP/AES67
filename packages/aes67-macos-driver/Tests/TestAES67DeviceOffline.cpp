@@ -41,6 +41,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -366,13 +367,25 @@ struct ServingDevice {
                                     "GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
     }
 
-    std::string disconnect(const std::string& kind, const std::string& id) const {
+    /// A controller's IS-05 activation of master_enable, which is what stops a
+    /// sender (false) and starts it again (true).
+    std::string setMasterEnable(const std::string& kind, const std::string& id,
+                                bool masterEnable) const {
         const std::string body =
-            R"({"master_enable":false,"activation":{"mode":"activate_immediate"}})";
+            std::string(R"({"master_enable":)") + (masterEnable ? "true" : "false") +
+            R"(,"activation":{"mode":"activate_immediate"}})";
         return TestSupport::askOnce(
             port, "PATCH /x-nmos/connection/v1.1/single/" + kind + "/" + id +
                       "/staged HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" +
                       "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    }
+
+    std::string disconnect(const std::string& kind, const std::string& id) const {
+        return setMasterEnable(kind, id, false);
+    }
+
+    std::string connect(const std::string& kind, const std::string& id) const {
+        return setMasterEnable(kind, id, true);
     }
 
     /// The ids of the connection resources of one kind.
@@ -461,23 +474,95 @@ TEST_CASE("A Sender A Controller Stopped Keeps Its Channels For Its Restart") {
     CHECK(manager.getUnloadedStreams().size() == 1);
 }
 
-TEST_CASE("A Stopped Sender's Channels Are Released When The API Drops It") {
-    const OwnHome home("stopped-dropped");
-    // The second saved sender wants the channels of the first, and waits.
+TEST_CASE("A Stopped Sender Stays Listed Through Later Requests Until It Is Started Again") {
+    const OwnHome home("stopped-listed");
     const ServingDevice served(home, {savedMix(2, kFirstId, true), savedMix(2, kLastId, true)});
-    StreamManager& manager = *served.device->GetStreamManager();
-    REQUIRE(manager.getStreamCount() == 1);
-    REQUIRE(manager.getUnloadedStreams().size() == 1);
+    REQUIRE(served.device->GetStreamManager()->getStreamCount() == 1);
 
     const std::vector<std::string> senders = served.ids("senders");
     REQUIRE(senders.size() == 1);
     REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
-    CHECK_FALSE(manager.hasStream(StreamID(kLastId)));
-    CHECK(manager.getUnloadedStreams().size() == 1);
 
-    // The next request finds the stopped sender gone from the API, which
-    // releases its channels for good: the saved sender takes them.
-    CHECK(served.ids("senders").empty());
+    // A controller still sees the sender it stopped, with the same id, however
+    // many requests come after it.
+    for (int round = 0; round < 3; ++round) {
+        CAPTURE(round);
+        CHECK(served.ids("senders") == senders);
+        CHECK(served.ids("receivers").size() > 0);
+    }
+}
+
+TEST_CASE("A Stopped Sender Starts Again On Its Own Channels After Other Requests") {
+    const OwnHome home("stopped-restart");
+    // The second saved sender wants the channels of the first, and waits. It
+    // is named apart from the first: a stream started with the description of
+    // a saved one takes that saved copy off the waiting list, as a duplicate.
+    PersistedStreamConfig waiting = savedMix(2, kLastId, true);
+    waiting.sdp.sessionName = "Waiting";
+    const ServingDevice served(home, {savedMix(2, kFirstId, true), waiting});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 1);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+
+    // An unrelated request in between, which used to be the one that dropped
+    // the stopped sender and made its restart answer 404.
+    CHECK(served.ids("receivers").size() > 0);
+
+    CHECK(served.connect("senders", senders.front()).find("200 OK") != std::string::npos);
+
+    // Started again on the channels it had: one stream, at device channel 2,
+    // and the saved stream that waits for those channels still waits.
+    const auto running = manager.getTransmitStreams();
+    REQUIRE(running.size() == 1);
+    const std::optional<ChannelMapping> mapping = manager.getMapping(running.front().first);
+    REQUIRE(mapping.has_value());
+    CHECK(mapping->deviceChannelStart == 2);
+    CHECK(manager.getStreamCount() == 1);
+    CHECK(manager.getUnloadedStreams().size() == 1);
+    CHECK(served.ids("senders") == senders);
+}
+
+TEST_CASE("A Stopped Sender's Channels Stay Reserved Across Several Requests") {
+    const OwnHome home("stopped-reserved");
+    // The second saved sender wants the channels of the first, and waits.
+    const ServingDevice served(home, {savedMix(2, kFirstId, true), savedMix(2, kLastId, true)});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 1);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+
+    for (int round = 0; round < 3; ++round) {
+        CAPTURE(round);
+        CHECK(served.ids("senders") == senders);
+        CHECK(served.ids("receivers").size() > 0);
+        CHECK_FALSE(manager.hasStream(StreamID(kLastId)));
+        CHECK(manager.getUnloadedStreams().size() == 1);
+        // Another stream cannot take the channels while the sender is stopped.
+        CHECK(manager.createTxStream("Intruder", "239.69.7.9", 5004, 2,
+                                     TestSupport::createTestMapping(2, 2)).isNull());
+    }
+}
+
+TEST_CASE("A Stopped Sender's Channels Are Released When It Is Removed For Good") {
+    const OwnHome home("stopped-for-good");
+    // The second saved sender wants the channels of the first, and waits.
+    const ServingDevice served(home, {savedMix(2, kFirstId, true), savedMix(2, kLastId, true)});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 1);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+    REQUIRE(manager.getUnloadedStreams().size() == 1);
+    CHECK_FALSE(manager.hasStream(StreamID(kLastId)));
+
+    // Removed for good: the channels go to the saved stream that waits for them.
+    REQUIRE(manager.removeStream(StreamID(kFirstId), StreamManager::Removal::ForGood));
     CHECK(manager.hasStream(StreamID(kLastId)));
     CHECK(manager.getUnloadedStreams().empty());
 }

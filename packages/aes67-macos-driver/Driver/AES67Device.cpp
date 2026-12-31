@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <utility>
 
 namespace AES67 {
@@ -525,9 +526,6 @@ void AES67Device::Initialize() {
                 [this](const std::string& method, const std::string& path, const std::string&) {
                     return nodeRouter_->route(method, path);
                 });
-            connectionServer_->setSenderRemovedHandler([this](const std::string& id) {
-                releaseStoppedSender(id);
-            });
             const bool connectionStarted = connectionServer_->start(
                 [this] { return connectionSenders(); },
                 [this] { return connectionReceivers(); },
@@ -788,10 +786,9 @@ std::vector<ConnectionSender> AES67Device::connectionSenders() {
     std::vector<ConnectionSender> senders;
     if (!streamManager_) return senders;
 
-    for (SDPSession sdp : streamManager_->getTransmitSessions()) {
+    const auto describe = [](SDPSession sdp) {
         SDPParser::nameOwnSource(sdp);
         ConnectionSender sender;
-        sender.id = nmosIdFor("sender", sdp.sessionName);
         sender.label = sdp.sessionName;
         sender.multicastAddress = sdp.connectionAddress;
         sender.port = sdp.port;
@@ -800,6 +797,32 @@ std::vector<ConnectionSender> AES67Device::connectionSenders() {
         // that fetches it here and a receiver that asks for it there get
         // the same stream.
         sender.sdp = SDPParser::generate(sdp);
+        return sender;
+    };
+
+    std::set<std::string> listed;
+    for (const SDPSession& sdp : streamManager_->getTransmitSessions()) {
+        ConnectionSender sender = describe(sdp);
+        sender.id = nmosIdFor("sender", sdp.sessionName);
+        listed.insert(sender.id);
+        senders.push_back(std::move(sender));
+    }
+
+    // A sender a controller stopped is still a sender: it stays listed, with
+    // its id, until it is started again or removed for good. Dropping it here
+    // would make the next controller request find it gone and refuse to start it.
+    std::vector<std::pair<std::string, SDPSession>> stopped;
+    {
+        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
+        for (const auto& [senderId, record] : stoppedSenders_) {
+            stopped.emplace_back(senderId, record.sdp);
+        }
+    }
+    for (const auto& [senderId, sdp] : stopped) {
+        if (listed.count(senderId) != 0) continue;
+        ConnectionSender sender = describe(sdp);
+        sender.id = senderId;
+        sender.enabled = false;   // stopped: master_enable is off
         senders.push_back(std::move(sender));
     }
     return senders;
@@ -853,8 +876,14 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
             stopped.sourcePort = streamManager_->getSourcePort(match->first).value_or(0);
             stoppedSenders_[senderId] = stopped;
         }
-        return streamManager_->removeStream(match->first,
-                                            StreamManager::Removal::UntilRestarted);
+        // Still transmitting if the removal is refused: the record goes too,
+        // so the sender is not listed as stopped while it is not.
+        if (streamManager_->removeStream(match->first, StreamManager::Removal::UntilRestarted)) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
+        stoppedSenders_.erase(senderId);
+        return false;
     }
 
     // Where it should transmit now. A transport file is a description of the
@@ -905,24 +934,6 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
     AES67_LOGF("AES67Device: controller started sender '%s' again, to %s:%u (%u channels)",
                current.sessionName.c_str(), address.c_str(), port, current.numChannels);
     return true;
-}
-
-void AES67Device::releaseStoppedSender(const std::string& senderId) {
-    // A sender the driver stopped keeps its channels for its restart. The
-    // Connection API dropping it is the end of that: nothing can start it
-    // again, so its channels go back to the streams that wait for them.
-    StreamID reserved = StreamID::null();
-    {
-        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
-        const auto stopped = stoppedSenders_.find(senderId);
-        if (stopped == stoppedSenders_.end()) return;   // not one this driver stopped
-        reserved = stopped->second.mapping.streamID;
-        stoppedSenders_.erase(stopped);
-    }
-    if (!streamManager_) return;
-    streamManager_->removeStream(reserved, StreamManager::Removal::ForGood);
-    AES67_LOGF("AES67Device: stopped sender '%s' dropped from the API; its channels are released",
-               senderId.c_str());
 }
 
 bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
