@@ -359,6 +359,16 @@ StreamID StreamManager::addNew(ManagedStream managed, const ChannelMapping& mapp
                                std::unique_lock<std::mutex>& lock, std::string* errorOut) {
     const SDPSession sdp = managed.sdp;
 
+    // A stopped sender started again with its mapping takes back the channels
+    // that were reserved for it. They go back to it if it is refused.
+    const StreamID reservedId = mapping.streamID;
+    std::optional<ChannelMapping> reservation;
+    if (reserved_.count(reservedId) != 0) {
+        reservation = mapper_.getMapping(reservedId);
+        mapper_.removeMapping(reservedId);
+        reserved_.erase(reservedId);
+    }
+
     // Create complete mapping with stream ID
     const StreamID id = StreamID::generate();
     managed.mapping = mapping;
@@ -370,7 +380,13 @@ StreamID StreamManager::addNew(ManagedStream managed, const ChannelMapping& mapp
     const bool isTransmit = managed.isTransmit;
     std::vector<StreamInfo> added;
     const std::string error = admit(std::move(managed), added);
-    if (!error.empty()) return refused(sdp, error, errorOut);
+    if (!error.empty()) {
+        if (reservation) {
+            mapper_.addMapping(*reservation);
+            reserved_.insert(reservedId);
+        }
+        return refused(sdp, error, errorOut);
+    }
 
     // One refused at the start and now added by hand: kept as well, it would be
     // in the file twice, and once more after every start.
@@ -412,6 +428,17 @@ bool StreamManager::removeStream(const StreamID& id, Removal removal) {
 
     auto it = streams_.find(id);
     if (it == streams_.end()) {
+        // A stopped sender's channels: they are released only for good.
+        if (reserved_.count(id) != 0) {
+            if (removal == Removal::ForGood) {
+                mapper_.removeMapping(id);
+                reserved_.erase(id);
+                lock.unlock();
+                retryUnloaded();
+                autoSaveIfEnabled();
+            }
+            return true;
+        }
         // One that is only in the settings file is removed from there.
         if (!unloaded_.forget(id)) return false;
         lock.unlock();
@@ -425,8 +452,12 @@ bool StreamManager::removeStream(const StreamID& id, Removal removal) {
     // Stop receiver/transmitter
     stop(it->second);
 
-    // Remove from mapper
-    mapper_.removeMapping(id);
+    // Remove from mapper, or keep its channels reserved for the restart
+    if (removal == Removal::ForGood) {
+        mapper_.removeMapping(id);
+    } else {
+        reserved_.insert(id);
+    }
 
     // Keep the running totals in step with what's actually still open.
     (it->second.isTransmit ? txChannelsInUse_ : rxChannelsInUse_)
@@ -463,6 +494,7 @@ void StreamManager::removeAllStreams() {
         }
 
         streams_.clear();
+        reserved_.clear();
         mapper_.clearAll();
         rxChannelsInUse_.store(0, std::memory_order_relaxed);
         txChannelsInUse_.store(0, std::memory_order_relaxed);
@@ -677,8 +709,7 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     lock.unlock();   // see addNew
 
     notifyStreamStatusChanged(changed);
-    // Only for channels it let go: a retry also hands out what a stopped
-    // sender is to come back to.
+    // Only for channels it let go; a stopped sender's stay reserved.
     const bool freed = std::any_of(held.begin(), held.end(), [&](int channel) {
         return !completeMapping.containsDeviceChannel(channel);
     });

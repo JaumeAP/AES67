@@ -20,6 +20,7 @@
 #include "PTP/StreamClocks.h"
 #include <map>
 #include <memory>
+#include <set>
 #include <atomic>
 #include <mutex>
 #include <functional>
@@ -201,7 +202,10 @@ public:
     /// Removes a stream, from the settings file too. That goes for one of
     /// getUnloadedStreams() as well. When both have the id, for the one that is
     /// loaded. What it held goes to the saved streams that wait for it, unless
-    /// it is removed UntilRestarted: a sender a controller stopped.
+    /// it is removed UntilRestarted: a sender a controller stopped. Those
+    /// channels stay reserved for it, through every retry, until
+    /// createTxStream() starts it again with its mapping or it is removed
+    /// ForGood by its id.
     enum class Removal { ForGood, UntilRestarted };
     bool removeStream(const StreamID& id, Removal removal = Removal::ForGood);
 
@@ -674,6 +678,10 @@ private:
     // Configuration management
     std::unique_ptr<StreamConfigManager> configManager_;
     UnloadedStreams unloaded_;   // Guarded by streamsMutex_
+    // Stopped senders (removed UntilRestarted) whose channels are kept in
+    // mapper_ under their id, so no retry or new stream takes them. Guarded by
+    // streamsMutex_.
+    std::set<StreamID> reserved_;
     bool autoSaveEnabled_{true};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)

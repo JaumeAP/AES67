@@ -315,3 +315,39 @@ TEST_CASE("An Entry Without An Id Is Kept, And No Call Without One Removes It") 
     REQUIRE(mac.manager.saveAllStreams());
     CHECK(entriesOf(file).size() == 1);
 }
+
+TEST_CASE("A Stopped Sender Keeps Its Channels Through Every Retry Until It Restarts") {
+    const ConfigFile file("reserved");
+    const PersistedStreamConfig first = saved("First", 0);
+    const PersistedStreamConfig overlapping = saved("Overlapping", 0);
+    file.write(StreamConfigManager::toJSON({first, overlapping}));
+
+    ManagerFixture mac;
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
+    REQUIRE(mac.manager.getUnloadedStreams().size() == 1);
+
+    // Stopped over IS-05: its channels are not free for the saved stream. A
+    // receiver stands in for the sender here; the reservation is the same.
+    REQUIRE(mac.manager.removeStream(first.mapping.streamID, StreamManager::Removal::UntilRestarted));
+
+    // Each trigger that retries the saved streams leaves them out.
+    CHECK(mac.manager.setDeviceSampleRate(48000));
+    CHECK_FALSE(mac.manager.hasStream(overlapping.mapping.streamID));
+    CHECK(mac.manager.getUnloadedStreams().size() == 1);
+
+    mac.manager.setCompatibilityProfile(CompatibilityProfileKind::AES67);
+    CHECK_FALSE(mac.manager.hasStream(overlapping.mapping.streamID));
+    CHECK(mac.manager.getUnloadedStreams().size() == 1);
+
+    // Restarted at its own channels: they are still its own, and the saved
+    // stream still waits.
+    const StreamID restarted =
+        mac.manager.createTxStream("Restarted", "239.69.1.5", 5004, 2, first.mapping);
+    REQUIRE_FALSE(restarted.isNull());
+    CHECK_FALSE(mac.manager.hasStream(overlapping.mapping.streamID));
+
+    // Removed for good: the channels are free, and the saved stream takes them.
+    REQUIRE(mac.manager.removeStream(restarted));
+    CHECK(mac.manager.hasStream(overlapping.mapping.streamID));
+    CHECK(mac.manager.getUnloadedStreams().empty());
+}
