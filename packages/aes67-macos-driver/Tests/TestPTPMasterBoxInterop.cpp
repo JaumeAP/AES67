@@ -15,10 +15,10 @@
 // `packages/t41-ptp/src/ptp/ptp-send.cpp` writes it -- `initPTPMessage` for the
 // common header, `announceMessage`, `syncMessage`, `followUpMessage` and
 // `delayResponseMessage` for the rest -- with the values the box's default
-// profile announces (`src/profiles.cpp`: domain 0, 8 sync per second,
-// announce every second, priority1 and priority2 128) and the clockClass it
-// swings between (`src/main.cpp`: 248 free-running, 13 once the word clock
-// has it locked).
+// profile announces (`src/profiles.cpp` of the box's own firmware, not of this
+// repository: domain 0, 8 sync per second, announce every second, priority1 and
+// priority2 128) and the clockClass it swings between (the box's `src/main.cpp`:
+// 248 free-running, 13 once the word clock has it locked).
 //
 // It is a replay, not a capture. A capture off the real box would be worth
 // more and would go in the same shape: bytes in through deliverMessage(),
