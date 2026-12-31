@@ -254,16 +254,16 @@ TEST_CASE("PTP Clock Manager Domain Management") {
     PTPClockManager& mgr = PTPClockManager::getInstance();
 
     // Get clock for domain 0
-    auto clock0 = mgr.getClockForDomain(0);
+    auto clock0 = mgr.getClockForDomain(0, PTPRoleConstraint::Any);
     CHECK(clock0 != nullptr);
     CHECK(clock0->getDomain() == 0);
 
     // Get same domain again - should return same instance
-    auto clock0_again = mgr.getClockForDomain(0);
+    auto clock0_again = mgr.getClockForDomain(0, PTPRoleConstraint::Any);
     CHECK(clock0 == clock0_again);
 
     // Get different domain
-    auto clock1 = mgr.getClockForDomain(1);
+    auto clock1 = mgr.getClockForDomain(1, PTPRoleConstraint::Any);
     CHECK(clock1 != nullptr);
     CHECK(clock1 != clock0);
 
@@ -276,9 +276,9 @@ TEST_CASE("PTP Clock Manager Active Domains") {
     PTPClockManager& mgr = PTPClockManager::getInstance();
 
     // Create clocks for multiple domains
-    mgr.getClockForDomain(0);
-    mgr.getClockForDomain(1);
-    mgr.getClockForDomain(2);
+    mgr.getClockForDomain(0, PTPRoleConstraint::Any);
+    mgr.getClockForDomain(1, PTPRoleConstraint::Any);
+    mgr.getClockForDomain(2, PTPRoleConstraint::Any);
 
     // Get active domains
     std::vector<int> domains = mgr.getActiveDomains();
@@ -301,7 +301,7 @@ TEST_CASE("PTP Clock Manager Remove Clock") {
     const std::vector<int> before = mgr.getActiveDomains();
     CHECK(std::find(before.begin(), before.end(), 99) == before.end());
 
-    auto clock = mgr.getClockForDomain(99);
+    auto clock = mgr.getClockForDomain(99, PTPRoleConstraint::Any);
     CHECK(clock != nullptr);
 
     // No master answers on this domain, so there is no PTP time to give --

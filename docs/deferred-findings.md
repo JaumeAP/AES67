@@ -457,6 +457,11 @@ changes, and a reference that does nothing in place of a null pointer.
   second, and comparing the text (`StatusFile::update`). What counts as state is
   where one string ends. A struct for the state with a defaulted `operator==`,
   and one for what is measured, would be compared without text.
+- The rule from a forced PTP role to the master capability is written twice:
+  `withPTPRoleConstraint` (`PTPClock.cpp`) and `effectiveMasterCapable`
+  (`DriverManager.swift`). The two cannot share code, since the Manager does not
+  link the core; one shared table in `aes67-profiles` read by both sides, as the
+  fixtures already are, would hold it.
 - The slave says once why it cannot start, and `PTPDInterface` once that it could
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a

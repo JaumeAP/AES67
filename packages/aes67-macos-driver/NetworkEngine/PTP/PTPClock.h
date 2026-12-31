@@ -246,12 +246,9 @@ public:
     // Clock Management
     //
 
-    // The PTP role clocks created from now on are started with. Set by the
-    // driver's Initialize, before any stream loads.
-    void setRoleConstraint(PTPRoleConstraint role);
-
-    // Get or create PTP clock for domain
-    std::shared_ptr<PTPClock> getClockForDomain(int domain);
+    // Get or create PTP clock for domain. The role is used only when the clock
+    // is created; a clock that runs keeps the role it was started with.
+    std::shared_ptr<PTPClock> getClockForDomain(int domain, PTPRoleConstraint role);
 
     // Remove clock for domain
     void removeClock(int domain);
@@ -288,9 +285,11 @@ public:
      * @param rtpTimestamp RTP timestamp from packet
      * @param ptpArrivalTimeNs PTP arrival time
      * @param sampleRate Stream sample rate
+     * @param role PTP role the clock is created with, if it does not run yet
      */
     void recordMediaClockReference(int domain, uint32_t rtpTimestamp,
-                                   uint64_t ptpArrivalTimeNs, uint32_t sampleRate);
+                                   uint64_t ptpArrivalTimeNs, uint32_t sampleRate,
+                                   PTPRoleConstraint role);
 
     /**
      * Convert RTP timestamp to presentation time for a domain
@@ -322,7 +321,6 @@ private:
 
     // Clock instances
     std::map<int, std::shared_ptr<PTPClock>> clocks_;
-    PTPRoleConstraint roleConstraint_ = PTPRoleConstraint::Any;  // guarded by clocksMutex_
     mutable std::mutex clocksMutex_;
 
     // Global enable/disable

@@ -467,12 +467,7 @@ void PTPClockManager::setPTPEnabled(bool enabled) {
     globalEnabled_ = enabled;
 }
 
-void PTPClockManager::setRoleConstraint(PTPRoleConstraint role) {
-    std::lock_guard<std::mutex> lock(clocksMutex_);
-    roleConstraint_ = role;
-}
-
-std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
+std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain, PTPRoleConstraint role) {
     std::lock_guard<std::mutex> lock(clocksMutex_);
 
     auto it = clocks_.find(domain);
@@ -481,7 +476,7 @@ std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
     }
 
     // Create new clock for this domain
-    auto clock = std::make_shared<PTPClock>(domain, roleConstraint_);
+    auto clock = std::make_shared<PTPClock>(domain, role);
     clock->start();
     clocks_[domain] = clock;
 
@@ -559,12 +554,13 @@ uint64_t PTPClockManager::getLocalTime() const {
 //
 
 void PTPClockManager::recordMediaClockReference(int domain, uint32_t rtpTimestamp,
-                                                 uint64_t ptpArrivalTimeNs, uint32_t sampleRate) {
+                                                 uint64_t ptpArrivalTimeNs, uint32_t sampleRate,
+                                                 PTPRoleConstraint role) {
     if (!globalEnabled_) {
         return;
     }
 
-    auto clock = getClockForDomain(domain);
+    auto clock = getClockForDomain(domain, role);
     if (clock) {
         clock->recordMediaClockReference(rtpTimestamp, ptpArrivalTimeNs, sampleRate);
     }
