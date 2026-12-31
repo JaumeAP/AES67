@@ -247,9 +247,12 @@ fixes it.
 
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: `senderCase` takes `last` and returns a bool that means three things (not quiet, not started, done), so the retry reads its own flag. An enum with the three outcomes would name them.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: on the last try the three conditions of `senderCase` (quiet before the lock, started after it, the port held) are separate CHECKs, but a retry logs only that the sender was not quiet or not started, not which condition failed.
-- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a try of the sender case that is dropped (the sender did not start after the lock, the port was held) is logged to stderr only, so a sender that stalls on the first tries and starts on the last passes. Counting the dropped tries and failing on any of them would bring back the flake the retry removes. Open: needs a decision.
-- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a program that takes the sender's port in the 200 ms before the lock fails the case on every try, since only the bind after the lock is retried. The check cannot tell that program from a sender that binds early, so both fail alike. Accepted as a trade-off.
 - `packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.cpp`: the constructor takes a non-regular entry on the search path without checking that it is writable. This is deliberate: the entry is read as off, and a save into it that cannot be written is refused and logged. Choosing a writable path instead would let a directory the user cannot write read as PTP on.
+- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a quiet sender that never starts waits 5 s on each of three tries, so each `audioFirst` value takes about 15 s and the case about 30 s, against the 60 s `TIMEOUT` of the whole binary. A shorter wait on the tries that are not last, or a longer timeout for this binary, would keep a defect from timing out.
+- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a try of the sender case that is dropped (the sender did not start after the lock) is logged to stderr only, so a sender that stalls on the first tries and starts on the last passes. Counting the dropped tries and failing on any of them would bring back the flake the retry removes.
+- `packages/aes67-macos-driver/Tests/support/PortHolder.h`: `isTaken` is `!holds()`, so a failed probe (`socket()` or the fd limit) reads as a port taken, and the test blames the sender for an early bind. `PortHolder` should report the errno, and the case should fail naming the probe error.
+- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a program that binds a random port in the 200 ms window before the lock fails the pre-lock check as if the sender had bound early. The check should report a holder distinctly from a sender bind.
+- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a program that takes the sender's port in the 200 ms before the lock fails the case on every try, since only the bind after the lock is retried. Accepted: a foreign holder there is rare, and the check cannot tell it from a sender that binds early.
 - The first steps of the Manager (`QuickStartView.swift`) search for streams and
   never find any: `discoveredStreams` is only ever emptied, so the list, its row
   and `addDiscoveredStream` cannot be reached. Show the sessions that the driver
@@ -444,12 +447,7 @@ the doubt to end before its first packet.
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
   hold it in one place.
-- A directory or a dangling symlink at the settings path is read as PTP on
-  (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
-  reads nothing, and `exists()` is false for a dangling link. Any existing entry
-  that is not a readable regular file should count as off. The driver's lookup
-  (`ConfigPaths.cpp`, stat and `S_ISREG`) can also pick another file than the
-  Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
+- The driver's lookup of the settings file (`ConfigPaths.cpp`, stat and `S_ISREG`) can pick another file than the Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
 - The Manager keeps the saved `ptpMasterCapable` and the derived
   `effectiveMasterCapable` for one concept (`DriverManager.swift`), and the rule
   that picks between them lives in a doc comment. Publish only the effective
