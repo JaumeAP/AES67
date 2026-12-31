@@ -169,6 +169,26 @@ TEST_CASE("An existing file that cannot be read turns the PTP clock off") {
     CHECK(manager.load().ptpEnabled == false);
 }
 
+TEST_CASE("A directory at the settings path turns the PTP clock off") {
+    TempConfig cfg("");
+    std::filesystem::remove(cfg.path);
+    std::filesystem::create_directory(cfg.path);
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+    std::filesystem::remove(cfg.path);
+}
+
+TEST_CASE("A dangling symlink at the settings path turns the PTP clock off") {
+    TempConfig cfg("");
+    std::filesystem::remove(cfg.path);
+    std::filesystem::create_symlink(cfg.path + ".missing-target", cfg.path);
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+    std::filesystem::remove(cfg.path);
+}
+
 TEST_CASE("Saving and loading round-trips every field") {
     TempConfig cfg("{}");
 

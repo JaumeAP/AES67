@@ -19,6 +19,19 @@ namespace AES67 {
 
 PTPMasterSettingsManager::PTPMasterSettingsManager() {
     std::string existing = findExistingConfig();
+    // A regular file is preferred. Failing that, the first entry that exists
+    // at all (a directory, a dangling link) is the file, so load() reads it as
+    // off instead of falling back to the defaults, PTP on.
+    if (existing.empty()) {
+        for (const auto& path : getConfigSearchPaths()) {
+            std::error_code ec;
+            const auto status = std::filesystem::symlink_status(path, ec);
+            if (!ec && status.type() != std::filesystem::file_type::not_found) {
+                existing = path;
+                break;
+            }
+        }
+    }
     if (!existing.empty()) {
         configPath_ = existing;
     } else {
@@ -114,6 +127,17 @@ PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedM
 
 PTPMasterSettings PTPMasterSettingsManager::load() {
     PTPMasterSettings settings; // defaults: masterCapable=false, i.e. old slave-only behavior
+
+    // Anything at the path that is not a regular file (a directory, or a symlink
+    // whose target is missing) is an entry that exists but holds no readable
+    // settings, so it counts as off, as an unreadable file does below.
+    std::error_code statusError;
+    const auto status = std::filesystem::symlink_status(configPath_, statusError);
+    if (!statusError && status.type() != std::filesystem::file_type::not_found &&
+        !std::filesystem::is_regular_file(configPath_, statusError)) {
+        settings.ptpEnabled = false;
+        return settings;
+    }
 
     std::ifstream file(configPath_);
     if (!file.is_open()) {
