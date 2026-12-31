@@ -24,6 +24,9 @@
 using AES67::PTPMasterSettings;
 using AES67::PTPMasterSettingsManager;
 
+#include <filesystem>
+#include <unistd.h>
+
 namespace {
 
 /// A file this test owns, pointed at through AES67_PTP_MASTER_CONFIG_PATH.
@@ -137,6 +140,21 @@ TEST_CASE("Fields absent from the file keep their defaults") {
 
 TEST_CASE("A file that turns the PTP clock off keeps it off") {
     TempConfig cfg(R"({ "ptpEnabled": false })");
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+}
+
+TEST_CASE("An existing file that cannot be read turns the PTP clock off") {
+    // A file that is there but unreadable may hold "ptpEnabled": false, so
+    // it must not fall back to the on-by-default. Permission bits do not stop
+    // root, so the case is skipped when the suite runs as root.
+    if (geteuid() == 0) {
+        MESSAGE("skipped: running as root, which reads a mode-000 file");
+        return;
+    }
+    TempConfig cfg(R"({ "ptpEnabled": false })");
+    std::filesystem::permissions(cfg.path, std::filesystem::perms::none);
 
     PTPMasterSettingsManager manager;
     CHECK(manager.load().ptpEnabled == false);
