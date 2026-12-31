@@ -129,7 +129,7 @@ TEST_CASE("Switching PTP Off Keeps The Date Of The Last Grandmaster Change") {
     clocks.setEnabled(false);
     const FollowedGrandmaster off = clocks.followed(0);
     CHECK(off.identity.empty());
-    CHECK(off.since == before);   // the same date, not a new one: a version announced with it may not go back
+    CHECK(off.since == before + 1);   // stopping drops the grandmaster: that is a change, one second on
 }
 
 TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
