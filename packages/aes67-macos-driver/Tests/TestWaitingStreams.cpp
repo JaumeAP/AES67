@@ -208,9 +208,11 @@ TEST_CASE("Who Watches Can Be Changed While A Stream Starts") {
 namespace {
 
 // freePort() only proves the port was free a moment ago: another program on the
-// Mac can take it before the sender binds it, and then the sender does not start.
-// That try is dropped and a fresh port is taken. A sender that never starts fails
-// the last try too.
+// Mac can take it after the lock, just before the sender binds it, and then the
+// sender does not start. That try is dropped and a fresh port is taken. A program
+// that holds the port before the lock is not retried: the check before the lock
+// fails, as it does for a sender that binds early. A sender that never starts
+// fails the last try too.
 constexpr int kSenderAttempts = 3;
 
 // One try of the sender case on this port. Returns false, with nothing recorded,
