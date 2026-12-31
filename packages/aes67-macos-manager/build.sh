@@ -56,6 +56,16 @@ if [ "$COMPILE" -eq 1 ]; then
       -framework UniformTypeIdentifiers \
       Models/StreamInfo.swift \
       Models/DriverManager.swift \
+      Models/DriverManager+ActivationAndDiscovery.swift \
+      Models/DriverManager+AmplifierUnit.swift \
+      Models/DriverManager+CompatibilityProfile.swift \
+      Models/DriverManager+DeviceChannels.swift \
+      Models/DriverManager+Gateways.swift \
+      Models/DriverManager+Install.swift \
+      Models/DriverManager+PTP.swift \
+      Models/DriverManager+SampleRate.swift \
+      Models/DriverManager+Streams.swift \
+      Models/PTPDiagnostics.swift \
       Models/PrivilegedScript.swift \
       Models/DolbyModelCatalog.swift \
       Models/MenuBarManager.swift \
