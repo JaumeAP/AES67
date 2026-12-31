@@ -181,6 +181,26 @@ TEST_CASE("An absurd frequency is given up again after a lock, and after silence
     }
 }
 
+TEST_CASE("Ten bad edges after a lock go back to the locked frequency, and then to none") {
+    Bench bench(kSomeTime, 1, -18000);
+    bench.phc.frequencyNsps = -18000;
+    REQUIRE(bench.locksWithin(60));
+    bench.run(30);
+    const double locked = bench.loop.status().driftNsps;
+    REQUIRE(std::abs(locked) > 1000);
+
+    // Edges 500 us more than a second apart are no pulse per second.
+    bench.phc.periodNs = 1.0005e9;
+    bench.run(14);
+    CHECK_FALSE(bench.loop.status().locked);
+    CHECK(bench.loop.status().driftNsps == doctest::Approx(locked).epsilon(0.01));
+    CHECK(bench.phc.frequencyNsps == bench.loop.status().driftNsps);
+
+    // Ten more, and that one is in doubt as well.
+    bench.run(14);
+    CHECK(bench.loop.status().driftNsps == 0);
+}
+
 TEST_CASE("Near the pulse the clock is slewed and not stepped") {
     // A step lands up to 4.7 ms away, which is no way to correct 20 us.
     for (const int64_t by : {1200L, 20000L, -20000L, 200000L, -1500000L}) {
