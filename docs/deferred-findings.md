@@ -252,8 +252,6 @@ fixes it.
 - `packages/aes67-macos-driver/Tests/support/PortHolder.h`: `isTaken` is `!holds()`, so a failed probe (`socket()` or the fd limit) reads as a port taken, and the test blames the sender for an early bind. `PortHolder` should report the errno, and the case should fail naming the probe error.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a program that binds a random port in the 200 ms window before the lock fails the pre-lock check as if the sender had bound early. The check should report a holder distinctly from a sender bind.
 - `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a program that takes the sender's port in the 200 ms before the lock fails the case on every try, since only the bind after the lock is retried. Accepted: a foreign holder there is rare, and the check cannot tell it from a sender that binds early.
-- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: a sender that is slower than the 5 s wait, or that fails only on some ports, is retried without a recorded check. Calling `isTaken(port)` on a failed try and failing at once when the port is free would keep the retry to the case that caused the flake.
-- `packages/aes67-macos-driver/Tests/TestWaitingStreams.cpp`: the check before the lock samples the port once, at the end of the 200 ms sleep. A sender that binds in the middle of that window passes. Polling the port across the window and failing on any sample that is taken would catch it.
 - The first steps of the Manager (`QuickStartView.swift`) search for streams and
   never find any: `discoveredStreams` is only ever emptied, so the list, its row
   and `addDiscoveredStream` cannot be reached. Show the sessions that the driver
