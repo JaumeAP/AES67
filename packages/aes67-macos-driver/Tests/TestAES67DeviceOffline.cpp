@@ -548,7 +548,9 @@ TEST_CASE("A Stopped Sender's Channels Stay Reserved Across Several Requests") {
     }
 }
 
-TEST_CASE("A Stopped Sender's Channels Are Released When It Is Removed For Good") {
+TEST_CASE("A Reserved Stream Removed For Good Frees Its Channels") {
+    // Calls StreamManager::removeStream directly: the device has no path to
+    // ForGood for a stopped sender yet, so this proves the manager side only.
     const OwnHome home("stopped-for-good");
     // The second saved sender wants the channels of the first, and waits.
     const ServingDevice served(home, {savedMix(2, kFirstId, true), savedMix(2, kLastId, true)});

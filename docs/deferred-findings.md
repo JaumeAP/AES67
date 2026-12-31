@@ -476,3 +476,10 @@ changes, and a reference that does nothing in place of a null pointer.
 - `packages/aes67-linux-audio/src/SessionBook.cpp` follows a restarted sender by
   time alone: two live sessions of one host with session id 0, the same name,
   different versions and an announce period over 90 s could alternate.
+
+## Stopped senders
+
+- `Driver/AES67Device.cpp`: a controller-stopped sender's reserved channels have no removal path before the driver restarts.
+- `Driver/AES67Device.cpp`: nmosSenderResources lists only transmitting senders, so IS-04 omits a stopped sender that IS-05 lists.
+- `Driver/AES67Device.cpp`: the stopped-sender registry is spread over connectionSenders, applySenderConnectionPatch and the header; extract a StoppedSenders class. The file is over 1000 lines.
+- `Driver/AES67Device.cpp`: the two-pass listing in connectionSenders could be one map keyed by id.
