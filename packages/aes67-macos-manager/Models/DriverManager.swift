@@ -182,11 +182,8 @@ class DriverManager: ObservableObject {
     /// Used for settings the driver reads from inside coreaudiod, whose HOME
     /// is not the logged-in user's, so an unprivileged copy under ~/Library
     /// would never be seen.
-    /// `driverWritesDirectory`: the driver (_coreaudiod) also writes files beside
-    /// this one, so the directory is handed to it. Set only where it does.
     func writeConfigWithPrivileges(_ obj: [String: Any], to path: String,
-                                   failureTitle: String, failureVerb: String,
-                                   driverWritesDirectory: Bool = false) {
+                                   failureTitle: String, failureVerb: String) {
         let staged = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("aes67-config-\(UUID().uuidString).json")
         do {
@@ -201,16 +198,12 @@ class DriverManager: ObservableObject {
 
         let directory = (path as NSString).deletingLastPathComponent
         let q = PrivilegedScript.shellQuoted
-        var commands = [
+        guard let source = PrivilegedScript.adminShell([
             "mkdir -p \(q(directory))",
             "/bin/cp \(q(staged.path)) \(q(path))",
             "chown root:wheel \(q(path))",
             "chmod 644 \(q(path))",
-        ]
-        if driverWritesDirectory {
-            commands.append("chown _coreaudiod \(q(directory))")
-        }
-        guard let source = PrivilegedScript.adminShell(commands) else {
+        ]) else {
             showAlert(title: failureTitle,
                      message: "The command could not be built. This is a defect, not something "
                             + "to retry.")
