@@ -42,22 +42,16 @@ bool PersistedStreamConfig::isValid() const {
 // ============================================================================
 
 StreamConfigManager::StreamConfigManager() {
-    // Search for existing config in priority order, or use default
-    std::string existingConfig = findExistingConfig();
-    if (!existingConfig.empty()) {
+    // An override is an instruction, not a hint about where to look: it settles
+    // the matter, whether its file exists yet or another one does elsewhere.
+    // Without it, search for an existing config, or use the default.
+    const char* override_ = std::getenv("AES67_CONFIG_PATH");
+    if (override_ != nullptr && override_[0] != '\0') {
+        configPath_ = override_;
+        AES67_LOGF("StreamConfigManager: AES67_CONFIG_PATH says: %s", configPath_.c_str());
+    } else if (const std::string existingConfig = findExistingConfig(); !existingConfig.empty()) {
         configPath_ = existingConfig;
         AES67_LOGF("StreamConfigManager: Found config at: %s", configPath_.c_str());
-    } else if (const char* override_ = std::getenv("AES67_CONFIG_PATH");
-               override_ != nullptr && override_[0] != '\0') {
-        // An override is an instruction, not a hint about where to look. It
-        // used to be consulted only while searching for a file that already
-        // existed, so setting it and starting with nothing saved wrote to the
-        // system path below instead -- which an unprivileged process cannot
-        // create, so the first save failed and said so nowhere anyone would
-        // look. Found writing the round-trip test in TestStreamManager.
-        configPath_ = override_;
-        AES67_LOGF("StreamConfigManager: No existing config; AES67_CONFIG_PATH says: %s",
-                   configPath_.c_str());
     } else {
         // Nothing saved yet and nobody said where. The system-wide directory
         // is where an installed driver keeps its streams, and the Manager app
@@ -372,6 +366,34 @@ std::string StreamConfigManager::mappingToJSON(const ChannelMapping& mapping) {
 
 namespace {
 
+bool isBracket(char c) { return c == '[' || c == ']' || c == '{' || c == '}'; }
+
+/// A line as the writer makes them, one field with a string or a list of
+/// strings, with every bracket between the first and the last quote of the value
+/// escaped: a quote too many or too few in a file somebody edited does not let
+/// one end the list. Nothing for any other line, and for one with a further
+/// field after the value.
+std::optional<std::string> fieldLineEscaped(const std::string& line) {
+    static const std::regex field(R"(^\s*"[A-Za-z]+"\s*:\s*[\["])");
+    std::smatch match;
+    if (!std::regex_search(line, match, field)) return std::nullopt;
+    const size_t first = line.find('"', static_cast<size_t>(match.length()) - 1);
+    const size_t last = line.rfind('"');
+    if (first == std::string::npos || first >= last) return std::nullopt;
+    static const std::regex anotherField(R"(,\s*"[A-Za-z]+"\s*:)");
+    if (std::regex_search(line.cbegin() + static_cast<std::ptrdiff_t>(first), line.cend(),
+                          anotherField)) {
+        return std::nullopt;
+    }
+
+    std::string escaped = line.substr(0, first);
+    for (size_t i = first; i <= last; ++i) {
+        if (isBracket(line[i])) escaped += jsonEscape(std::string(1, line[i]));
+        else escaped += line[i];
+    }
+    return escaped + line.substr(last + 1);
+}
+
 /// `json` with the brackets inside its strings escaped, as jsonEscape() writes
 /// them. Files from before it did have them as they are, and everything below
 /// counts brackets.
@@ -384,6 +406,11 @@ std::string bracketsInStringsEscaped(const std::string& json) {
     out.reserve(json.size());
     std::istringstream lines(json);
     for (std::string line; std::getline(lines, line);) {
+        if (const auto field = fieldLineEscaped(line)) {
+            out += *field;
+            out += '\n';
+            continue;
+        }
         std::string escaped;
         bool inString = false;
         for (size_t i = 0; i < line.size(); ++i) {
@@ -391,7 +418,7 @@ std::string bracketsInStringsEscaped(const std::string& json) {
             if (inString && c == '\\' && i + 1 < line.size()) {
                 escaped += c;
                 escaped += line[++i];
-            } else if (inString && (c == '[' || c == ']' || c == '{' || c == '}')) {
+            } else if (inString && isBracket(c)) {
                 escaped += jsonEscape(std::string(1, c));
             } else {
                 if (c == '"') inString = !inString;
@@ -635,11 +662,20 @@ std::optional<SDPSession> StreamConfigManager::sdpFromJSON(const std::string& js
     }
     if (auto val = extractUInt32Field(json, "framecount")) sdp.framecount = *val;
     if (auto val = extractStringField(json, "sourceAddress")) sdp.sourceAddress = *val;
-    for (const std::string& text : extractStringArray(json, "sourceFilters")) {
+    bool filtersRead = true;
+    for (const std::string& text : extractStringArray(json, "sourceFilters", &filtersRead)) {
         if (const auto filter = SDPSourceFilter::parse(text)) sdp.sourceFilters.push_back(*filter);
+        else filtersRead = false;
     }
     sdp.senderName = extractStringField(json, "senderName");
     sdp.sourceChosen = extractBoolField(json, "sourceChosen").value_or(false);
+    if (!filtersRead) {
+        // A choice with its filter lost would stand over the sender's own
+        // filters and open the stream to any source.
+        AES67_LOGF("WARNING: StreamConfigManager: a source filter of '%s' cannot be read",
+                   sdp.sessionName.c_str());
+        sdp.sourceChosen = false;
+    }
     if (auto val = extractIntField(json, "ptpDomain")) sdp.ptpDomain = *val;
     if (auto val = extractStringField(json, "ptpMasterMAC")) sdp.ptpMasterMAC = *val;
     if (auto val = extractStringField(json, "mediaClockType")) sdp.mediaClockType = *val;

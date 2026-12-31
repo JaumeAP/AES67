@@ -5,6 +5,7 @@
 #include <exception>
 #include <limits>
 #include <regex>
+#include <string_view>
 
 namespace AES67 {
 namespace {
@@ -48,15 +49,21 @@ std::optional<std::string> extractStringField(const std::string& json, const std
     return jsonUnescape(*text);
 }
 
-std::vector<std::string> extractStringArray(const std::string& json, const std::string& field) {
+std::vector<std::string> extractStringArray(const std::string& json, const std::string& field,
+                                            bool* whole) {
     std::vector<std::string> values;
     const auto rest = matchField(json, field, "\\[([\\s\\S]*)");
     if (!rest) return values;
 
     // Read by hand and not by pattern: a bracket inside a string does not end
     // the array.
-    for (size_t at = 0; at < rest->size() && (*rest)[at] != ']'; ++at) {
-        if ((*rest)[at] != '"') continue;
+    size_t at = 0;
+    bool clean = true;
+    for (; at < rest->size() && (*rest)[at] != ']'; ++at) {
+        if ((*rest)[at] != '"') {
+            clean = clean && std::string_view(", \t\r\n").find((*rest)[at]) != std::string_view::npos;
+            continue;
+        }
         std::string text;
         for (++at; at < rest->size() && (*rest)[at] != '"'; ++at) {
             text += (*rest)[at];
@@ -65,6 +72,7 @@ std::vector<std::string> extractStringArray(const std::string& json, const std::
         if (at >= rest->size()) break;  // no closing quote: not a string
         values.push_back(jsonUnescape(text));
     }
+    if (whole != nullptr && (!clean || at >= rest->size())) *whole = false;
     return values;
 }
 
