@@ -13,6 +13,8 @@
 #include "SenderStream.h"
 #include "Settings.h"
 
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -148,6 +150,28 @@ TEST_CASE("What does not go together is refused too") {
                 "grandmaster"));
     // A line break in a name would write another line into the description.
     CHECK(names(refusal("\"Desk\"", "\"Desk\\r\\na=x\""), "senders[0].name"));
+}
+
+TEST_CASE("A stream of more than 8 channels is taken with a warning") {
+    // AES67-2018 sec 7: receivers have to take 1 to 8.
+    const std::string old = "\"channels\": 4, \"format\"";
+    const std::string sixteen = "\"channels\": 16, \"format\"";
+    const auto warningsFor = [&](const std::string& channels) {
+        std::string text = with(old, sixteen);
+        const std::string two = "\"channels\": [3, 4]";
+        text.replace(text.find(two), two.size(), "\"channels\": " + channels);
+        std::ostringstream said;
+        std::streambuf* const before = std::cerr.rdbuf(said.rdbuf());
+        std::string error;
+        const bool isTaken = parseSettings(text, error).has_value();
+        std::cerr.rdbuf(before);
+        CHECK_MESSAGE(isTaken, error);
+        return said.str();
+    };
+    CHECK(warningsFor("[1, 2, 3, 4, 5, 6, 7, 8]") == "");
+    CHECK(warningsFor("[1, 2, 3, 4, 5, 6, 7, 8, 9]") ==
+          "warning: senders[0].channels: 9 channels in one stream; an AES67 receiver only has to "
+          "take up to 8\n");
 }
 
 TEST_CASE("A packet that does not fit in an Ethernet frame is refused") {
