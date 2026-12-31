@@ -9,13 +9,12 @@
 #include "doctest.h"
 
 #include "Grandmaster.h"
+#include "support/CapturedStderr.h"
 #include "support/FakeTransport.h"
 #include "support/SimulatedPhc.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <unistd.h>
 
 using namespace AES67;
 using namespace AES67::LinuxPtpd;
@@ -46,7 +45,9 @@ struct Bench {
         return Grandmaster::TimePoint{} + std::chrono::hours(1) + std::chrono::milliseconds(ms);
     }
 
-    Grandmaster::TimePoint now() const { return at(net.nowMs) - std::chrono::hours(1) + upFor; }
+    Grandmaster::TimePoint now() const {
+        return Grandmaster::TimePoint{} + upFor + std::chrono::milliseconds(net.nowMs);
+    }
 
     /// Until the moment before it would send its first message.
     bool start() {
@@ -64,42 +65,6 @@ struct Bench {
         clock.nowNs += static_cast<uint64_t>(ms) * 1000000;
         running = port.tick(now(), error);
     }
-};
-
-/// What goes to stderr while it lives. A check that fails meanwhile is still
-/// reported: doctest writes to stdout.
-class CapturedStderr {
-public:
-    CapturedStderr() : file_(std::tmpfile()), before_(dup(STDERR_FILENO)) {
-        REQUIRE(file_ != nullptr);
-        std::fflush(stderr);
-        dup2(fileno(file_), STDERR_FILENO);
-    }
-    ~CapturedStderr() {
-        std::fflush(stderr);
-        dup2(before_, STDERR_FILENO);
-        close(before_);
-        std::fclose(file_);
-    }
-    CapturedStderr(const CapturedStderr&) = delete;
-    CapturedStderr& operator=(const CapturedStderr&) = delete;
-
-    /// How many times `text` has been written.
-    int count(const std::string& text) const {
-        std::fflush(stderr);
-        std::string all(65536, '\0');
-        const ssize_t length = pread(fileno(file_), all.data(), all.size(), 0);
-        all.resize(length > 0 ? static_cast<size_t>(length) : 0);
-        int found = 0;
-        for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) {
-            ++found;
-        }
-        return found;
-    }
-
-private:
-    std::FILE* file_;
-    int before_;
 };
 
 /// The same with a pulse on the clock's input.
@@ -699,16 +664,16 @@ TEST_CASE("Each stop has a wait of its own, longer unless it worked for long") {
     // on, long before the first minute is over.
     Bench bench;
     REQUIRE(bench.start());
-    bench.net.stamps = false;
-    bench.run(2500);
-    REQUIRE(bench.port.role() == PortRole::Listening);
-    bench.net.stamps = true;
-    bench.run(10000);
-    REQUIRE(bench.port.role() == PortRole::Master);
     OtherMaster worse;
     worse.priority1 = 200;
+    bench.net.stamps = false;
+    worse.over(bench, 5);
+    REQUIRE(bench.port.role() == PortRole::Passive);
+    bench.net.stamps = true;
+    worse.over(bench, 65);
+    REQUIRE(bench.port.role() == PortRole::Master);
 
-    SUBCASE("a stop within the first minute: two, counted from this stop") {
+    SUBCASE("a stop within the first minute of work: two, counted from this stop") {
         bench.run(30000);
         bench.net.stamps = false;
         worse.over(bench, 5);
@@ -752,8 +717,49 @@ TEST_CASE("Every end of the mastership is in the log, and a try that fails is no
     bench.net.stamps = false;
     bench.run(2500);
     CHECK(bench.port.role() == PortRole::Listening);
-    CHECK(log.count(ended + "and for 2 min any other one is given way to") == 1);
+    // It has had nobody to give way to, so the wait is no longer.
+    CHECK(log.count(ended + "and for 1 min any other one is given way to") == 2);
     CHECK(log.count(ended) == 2);
+}
+
+TEST_CASE("Alone, the wait does not grow, so a standby switched on later is not waited on") {
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.net.stamps = false;
+    bench.run(600000);
+    OtherMaster worse;
+    worse.priority1 = 200;
+    worse.over(bench, 5);
+    REQUIRE(bench.port.role() == PortRole::Passive);
+    bench.net.stamps = true;
+    // The first wait, and no more than that.
+    worse.over(bench, 62);
+    CHECK(bench.port.role() == PortRole::Master);
+}
+
+TEST_CASE("Syncs lost before a passive spell do not count after it") {
+    Bench bench;
+    REQUIRE(bench.start());
+    bench.run(5000);
+    REQUIRE(bench.port.role() == PortRole::Master);
+    bench.net.stamps = false;
+    bench.run(1200);
+    const uint64_t before = bench.port.counters().syncsWithoutFollowUp;
+    REQUIRE(before >= 5);
+    REQUIRE(bench.port.role() == PortRole::Master);
+
+    OtherMaster better;
+    better.priority1 = 1;
+    // Two Announces at once, so that no more Syncs are lost before it counts.
+    bench.net.deliver(Channel::General, better.announce());
+    bench.net.deliver(Channel::General, better.announce());
+    bench.run(1);
+    REQUIRE(bench.port.role() == PortRole::Passive);
+    const uint64_t passive = bench.port.counters().syncsWithoutFollowUp;
+    while (bench.port.role() != PortRole::Master) bench.run(1);
+    bench.run(1200);
+    CHECK(bench.port.counters().syncsWithoutFollowUp >= passive + 5);
+    CHECK(bench.port.role() == PortRole::Master);
 }
 
 TEST_CASE("Syncs that cannot be sent end the mastership as those without a stamp do") {

@@ -45,11 +45,13 @@ table of masters that the macOS driver of this repository uses.
   Delay_Resp. It goes on following its own reference, so that it is ready.
 - A master whose Syncs do not go out, or get no transmit timestamp, cannot be
   followed, and while it announces nobody takes its place. After ten such Syncs
-  in a row, two seconds or about nine with `conservative`, it stops and listens
-  for six announce intervals. If there is nobody else it tries again at once.
+  in a row, two seconds without timestamps, about one when they do not go out,
+  or about nine with `conservative`, it stops and listens for six announce
+  intervals. If there is nobody else it tries again at once.
 - If there is, it gives way to it, also to a worse one, and then tries again:
-  the first time a minute after it stopped, and then after twice as long each
-  time, up to an hour. One timestamp is enough to stay the master. If none comes
+  the first time a minute after it stopped, and then, when it has had to give
+  way since the stop before, after twice as long each time, up to an hour. One
+  timestamp is enough to stay the master. If none comes
   it stops after ten Syncs as before, and the slaves have had two masters until
   its second Announce and then none for three announce intervals. The waits
   start again at a minute when the next stop comes more than the last of them
