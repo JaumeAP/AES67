@@ -80,11 +80,6 @@ TEST_CASE("What the kernel knows of TAI goes before the configuration") {
     CHECK(clock.status().note.find("kernel") != std::string::npos);
 }
 
-TEST_CASE("An identity is written the way SDP has it") {
-    CHECK(asRefclkIdentity("00:1d:c1:ff:fe:12:34:56") == "00-1D-C1-FF-FE-12-34-56");
-    CHECK(asRefclkIdentity("").empty());
-}
-
 TEST_CASE("PTP: locks to a grandmaster, names it, and holds over when it goes") {
     PTPSlaveConfig slave;
     slave.interfaceName = kLoopback;

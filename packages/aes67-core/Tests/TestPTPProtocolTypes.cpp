@@ -8,6 +8,7 @@
 #include "doctest.h"
 
 #include "NetworkEngine/PTP/PTPProtocolTypes.h"
+#include "NetworkEngine/PTP/RefclkIdentity.h"
 
 #include <array>
 #include <cstdint>
@@ -211,4 +212,10 @@ TEST_CASE("An Announce's source port reads back as it was set") {
     CHECK(announce.sourcePort() == port);
     port.portNumber = 0x3412;
     CHECK_FALSE(announce.sourcePort() == port);
+}
+
+TEST_CASE("An Identity Is Written The Way A Session Description Has It") {
+    CHECK(AES67::asRefclkIdentity("00:1d:c1:ff:fe:12:34:56") == "00-1D-C1-FF-FE-12-34-56");
+    CHECK(AES67::asRefclkIdentity("00-1D-C1-FF-FE-12-34-56") == "00-1D-C1-FF-FE-12-34-56");
+    CHECK(AES67::asRefclkIdentity("").empty());
 }

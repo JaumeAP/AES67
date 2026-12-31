@@ -45,11 +45,12 @@ public:
 struct FollowedGrandmaster {
     std::string identity;   ///< as a=ts-refclk writes it, or empty for none
     /// When that last changed, in seconds since 1970, and 0 when it never did.
-    /// Always more than the time before.
+    /// Always more than the time before. The date and not a count, which would
+    /// begin again with the driver: a session's version may not go back.
     uint64_t since{0};
 };
 
-/// The rules, with no clock, socket or thread of its own. The questions can be
+/// The rules, with no PTP clock, socket or thread of its own. The questions can be
 /// asked from any thread and setRequireLock() called from any; setEnabled(),
 /// need() and stopAll() are for one at a time.
 class StreamClocks {
