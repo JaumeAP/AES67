@@ -47,8 +47,8 @@ RTPTransmitter::RTPTransmitter(
     ssrc_ = rd();
 
     // Pre-allocate buffers to avoid allocations in transmitLoop()
-    // Audio buffer: max 512 frames × stream channels
-    const size_t maxFrames = 512;
+    // Audio buffer: max kMaxFramesPerPacket frames × stream channels
+    const size_t maxFrames = kMaxFramesPerPacket;
     const size_t maxAudioSamples = maxFrames * sdp_.numChannels;
     audioBuffer_.resize(maxAudioSamples);
 
@@ -77,8 +77,8 @@ RTPTransmitter::RTPTransmitter(
     // SDP or streams.json unvalidated, and transmitLoop() encodes
     // samplesPerPacket_ frames into audioBuffer_/payloadBuffer_
     // unconditionally -- past maxFrames that is a heap overflow (2026-08-31
-    // audit; the receive side already rejects frameCount > 512 in
-    // decodeL16/decodeL24, this is the transmit twin of that guard).
+    // audit; the receive side already rejects more than kMaxFramesPerPacket in
+    // decodePayload, this is the transmit twin of that guard).
     // Ordinary profiles can exceed it too: 20 ms at 48 kHz is 960 frames.
     if (samplesPerPacket_ > maxFrames) {
         AES67_LOGF("RTPTransmitter: samplesPerPacket %u exceeds buffer ceiling %zu"
@@ -309,12 +309,11 @@ void RTPTransmitter::prepareRings() {
 
 void RTPTransmitter::readDeviceChannels(float* interleavedAudio, size_t frameCount) {
     // Stack-allocated temporary buffer for reading each channel
-    constexpr size_t kMaxFrames = 512;
-    if (frameCount > kMaxFrames) {
+    if (frameCount > kMaxFramesPerPacket) {
         return;
     }
 
-    float channelBuffer[kMaxFrames];
+    float channelBuffer[kMaxFramesPerPacket];
 
     // The same number from each. Core Audio writes a block one channel after
     // the other: when this comes in the middle of one, those that have it

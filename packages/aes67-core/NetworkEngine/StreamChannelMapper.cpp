@@ -89,36 +89,34 @@ bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCoun
 std::vector<std::optional<size_t>> deviceChannelsRead(const ChannelMapping& mapping,
                                                       uint16_t streamChannelCount) {
     std::vector<std::optional<size_t>> sources(streamChannelCount);
-    if (mapping.routes.empty()) {
-        if (!mappingFitsDevice(mapping, streamChannelCount)) return sources;
-        std::iota(sources.begin(), sources.end(), size_t{mapping.deviceChannelStart});
-        return sources;
-    }
-    for (const ChannelRoute& route : mapping.routes) {
-        if (route.deviceChannel < StreamChannelMapper::kMaxDeviceChannels &&
-            route.streamChannel < streamChannelCount && !sources[route.streamChannel]) {
-            sources[route.streamChannel] = route.deviceChannel;
-        }
+    for (const ChannelRoute& route : carriedRoutes(mapping, streamChannelCount)) {
+        if (!sources[route.streamChannel]) sources[route.streamChannel] = route.deviceChannel;
     }
     return sources;
 }
 
-std::vector<size_t> carriedDeviceChannels(const ChannelMapping& mapping,
-                                          uint16_t streamChannelCount) {
-    std::vector<size_t> channels;
+std::vector<ChannelRoute> carriedRoutes(const ChannelMapping& mapping,
+                                        uint16_t streamChannelCount) {
+    std::vector<ChannelRoute> carried;
     if (mapping.routes.empty()) {
-        if (!mappingFitsDevice(mapping, streamChannelCount)) return channels;
-        channels.resize(streamChannelCount);
-        std::iota(channels.begin(), channels.end(), size_t{mapping.deviceChannelStart});
-        return channels;
+        if (!mappingFitsDevice(mapping, streamChannelCount)) return carried;
+        for (uint16_t channel = 0; channel < streamChannelCount; ++channel) {
+            carried.push_back(
+                {channel, static_cast<uint16_t>(mapping.deviceChannelStart + channel)});
+        }
+        return carried;
     }
     for (const ChannelRoute& route : mapping.routes) {
         if (route.deviceChannel < StreamChannelMapper::kMaxDeviceChannels &&
             route.streamChannel < streamChannelCount) {
-            channels.push_back(route.deviceChannel);
+            carried.push_back(route);
         }
     }
-    return channels;
+    std::stable_sort(carried.begin(), carried.end(),
+                     [](const ChannelRoute& a, const ChannelRoute& b) {
+                         return a.streamChannel < b.streamChannel;
+                     });
+    return carried;
 }
 
 std::vector<int> ChannelMapping::deviceChannels() const {

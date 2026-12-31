@@ -289,15 +289,6 @@ fixes it.
   it with its field readers and its tests, and give the fuzz harness
   `ConnectionApi::handle` to feed.
 
-- **The receiver expands its channel list twice.** `RTPReceiver::prepareRings`
-  lists the device channels it writes and `mapChannelsToDevice` works them out
-  again from the mapping for each packet, with bounds checks of its own. And
-  `carriedDeviceChannels` and `deviceChannelsRead` in `StreamChannelMapper.cpp`
-  walk the same block or routes with the same checks, and differ in the shape of
-  what they return. Let one function return the `ChannelRoute` pairs of a mapping
-  and a width that exist, in stream order: the receiver goes through them, and
-  the transmitter takes the first of each stream channel.
-
 - **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
   makes both sets of rings, hands them to the engines and to the streams, and
   has to outlive both. Let each engine own its set and give out what is free.
@@ -347,7 +338,7 @@ newer one is silent for some announcements is the one that counts, as
 request. The RTSP client escapes its path; this one does not.
 
 **Suggested fix:** escape blanks, control characters and bytes above 0x7E as
-`RTSPClient` does.
+`Ravenna::RtspCodec::encodeURL` (`Ravenna/RtspCodec.h`) does.
 
 ## Smaller ones
 
@@ -410,8 +401,7 @@ request. The RTSP client escapes its path; this one does not.
   audio usable. One property of `SDPLines` that says the problem would serve both.
 - `SDPImport.swift`: `invalidSampleRate` carries a rate that can only be 0.
 - The `generate*` helpers are declared in `SDPParser.h` though only
-  `SDPWriter.cpp` uses them, `RTSPClient.h` includes the HTTP client for
-  `toLower()`, and nothing in production reads the path that
+  `SDPWriter.cpp` uses them, and nothing in production reads the path that
   `RTSPClient::parseURL` returns.
 - A sender of `aes67-audiod` may have as many channels as its packets hold, up
   to 64, and nothing says that more than 8 are not for everybody: an AES67
@@ -465,9 +455,8 @@ request. The RTSP client escapes its path; this one does not.
 - An answer with two `Transfer-Encoding` lines is refused with the name of the
   first only, which may be `chunked`.
 - `Ravenna::headerValue()` is called by tests only.
-- `RTSPClient.h` does not list a transfer coding among the answers it refuses,
-  and two comments of `SAPSessionList.h` speak of a session id of 0 where no
-  `o=` line counts too.
+- Two comments of `SAPSessionList.h` speak of a session id of 0 where no `o=`
+  line counts too.
 - The three optionals of `PlaybackStream` and of `CaptureStream` that are set
   together could be one struct.
 - `SessionDirectory` and `SAPSessionList` each have the ageing of a list written

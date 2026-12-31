@@ -115,10 +115,6 @@ private:
     void processPacket(const RTP::RTPPacket& packet);
     bool validatePacket(const RTP::RTPPacket& packet);
 
-    // Audio decoding
-    void decodeL16(const uint8_t* payload, size_t payloadSize);
-    void decodeL24(const uint8_t* payload, size_t payloadSize);
-
     // Channel mapping: stream audio → device channels
     /// Works out which rings this stream writes to. Before the threads start.
     void prepareRings();
@@ -153,15 +149,6 @@ private:
     /// It is also the longest loss that is filled with silence; past it the
     /// receiver resynchronises. See SequenceTracker.
     size_t prefillPacketCount_{kPrefillPacketCount};
-
-    /// Frames one packet may carry, and the one bound every buffer here is
-    /// sized from. 512 frames is 10.6 ms at 48 kHz, an order of magnitude
-    /// above the 1 ms AES67 asks for, so a packet above it is malformed
-    /// rather than merely large. It used to be stated twice — 512 where a
-    /// packet was decoded, 4096 where the result was de-interleaved — which
-    /// left the de-interleave buffer eight times the size anything could
-    /// reach and the two free to drift apart (2026-09-04 audit).
-    static constexpr size_t kMaxFramesPerPacket = 512;
 
     // Configuration
     SDPSession sdp_;
@@ -207,7 +194,7 @@ private:
 
     // The rings this stream writes to and what keeps them off their ends. The
     // consume thread's alone while it runs.
-    std::vector<size_t> writtenChannels_;
+    std::vector<ChannelRoute> carried_;
     RTP::RingGuard ringGuard_;
     std::vector<float> silence_;
 

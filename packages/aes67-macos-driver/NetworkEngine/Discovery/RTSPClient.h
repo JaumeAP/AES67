@@ -8,7 +8,7 @@
 
 #include "Shared/Types.h"
 #include "Driver/SDPParser.h"
-#include "Ravenna/HTTPClient.h"
+#include "Ravenna/RtspCodec.h"
 #include "Ravenna/SocketDeadline.h"
 #include <string>
 #include <optional>
@@ -16,25 +16,7 @@
 
 namespace AES67 {
 
-//
-// RTSP Response
-//
-struct RTSPResponse {
-    /// Header names compare without regard to case (RFC 2326 sec 4.2): a
-    /// server that writes "content-length" has said how long its body is.
-    struct HeaderNameLess {
-        bool operator()(const std::string& a, const std::string& b) const {
-            return toLower(a) < toLower(b);
-        }
-    };
-
-    int statusCode{0};
-    std::string statusMessage;
-    std::map<std::string, std::string, HeaderNameLess> headers;
-    std::string body;
-
-    bool isSuccess() const { return statusCode >= 200 && statusCode < 300; }
-};
+using Ravenna::RTSPResponse;
 
 //
 // RTSP Client
@@ -101,15 +83,8 @@ public:
     //
     // Parsing, exposed for test
     //
-    // Both take text and give back a result, touch no member and open no
-    // socket. They are the halves of this client most worth pinning — every
-    // byte they read comes from a server this driver did not write — and
-    // they had no test of their own until 2026-09-04.
-
-    // Parse an RTSP response: status line, headers, and a body bounded by
-    // Content-Length. Nothing for a response without a status line, nor for one
-    // whose length is no number, two different ones or over a megabyte.
-    static std::optional<RTSPResponse> parseResponse(const std::string& response);
+    // Takes text and gives back a result, touches no member and opens no
+    // socket. The messages themselves are Ravenna::RtspCodec's.
 
     // Split an rtsp:// URL, its scheme in any case, into host, port and path.
     // False for a URL this cannot use -- no host, a port that is not a number
@@ -124,8 +99,7 @@ private:
     std::optional<RTSPResponse> sendRequest(
         const std::string& method,
         const std::string& path,
-        const std::map<std::string, std::string>& headers = {},
-        const std::string& body = ""
+        const std::map<std::string, std::string>& headers = {}
     );
 
     // Connect to server, if not connected yet. Every request begins with it, so

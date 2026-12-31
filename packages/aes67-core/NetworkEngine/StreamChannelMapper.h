@@ -53,7 +53,7 @@ struct ChannelMapping {
 
     /// The device channels this stream lands on, in order, whether it routes
     /// them itself or takes the block it was given. All that it owns; what is
-    /// written for a stream of a given width is carriedDeviceChannels().
+    /// written for a stream of a given width is carriedRoutes().
     std::vector<int> deviceChannels() const;
 
     // Validation
@@ -83,13 +83,15 @@ struct ChannelMapping {
 /// classes need of a mapping, which is that nothing indexes off the end.
 bool mappingFitsDevice(const ChannelMapping& mapping, uint16_t streamChannelCount);
 
-/// The device channels that a stream this wide writes: those of its routes, or
-/// without any the block it was given. A route that names a channel one of the
-/// two does not have is left out, and so is a block that does not fit, which
-/// nothing is carried for. ChannelMapping::deviceChannels() is what the mapping
-/// owns: its block is deviceChannelCount wide, and it leaves nothing out.
-std::vector<size_t> carriedDeviceChannels(const ChannelMapping& mapping,
-                                          uint16_t streamChannelCount);
+/// The routes that carry a stream this wide: those of the mapping, or without
+/// any the block it was given. In stream-channel order, and for one stream
+/// channel in the order the mapping lists them. A route that names a channel one
+/// of the two does not have is left out, and so is a block that does not fit,
+/// which nothing is carried for. ChannelMapping::deviceChannels() is what the
+/// mapping owns: its block is deviceChannelCount wide, and it leaves nothing
+/// out. Allocates: not for the threads that move audio.
+std::vector<ChannelRoute> carriedRoutes(const ChannelMapping& mapping,
+                                        uint16_t streamChannelCount);
 
 /// The device channel that each channel of a stream this wide is read from,
 /// and nothing for one that carries silence: it has no route, or the block does

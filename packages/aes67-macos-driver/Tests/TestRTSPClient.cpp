@@ -2,14 +2,14 @@
 // TestRTSPClient.cpp
 // AES67 macOS Driver
 //
-// The two halves of the RTSP client that read text somebody else wrote: the
-// URL it is pointed at, and the response a server sends back.
+// The half of the RTSP client that reads a URL somebody else wrote. The
+// messages are Ravenna::RtspCodec's, and aes67-ravenna's TestRtspCodec pins
+// those.
 //
-// Both were at zero coverage until 2026-09-04, and both have already
-// produced defects of the same kind — a std::stoi on a port that is not a
-// number, a Content-Length taken at its word — which inside coreaudiod is
-// std::terminate for the whole audio daemon. What follows is mostly about
-// what these two refuse.
+// It was at zero coverage until 2026-09-04, and it has already produced a
+// defect -- a std::stoi on a port that is not a number -- which inside
+// coreaudiod is std::terminate for the whole audio daemon. What follows is
+// mostly about what it refuses.
 //
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -110,107 +110,4 @@ TEST_CASE("A host is looked up as it was written") {
 
     // Escaping a blank in a host would make a name of something that is not.
     CHECK(RTSPClient("rtsp://studio mic/x").host().empty());
-}
-
-TEST_CASE("Header names are found whatever their case") {
-    // RFC 2326 sec 4.2: "Field names are case-insensitive".
-    const auto response = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\ncseq: 3\r\nCONTENT-LENGTH: 5\r\nsession: 77\r\n\r\nv=0\r\ntrailing");
-    REQUIRE(response.has_value());
-    // The body stops where the length says, so the length was found.
-    CHECK(response->body == "v=0\r\n");
-    REQUIRE(response->headers.count("CSeq") == 1);
-    CHECK(response->headers.at("CSeq") == "3");
-    CHECK(response->headers.count("Session") == 1);
-    CHECK(response->headers.count("Sessions") == 0);
-}
-
-TEST_CASE("A response is a status, headers and a body") {
-    const std::string text =
-        "RTSP/1.0 200 OK\r\n"
-        "CSeq: 3\r\n"
-        "Content-Type: application/sdp\r\n"
-        "Content-Length: 15\r\n"
-        "\r\n"
-        "v=0\r\ns=Studio\r\n";
-
-    const auto response = RTSPClient::parseResponse(text);
-    REQUIRE(response.has_value());
-    CHECK(response->statusCode == 200);
-    CHECK(response->statusMessage == "OK");
-    CHECK(response->isSuccess());
-    CHECK(response->headers.at("CSeq") == "3");
-    CHECK(response->headers.at("Content-Type") == "application/sdp");
-    CHECK(response->body == "v=0\r\ns=Studio\r\n");
-}
-
-TEST_CASE("A failure status is read as one") {
-    const auto notFound = RTSPClient::parseResponse(
-        "RTSP/1.0 404 Not Found\r\nCSeq: 4\r\nContent-Length: 0\r\n\r\n");
-    REQUIRE(notFound.has_value());
-    CHECK(notFound->statusCode == 404);
-    CHECK_FALSE(notFound->isSuccess());
-    CHECK(notFound->body.empty());
-
-    const auto unimplemented =
-        RTSPClient::parseResponse("RTSP/1.0 501 Not Implemented\r\nCSeq: 5\r\n\r\n");
-    REQUIRE(unimplemented.has_value());
-    CHECK(unimplemented->statusCode == 501);
-    CHECK_FALSE(unimplemented->isSuccess());
-}
-
-TEST_CASE("A response with a Content-Length this will not honour is none") {
-    // The header arrives from an unauthenticated server. A gigabyte is a
-    // request to allocate one, garbage is not a number to trust, and of two
-    // lengths neither is; all end without a response, rather than with part of
-    // a body or an exception out of coreaudiod.
-    for (const std::string length : {"1073741824", "soon", "-1", "5x", "",
-                                     "5\r\nContent-Length: 3", "3\r\nContent-Length: 5"}) {
-        CAPTURE(length);
-        CHECK_FALSE(RTSPClient::parseResponse("RTSP/1.0 200 OK\r\nContent-Length: " + length +
-                                              "\r\n\r\nv=0\r\n")
-                        .has_value());
-    }
-    const auto twice = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nv=0\r\nmore");
-    REQUIRE(twice.has_value());
-    CHECK(twice->body == "v=0\r\n");
-}
-
-TEST_CASE("A body shorter than declared is what arrived, not zero padding") {
-    // The parser is only handed what the reader took for a whole answer. It
-    // adds nothing to one that is not.
-    const auto response = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nContent-Length: 64\r\n\r\nv=0\r\n");
-    REQUIRE(response.has_value());
-    CHECK(response->body == "v=0\r\n");
-}
-
-TEST_CASE("Without a Content-Length the body is what is left") {
-    // Some servers just close the connection instead of counting.
-    const auto response = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\nv=0\r\ns=No Length\r\n");
-    REQUIRE(response.has_value());
-    CHECK(response->statusCode == 200);
-    CHECK(response->body == "v=0\r\ns=No Length\r\n");
-}
-
-TEST_CASE("Header values are trimmed, and a line without a colon is not one") {
-    const auto response = RTSPClient::parseResponse(
-        "RTSP/1.0 200 OK\r\n"
-        "CSeq:    7   \r\n"
-        "this line has no colon\r\n"
-        "Session: 12345678\r\n"
-        "\r\n");
-    REQUIRE(response.has_value());
-    CHECK(response->headers.at("CSeq") == "7");
-    CHECK(response->headers.at("Session") == "12345678");
-    CHECK(response->headers.count("this line has no colon") == 0);
-}
-
-TEST_CASE("Nothing where a response goes is nothing, not a zero") {
-    // An empty read has to come back as no response at all: a
-    // default-constructed one would read as status 0 and be mistaken for a
-    // server that answered.
-    CHECK_FALSE(RTSPClient::parseResponse("").has_value());
 }

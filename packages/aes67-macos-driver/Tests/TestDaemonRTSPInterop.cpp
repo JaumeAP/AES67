@@ -13,7 +13,7 @@
 // unescaped space splits the RTSP request line into extra fields, which the
 // daemon's own request parser answers with 400 Bad Request rather than the
 // description that was asked for. Fixed alongside this suite
-// (RTSPClient.cpp's encodeRequestURL); regression-pinned in the round trip
+// (Ravenna::RtspCodec::encodeURL); regression-pinned in the round trip
 // below, which is exactly the shape that broke.
 //
 
@@ -24,6 +24,7 @@
 
 #include "NetworkEngine/Discovery/RTSPClient.h"
 #include "NetworkEngine/Discovery/RTSPServer.h"
+#include "Ravenna/RtspCodec.h"
 #include "support/DaemonRtsp.h"
 
 #include <arpa/inet.h>
@@ -171,26 +172,26 @@ TEST_CASE("A path this driver's RTSPServer does not have is a DESCRIBE the daemo
 
 TEST_CASE("This driver's RTSPClient parses the daemon's exact response shapes") {
     SUBCASE("a 200 with the SDP body") {
-        const auto parsed = RTSPClient::parseResponse(daemonDescribeOkResponse(9, kSDP));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonDescribeOkResponse(9, kSDP));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 200);
         CHECK(parsed->isSuccess());
         CHECK(parsed->body == kSDP);
     }
     SUBCASE("a 404 with no body") {
-        const auto parsed = RTSPClient::parseResponse(daemonErrorResponse(404, "Not found", 9));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(404, "Not found", 9));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 404);
         CHECK_FALSE(parsed->isSuccess());
     }
     SUBCASE("a 400 sent before a CSeq was ever read, so it carries none") {
-        const auto parsed = RTSPClient::parseResponse(daemonErrorResponse(400, "Bad Request", -1));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(400, "Bad Request", -1));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 400);
         CHECK(parsed->headers.find("CSeq") == parsed->headers.end());
     }
     SUBCASE("a 405 for a method the daemon does not serve") {
-        const auto parsed = RTSPClient::parseResponse(daemonErrorResponse(405, "Method Not Allowed", 3));
+        const auto parsed = Ravenna::RtspCodec::parseResponse(daemonErrorResponse(405, "Method Not Allowed", 3));
         REQUIRE(parsed.has_value());
         CHECK(parsed->statusCode == 405);
         CHECK_FALSE(parsed->isSuccess());
@@ -207,7 +208,7 @@ TEST_CASE("The daemon's server would accept what this driver's RTSPClient actual
 
     // The daemon's own naming convention: a node id, a space, then a name
     // with a space of its own -- the exact shape that used to split the
-    // request line into extra fields before encodeRequestURL existed.
+    // request line into extra fields before encodeURL existed.
     RTSPClient client("rtsp://127.0.0.1:" + std::to_string(daemon.port()) +
                       "/by-name/node1 Studio Mic 1");
     const auto session = client.describe();

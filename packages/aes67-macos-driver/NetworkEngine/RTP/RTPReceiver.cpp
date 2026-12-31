@@ -6,7 +6,7 @@
 
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
-#include "PCMCodec.h"
+#include "PCMPlayout.h"
 #include "Driver/DebugLog.h"
 #include "NetworkEngine/SelectWait.h"
 #include "NetworkEngine/RTP/PacketBudget.h"
@@ -401,10 +401,11 @@ void RTPReceiver::consumeLoop() {
                 // (counted where the gap was seen, in updateStats). Silence
                 // takes its place, or everything after it would come early.
                 writeSilence();
-            } else if (sdp_.encoding == "L16") {
-                decodeL16(jitterReadBuffer_, outputLength);
-            } else if (sdp_.encoding == "L24") {
-                decodeL24(jitterReadBuffer_, outputLength);
+            } else {
+                const size_t frames = decodePayload(sdp_.encoding, jitterReadBuffer_,
+                                                    outputLength, sdp_.numChannels,
+                                                    audioBuffer_);
+                if (frames > 0) mapChannelsToDevice(audioBuffer_.data(), frames);
             }
         }
     }
@@ -514,64 +515,11 @@ void RTPReceiver::writeSilence() {
     mapChannelsToDevice(audioBuffer_.data(), frames);
 }
 
-void RTPReceiver::decodeL16(const uint8_t* payload, size_t payloadSize) {
-    // L16: 16-bit big-endian signed PCM
-    const size_t bytesPerSample = 2;
-    const size_t bytesPerFrame = bytesPerSample * sdp_.numChannels;
-    const size_t frameCount = payloadSize / bytesPerFrame;
-
-    if (frameCount == 0 || frameCount > kMaxFramesPerPacket) {
-        return; // Invalid or excessive frame count
-    }
-
-    // Ensure audio buffer is large enough
-    const size_t totalSamples = frameCount * sdp_.numChannels;
-    if (totalSamples > audioBuffer_.size()) {
-        stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-
-    // Decode big-endian int16 -> float. vDSP-accelerated on Apple, scalar
-    // fallback elsewhere, identical result either way (TestPCMCodec).
-    // frameCount is derived from payloadSize and bounded above, so
-    // totalSamples samples are fully present in the payload.
-    decodeL16BE(payload, totalSamples, audioBuffer_.data());
-
-    // Map to device channels
-    mapChannelsToDevice(audioBuffer_.data(), frameCount);
-}
-
-void RTPReceiver::decodeL24(const uint8_t* payload, size_t payloadSize) {
-    // L24: 24-bit big-endian signed PCM
-    const size_t bytesPerSample = 3;
-    const size_t bytesPerFrame = bytesPerSample * sdp_.numChannels;
-    const size_t frameCount = payloadSize / bytesPerFrame;
-
-    if (frameCount == 0 || frameCount > kMaxFramesPerPacket) {
-        return; // Invalid or excessive frame count
-    }
-
-    // Ensure audio buffer is large enough
-    const size_t totalSamples = frameCount * sdp_.numChannels;
-    if (totalSamples > audioBuffer_.size()) {
-        stats_.malformedPackets.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-
-    // Decode big-endian 24-bit -> float. See decodeL16 above; same split of
-    // vectorised arithmetic (vDSP) and scalar byte unpacking, pinned by
-    // TestPCMCodec.
-    decodeL24BE(payload, totalSamples, audioBuffer_.data());
-
-    // Map to device channels
-    mapChannelsToDevice(audioBuffer_.data(), frameCount);
-}
-
 void RTPReceiver::prepareRings() {
-    writtenChannels_ = carriedDeviceChannels(mapping_, sdp_.numChannels);
+    carried_ = carriedRoutes(mapping_, sdp_.numChannels);
 
     size_t capacity = 0;
-    if (!writtenChannels_.empty()) capacity = deviceChannels_[writtenChannels_.front()].capacity();
+    if (!carried_.empty()) capacity = deviceChannels_[carried_.front().deviceChannel].capacity();
     ringGuard_ = RTP::RingGuard(capacity);
     silence_.assign(capacity, 0.0f);
 }
@@ -580,78 +528,26 @@ bool RTPReceiver::makeRoom(size_t frameCount) {
     // The fullest channel: the device reads them one after the other, and
     // until it has read the last one the read is not over.
     size_t level = 0;
-    for (const size_t channel : writtenChannels_) {
-        level = std::max(level, deviceChannels_[channel].available());
+    for (const ChannelRoute& route : carried_) {
+        level = std::max(level, deviceChannels_[route.deviceChannel].available());
     }
 
     const RTP::RingGuard::Step step = ringGuard_.next(level, frameCount);
     if (step.underrun) stats_.underruns.fetch_add(1, std::memory_order_relaxed);
     if (step.overrun) stats_.overruns.fetch_add(1, std::memory_order_relaxed);
     if (step.silence > 0) {
-        for (const size_t channel : writtenChannels_) {
-            deviceChannels_[channel].write(silence_.data(), step.silence);
+        for (const ChannelRoute& route : carried_) {
+            deviceChannels_[route.deviceChannel].write(silence_.data(), step.silence);
         }
     }
     return !step.drop;
 }
 
 void RTPReceiver::mapChannelsToDevice(const float* interleavedAudio, size_t frameCount) {
-    // Validate the block, when the block is what this takes. A routed mapping
-    // is checked route by route below, because its channels are not a range.
-    if (mapping_.routes.empty()) {
-        const size_t deviceChannelEnd = mapping_.deviceChannelStart + sdp_.numChannels;
-        if (deviceChannelEnd > 128) {
-            return; // Mapping out of range
-        }
-    }
-
-    // Stack-allocated temporary buffer for de-interleaving, sized by the same
-    // bound the decoders enforce.
-    if (frameCount > kMaxFramesPerPacket) {
-        return;
-    }
-
+    // A stream that carries nothing has no ring to make room in.
+    if (carried_.empty()) return;
     if (!makeRoom(frameCount)) return;
-
-    float channelBuffer[kMaxFramesPerPacket];
-
-    // Write each stream channel to its mapped device channel
-    // This de-interleaves: [ch0_f0, ch1_f0, ch0_f1, ch1_f1, ...]
-    //                   → deviceChannels[0]: [ch0_f0, ch0_f1, ...]
-    //                   → deviceChannels[1]: [ch1_f0, ch1_f1, ...]
-
-    // The samples are passed rather than captured: what this writes has to
-    // have been deinterleaved first, and saying so in the signature is the
-    // only place that dependency is visible.
-    const auto writeTo = [&](size_t deviceChannel, const float* samples) {
-        if (deviceChannel >= 128) return;
-        deviceChannels_[deviceChannel].write(samples, frameCount);
-    };
-
-    for (size_t streamChannel = 0; streamChannel < sdp_.numChannels; ++streamChannel) {
-        if (mapping_.routes.empty()) {
-            // Extract this channel from the interleaved stream (deinterleave).
-            deinterleaveChannel(interleavedAudio, channelBuffer, frameCount,
-                                sdp_.numChannels, streamChannel);
-            writeTo(mapping_.deviceChannelStart + streamChannel, channelBuffer);
-            continue;
-        }
-
-        // Deinterleaved once, however many device channels this one feeds:
-        // that is the expensive half, and each of them wants the same buffer.
-        // A stream channel with no route is not carried, and is not
-        // deinterleaved either.
-        bool deinterleaved = false;
-        for (const ChannelRoute& route : mapping_.routes) {
-            if (route.streamChannel != streamChannel) continue;
-            if (!deinterleaved) {
-                deinterleaveChannel(interleavedAudio, channelBuffer, frameCount,
-                                    sdp_.numChannels, streamChannel);
-                deinterleaved = true;
-            }
-            writeTo(route.deviceChannel, channelBuffer);
-        }
-    }
+    playToDevice(interleavedAudio, frameCount, sdp_.numChannels, carried_, deviceChannels_);
 }
 
 void RTPReceiver::updateStats(const RTP::SequenceTracker::Result& place, size_t payloadSize) {

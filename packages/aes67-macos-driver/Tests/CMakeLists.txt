@@ -315,7 +315,7 @@ target_compile_features(TestRTCPMonitor PRIVATE cxx_std_17)
 
 # Test: the HTTP client, against a server made of a loopback socket.
 
-# Test: RTSP URL and response parsing, without a server.
+# Test: RTSP URL parsing, without a server.
 add_executable(TestRTSPClient
     TestRTSPClient.cpp
 )
@@ -941,6 +941,14 @@ target_link_libraries(TestPCMCodec PRIVATE doctest_headers)
 target_compile_features(TestPCMCodec PRIVATE cxx_std_17)
 target_link_libraries(TestPCMCodec PRIVATE "-framework Accelerate")
 
+# Test: a packet's payload to the device rings, without a socket or a thread.
+add_executable(TestPCMPlayout
+    TestPCMPlayout.cpp
+    ../NetworkEngine/RTP/PCMCodec.cpp
+)
+target_include_directories(TestPCMPlayout PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(TestPCMPlayout PRIVATE aes67_net doctest_headers "-framework Accelerate")
+target_compile_features(TestPCMPlayout PRIVATE cxx_std_17)
 
 # Add tests to CTest
 enable_testing()
@@ -1001,6 +1009,7 @@ add_test(NAME SavedStreams COMMAND TestSavedStreams)
 add_test(NAME StreamClocks COMMAND TestStreamClocks)
 add_test(NAME RepeatingTask COMMAND TestRepeatingTask)
 add_test(NAME PCMCodec COMMAND TestPCMCodec)
+add_test(NAME PCMPlayout COMMAND TestPCMPlayout)
 add_test(NAME MultiStream COMMAND TestMultiStream)
 add_test(NAME IntegrationAudioPath COMMAND TestIntegrationAudioPath)
 add_test(NAME StreamConformance COMMAND TestStreamConformance)
@@ -1069,6 +1078,7 @@ set_tests_properties(PTPPeerObserver PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(NetworkInterfaceDetection PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(ResourceCleanup PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MulticastRejoiner PROPERTIES LABELS "unit;network" TIMEOUT 60)
+set_tests_properties(PCMPlayout PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(MultiStream PROPERTIES LABELS "unit" TIMEOUT 60)
 set_tests_properties(IntegrationAudioPath PROPERTIES LABELS "integration;timing;network" TIMEOUT 60)
 # Its sockets are all on 127.0.0.1, so the sanitizer runs take it.

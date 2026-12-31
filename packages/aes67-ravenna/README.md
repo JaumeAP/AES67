@@ -38,6 +38,8 @@ channels while the device puts two on the wire is a fault neither side sees.
   session now rather than in 75 minutes.
 - **Serves** `OPTIONS` and `DESCRIBE`. Everything else gets 501, a path that
   names no session gets 404, and what is not RTSP gets no answer at all.
+- **Writes and reads** the messages of an RTSP client (`Ravenna/RtspCodec.h`);
+  the socket is the caller's.
 
 There is no SETUP, no PLAY and no session state, because a multicast stream
 does not need any: the device DESCRIBEs, reads the group out of the SDP, and
