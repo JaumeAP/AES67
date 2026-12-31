@@ -283,11 +283,8 @@ fixes it.
   keeps its mappings in `streams.json` and not through these; use `jsonEscape`
   or remove the four functions.
 
-- **`ConnectionAPIServer::parsePatch` has no caller in the driver.** Only
-  `TestConnectionAPI.cpp` and `Tests/fuzz/FuzzDriverParsers.cpp` call it;
-  requests are read by `ConnectionApi`. Remove
-  it with its field readers and its tests, and give the fuzz harness
-  `ConnectionApi::handle` to feed.
+- **No fuzz harness feeds the driver a PATCH body.** Requests are read by
+  `ConnectionApi`: give `FuzzDriverParsers.cpp` its `handle` to feed.
 
 - **`Service` keeps the rings of the audio engines.** In `aes67-linux-audio` it
   makes both sets of rings, hands them to the engines and to the streams, and

@@ -4,10 +4,9 @@
 //
 // Everything in this driver that reads bytes it did not write, fed what
 // nobody wrote a test for: a SAP announcement off the multicast group, an
-// RTSP response and URL from a device it asked, an IS-05 PATCH body from a
-// controller, an SDP fetcher's URL, and an RTP frame off the wire. Each of
-// them runs inside coreaudiod, where a crash is the audio of every app on
-// the machine.
+// RTSP response and URL from a device it asked, an SDP fetcher's URL, and
+// an RTP frame off the wire. Each of them runs inside coreaudiod, where a
+// crash is the audio of every app on the machine.
 //
 // Two entry points over one function. LLVMFuzzerTestOneInput is for
 // `-fsanitize=fuzzer` (-DAES67_LIBFUZZER=ON), which CI has and Apple's clang
@@ -25,7 +24,6 @@
 
 #include "NetworkEngine/Discovery/SAPListener.h"
 #include "NetworkEngine/Discovery/RTSPClient.h"
-#include "NetworkEngine/Discovery/ConnectionAPIServer.h"
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "NetworkEngine/RTP/SimpleRTP.h"
 #include "Ravenna/RtspCodec.h"
@@ -58,9 +56,6 @@ std::vector<std::vector<uint8_t>> seedCorpus() {
         bytes("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: 4\r\n\r\nv=0\n"),
         bytes("rtsp://192.168.0.10:8554/by-name/Seed"),
         bytes("http://192.168.0.10:80/sdp/Seed.sdp"),
-        bytes("{\"master_enable\":true,\"activation\":{\"mode\":\"activate_immediate\"},"
-              "\"transport_file\":{\"data\":\"v=0\\r\\n\",\"type\":\"application/sdp\"},"
-              "\"transport_params\":[{\"multicast_ip\":\"239.1.2.3\",\"destination_port\":5004}]}"),
     };
 }
 
@@ -73,7 +68,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     (void)SAPListener::parseAnnouncement(reinterpret_cast<const char*>(data), size, "192.168.0.10");
     (void)Ravenna::RtspCodec::parseResponse(text);
     { std::string host, path; uint16_t port = 0; (void)RTSPClient::parseURL(text, host, port, path); }
-    (void)ConnectionAPIServer::parsePatch(text);
     { SDPFetcher::URLParts parts; (void)SDPFetcher::parseURL(text, parts); }
     { RTP::RTPPacket packet{}; (void)RTP::RTPSocket::parseFrame(data, size, packet); }
     return 0;

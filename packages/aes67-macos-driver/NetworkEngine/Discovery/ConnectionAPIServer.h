@@ -189,10 +189,6 @@ public:
     };
     Reply route(const std::string& method, const std::string& path, const std::string& body) const;
 
-    /// Reads a PATCH body. Public because what a controller may send is
-    /// worth pinning down on its own.
-    static ConnectionPatch parsePatch(const std::string& json);
-
     using FallbackRouter = std::function<Reply(const std::string& method,
                                                const std::string& path,
                                                const std::string& body)>;

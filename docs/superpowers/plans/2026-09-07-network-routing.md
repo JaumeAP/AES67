@@ -810,7 +810,7 @@ Expected: compile error, no member `setFallbackRouter`.
 
 - [ ] **Step 3: Implement**
 
-In `ConnectionAPIServer.h`, inside the class after `parsePatch`:
+In `ConnectionAPIServer.h`, inside the class after `route`:
 
 ```cpp
     using FallbackRouter = std::function<Reply(const std::string& method,
