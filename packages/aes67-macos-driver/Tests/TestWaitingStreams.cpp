@@ -215,9 +215,9 @@ namespace {
 // fails the last try too.
 constexpr int kSenderAttempts = 3;
 
-// One try of the sender case on this port. Returns false, with nothing recorded,
-// when the sender did not start and this is not the last try; otherwise it runs
-// every check and returns true.
+// One try of the sender case on this port. The checks before the lock are recorded
+// on every try. Returns false when the sender did not start after the lock and this
+// is not the last try; otherwise it runs the checks after the lock and returns true.
 bool senderCase(bool audioFirst, uint16_t port, bool last) {
     Installation mac;
     if (audioFirst) mac.manager.setIOActive(true);
