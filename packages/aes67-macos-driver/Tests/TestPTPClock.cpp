@@ -480,3 +480,12 @@ TEST_CASE("PTP Clock States") {
 // Main Test Runner
 //
 
+TEST_CASE("A Profile That Fixes The Master Makes The Clock Master Capable") {
+    // The file says slave only, as a missing one does; the profile says master.
+    PTPMasterSettings slaveOnly;
+    CHECK_FALSE(withForcedMaster(slaveOnly).masterCapable);
+    setPTPForcedMaster(true);
+    CHECK(withForcedMaster(slaveOnly).masterCapable);
+    setPTPForcedMaster(false);
+    CHECK_FALSE(withForcedMaster(slaveOnly).masterCapable);
+}

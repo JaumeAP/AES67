@@ -258,6 +258,9 @@ void AES67Device::Initialize() {
     // Before anything that lets the network add, patch or move a stream: what
     // came in earlier would be saved over streams nobody has read, and would
     // not wait for the PTP lock.
+    // The profile's PTP role is what the clocks are started with: a profile that
+    // fixes this driver as master makes it master capable before any clock runs.
+    setPTPForcedMaster(activeProfile.ptpRole == PTPRoleConstraint::ForcedMaster);
     LoadStreams();
 
     // SAP discovery. Listens for other devices' session announcements so

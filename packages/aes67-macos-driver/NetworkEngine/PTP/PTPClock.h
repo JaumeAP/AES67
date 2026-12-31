@@ -11,6 +11,7 @@
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include <thread>
 #include <atomic>
+#include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include <memory>
 #include <map>
 #include <mutex>
@@ -20,6 +21,13 @@
 // Forward declarations (in AES67 namespace, defined later)
 
 namespace AES67 {
+
+/// Whether the active compatibility profile fixes this driver as PTP master
+/// (ForcedMaster). Set before the clocks are started; a clock started while it
+/// is set is master capable whatever the settings file says.
+void setPTPForcedMaster(bool forced);
+/// The settings with masterCapable raised when the profile forces master.
+PTPMasterSettings withForcedMaster(PTPMasterSettings settings);
 
 // Forward declarations
 struct SDPSession;

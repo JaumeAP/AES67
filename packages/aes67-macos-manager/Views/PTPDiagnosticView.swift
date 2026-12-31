@@ -580,12 +580,6 @@ struct PTPDiagnosticView: View {
                                      + driverManager.activeCompatibilityProfile.name + ")")
                                     .foregroundColor(.secondary)
                             }
-                            .onAppear {
-                                if driverManager.ptpMasterCapable != forcedMaster {
-                                    driverManager.ptpMasterCapable = forcedMaster
-                                    driverManager.savePTPMasterSettings()
-                                }
-                            }
                         } else {
                             Toggle("Act as PTP master when eligible (BMCA decides)", isOn: Binding(
                                 get: { driverManager.ptpMasterCapable },
