@@ -231,12 +231,21 @@ bool senderCase(bool audioFirst, uint16_t port, bool last) {
     CHECK(sessions.size() == 1);
     // Nothing may hold the port before the lock. A sender that binds early fails
     // here on every try; only the bind after the lock, below, retries.
-    std::this_thread::sleep_for(kAWhile);
-    CHECK_FALSE(isTaken(port));
+    // Sampled across the whole window, not once at its end: a bind in the middle
+    // of it would be gone by the end.
+    bool heldBeforeLock = false;
+    const auto windowEnd = std::chrono::steady_clock::now() + kAWhile;
+    do {
+        heldBeforeLock = heldBeforeLock || isTaken(port);
+        std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < windowEnd);
+    CHECK_FALSE(heldBeforeLock);
 
     mac.clocks.lock(domain);
     const bool started = waitFor([&] { return mac.state(id) == StreamState::Running; }, 5s);
-    if (!started && !last) return false;
+    // Only a port that another program holds is tried again; a sender that does
+    // not start on a free port fails here.
+    if (!started && isTaken(port) && !last) return false;
     CHECK(started);
     CHECK(isTaken(port));
 
