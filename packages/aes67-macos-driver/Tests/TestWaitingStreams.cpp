@@ -227,11 +227,10 @@ bool senderCase(bool audioFirst, uint16_t port, bool last) {
     const int domain = sessions.empty() ? 0 : sessions.front().ptpDomain;
     CHECK(mac.waits(id));
     CHECK(sessions.size() == 1);
-    // Nothing may hold the port before the lock. Another program can hold it,
-    // since freePort() only proves it was free a moment ago: then this try is dropped.
-    const bool quiet = !isTaken(port);
-    if (!quiet && !last) return false;
-    CHECK(quiet);
+    // Nothing may hold the port before the lock. A sender that binds early fails
+    // here on every try; only the bind after the lock, below, retries.
+    std::this_thread::sleep_for(kAWhile);
+    CHECK_FALSE(isTaken(port));
 
     mac.clocks.lock(domain);
     const bool started = waitFor([&] { return mac.state(id) == StreamState::Running; }, 5s);
