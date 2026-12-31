@@ -11,6 +11,8 @@ HOST_TEST_SOURCES=(
     Models/NmosResources.swift
     Models/SessionList.swift
     Models/DriverVersion.swift
+    Models/DriverInstaller.swift
+    Tests/DriverInstallerTests.swift
     Models/SDPLines.swift
     Models/SDPClock.swift
     Models/SDPImport.swift

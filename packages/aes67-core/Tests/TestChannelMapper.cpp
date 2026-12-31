@@ -356,6 +356,22 @@ TEST_CASE("JSON Round Trip") {
     std::cout << "✓ PASSED\n";
 }
 
+TEST_CASE("A name with quotes, braces and a backslash survives the mapper's JSON") {
+    StreamChannelMapper mapper;
+    const std::string name = "5\" Mix {A} \\ B}";
+    const StreamID id = StreamID::generate();
+    auto mapping = mapper.createDefaultMapping(id, name, 2);
+    REQUIRE(mapping.has_value());
+    mapper.addMapping(*mapping);
+
+    StreamChannelMapper reloaded;
+    REQUIRE(reloaded.fromJSON(mapper.toJSON()));
+    const auto restored = reloaded.getMapping(id);
+    REQUIRE(restored.has_value());
+    CHECK(restored->streamName == name);
+    CHECK(restored->deviceChannelCount == 2);
+}
+
 TEST_CASE("JSON Import Clears Existing") {
     std::cout << "Test: JSON Import Clears Existing Mappings... ";
 

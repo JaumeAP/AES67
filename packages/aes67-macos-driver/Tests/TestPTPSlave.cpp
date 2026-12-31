@@ -14,8 +14,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "support/Loopback.h"
 #include "support/PtpMessages.h"
 
+#include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
@@ -41,7 +43,7 @@ constexpr uint8_t kClockClassFree = 248;
 PTPSlaveConfig slaveConfig() {
     PTPSlaveConfig config;
     config.domain = 0;
-    config.interfaceName = "lo0";   // never opened: nothing here calls start()
+    config.interfaceName = TestSupport::kLoopbackInterface;
     return config;
 }
 
@@ -126,6 +128,78 @@ TEST_CASE("One forged Announce changes nothing, two make a master") {
 
     deliverGeneral(slave, forged);
     CHECK(slave.getGrandmasterID() != first);
+}
+
+TEST_CASE("A lock does not outlive the Syncs it came from") {
+    PTPSlave slave(slaveConfig());
+    deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
+    for (uint16_t i = 0; i < 8; ++i) {
+        const uint64_t t1 = 1000000000ULL + i * 125000000ULL;
+        deliverSyncPair(slave, kMasterClockId, i, t1, t1 + 5000);
+    }
+    REQUIRE(slave.isLocked());
+
+    // Syncs 125 ms apart: a second without one is the least that is waited.
+    const auto now = std::chrono::steady_clock::now();
+    slave.expireStaleLock(now + std::chrono::milliseconds(500));
+    CHECK(slave.isLocked());
+    slave.expireStaleLock(now + std::chrono::milliseconds(1500));
+    CHECK_FALSE(slave.isLocked());
+    CHECK(slave.getOffsetNs() == 5000);
+    CHECK(diagnosticsOf(slave).isConnected);
+}
+
+TEST_CASE("A named interface with no address is not one to start on") {
+    PTPSlaveConfig config = slaveConfig();
+    config.interfaceName = "nope0";
+    config.eventPort = 20361;
+    config.generalPort = 20362;
+    PTPSlave slave(config);
+    CHECK_FALSE(slave.start());
+
+    config.interfaceName = TestSupport::kLoopbackInterface;
+    PTPSlave onLoopback(config);
+    CHECK(onLoopback.start());
+}
+
+TEST_CASE("A slave with no named interface starts on whichever can carry PTP") {
+    PTPSlaveConfig config = slaveConfig();
+    config.interfaceName.clear();
+    config.eventPort = 20365;
+    config.generalPort = 20366;
+    PTPSlave slave(config);
+    // With none there is nothing to join, and the next start looks again.
+    CHECK(slave.start() == !NetworkInterfaceDetection::ptpStartInterface("").empty());
+}
+
+TEST_CASE("A stopped slave has forgotten the masters it heard") {
+    PTPSlaveConfig config = slaveConfig();
+    config.eventPort = 20363;
+    config.generalPort = 20364;
+    PTPSlave slave(config);
+    REQUIRE(slave.start());
+    deliverMaster(slave, announce(kMasterClockId, kClockClassLocked));
+    CHECK(diagnosticsOf(slave).isConnected);
+    slave.stop();
+    // One Announce is no master again (sec 9.3.2.5).
+    deliverGeneral(slave, announce(kMasterClockId, kClockClassLocked));
+    CHECK_FALSE(diagnosticsOf(slave).isConnected);
+}
+
+TEST_CASE("A start counts from zero, all of it") {
+    PTPSlaveCounters counts;
+    counts.sync = 1;
+    counts.sdoIdMismatch = 2;
+    counts.pdelayReqSent = 3;
+    counts.pdelayResp = 4;
+    counts.pdelayRespFollowUp = 5;
+    counts.pdelayReqAnswered = 6;
+    counts.resetForStart();
+    for (const int left : {counts.sync.load(), counts.sdoIdMismatch.load(),
+                           counts.pdelayReqSent.load(), counts.pdelayResp.load(),
+                           counts.pdelayRespFollowUp.load(), counts.pdelayReqAnswered.load()}) {
+        CHECK(left == 0);
+    }
 }
 
 TEST_CASE("A master 255 steps away is not one") {

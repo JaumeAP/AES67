@@ -11,6 +11,7 @@
 
 #include "NetworkEngine/PTP/PTPIntervals.h"
 #include "NetworkEngine/LinkLayerAddress.h"
+#include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
@@ -111,12 +112,19 @@ bool PTPMaster::start() {
     std::ostream nowhere(nullptr);
     std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
 
+    interfaceName_ = NetworkInterfaceDetection::ptpStartInterface(config_.interfaceName);
+    if (interfaceName_.empty()) {
+        startFailed_ = true;
+        errorsOut << "[PTPMaster] no interface has an IPv4 address to use" << '\n';
+        return false;
+    }
+
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
         selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
     } else {
         errorsOut << "[PTPMaster] Warning: could not get MAC for "
-                  << config_.interfaceName << ", using fallback identity" << '\n';
+                  << interfaceName_ << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i)
             selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
@@ -127,7 +135,7 @@ bool PTPMaster::start() {
     startFailed_ = !createSockets(errorsOut);
     if (startFailed_) {
         errorsOut << "[PTPMaster] Failed to create PTP sockets on "
-                  << config_.interfaceName << '\n';
+                  << interfaceName_ << '\n';
         return false;
     }
 
@@ -206,14 +214,14 @@ bool PTPMaster::createSockets(std::ostream& errorsOut) {
         return false;
     }
 
-    // Resolve the configured interface's IP for the multicast join/send-if.
+    // Resolve the IP of this start's interface for the multicast join/send-if.
     struct ip_mreq mreq{};
     mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
     struct ifaddrs* ifaddrs_ptr = nullptr;
     if (getifaddrs(&ifaddrs_ptr) == 0) {
         for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
             if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET &&
-                config_.interfaceName == ifa->ifa_name) {
+                interfaceName_ == ifa->ifa_name) {
                 mreq.imr_interface = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr;
                 break;
             }
@@ -246,7 +254,7 @@ void PTPMaster::closeSockets() {
 }
 
 bool PTPMaster::getInterfaceMAC(uint8_t mac[6]) const {
-    return copyInterfaceMAC(config_.interfaceName, mac);
+    return copyInterfaceMAC(interfaceName_, mac);
 }
 
 // ============================================================================
@@ -283,49 +291,35 @@ void PTPMaster::evaluateBMCA() {
 
     // A tie goes to us: isBetterMaster is strict, so a competitor that is not
     // strictly better leaves this port announcing, exactly as before.
+    // One lock and one time for both questions of the table: an Announce
+    // between two could make a port master for one tick, with a better one
+    // already there.
     const PTPAnnounceData ours = ourAnnounceData();
-    const std::optional<PTPAnnounceData> competitor = currentCompetitor();
+    const auto now = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(competitorMutex_);
+    const std::optional<PTPAnnounceData> competitor = foreignMasters_.best(now);
     if (competitor.has_value() && isBetterMaster(competitor->dataset, ours.dataset)) {
         role_.store(PTPMasterRole::Passive, std::memory_order_release);
         return;
     }
 
     if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening) {
-        const auto now = std::chrono::steady_clock::now();
         const auto listenWindow =
             announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
         // Nobody else heard yet: wait the initial listen window out.
         if (!competitor.has_value() && now - startTime_ < listenWindow) return;
         // Somebody better heard once: going Master now would mean taking it
         // back at its second Announce, with every slave made to follow twice.
-        if (now - startTime_ < listenWindow + kMaxExtraListening && expectsBetter(ours, now)) {
+        if (now - startTime_ < listenWindow + kMaxExtraListening &&
+            foreignMasters_.expectsBetterThan(ours.dataset, now)) {
             return;
         }
     }
     role_.store(PTPMasterRole::Master, std::memory_order_release);
 }
 
-bool PTPMaster::expectsBetter(const PTPAnnounceData& ours,
-                              std::chrono::steady_clock::time_point now) const {
-    std::lock_guard<std::mutex> lock(competitorMutex_);
-    return foreignMasters_.expectsBetterThan(ours.dataset, now);
-}
-
 void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data) {
-    PTPAnnounceData announce{};
-    announce.setSourcePort(header.sourcePortIdentity);
-    announce.dataset.priority1 = data[kAnnounceGMPriority1Offset];
-    announce.dataset.clockClass = data[kAnnounceGMClassOffset];
-    announce.dataset.clockAccuracy = data[kAnnounceGMAccuracyOffset];
-    announce.dataset.offsetScaledLogVariance =
-        static_cast<uint16_t>((data[kAnnounceGMVarianceOffset] << 8) | data[kAnnounceGMVarianceOffset + 1]);
-    announce.dataset.priority2 = data[kAnnounceGMPriority2Offset];
-    for (size_t i = 0; i < 8; ++i)
-        announce.dataset.grandmasterIdentity[i] = data[kAnnounceGMIdentityOffset + i];
-    announce.dataset.stepsRemoved =
-        static_cast<uint16_t>((data[kAnnounceStepsRemovedOffset] << 8) | data[kAnnounceStepsRemovedOffset + 1]);
-    announce.timeSource = data[kAnnounceTimeSourceOffset];
-    announce.logAnnounceInterval = header.logMessageInterval;
+    PTPAnnounceData announce = ptpParseAnnounce(header, data);
     announce.lastReceived = std::chrono::steady_clock::now();
 
     // Hearing our own Announce looped back (multicast on the same host, or

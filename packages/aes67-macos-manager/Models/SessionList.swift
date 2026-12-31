@@ -206,6 +206,7 @@ enum SessionList {
 
         for candidate in nmosCandidates {
             let destination = Self.destination(in: candidate.sdp)
+            let domain = SDPClock.domain(in: SDPLines(candidate.sdp))
             guard let address = destination.address, destination.port > 0 else {
                 // No usable transport file: listed on its own so the node is
                 // at least visible, and refused at subscribe time rather than
@@ -214,7 +215,7 @@ enum SessionList {
                                               sourceAddress: candidate.host,
                                               multicastAddress: "",
                                               port: 0,
-                                              ptpDomain: 0,
+                                              ptpDomain: domain,
                                               sdp: candidate.sdp,
                                               routes: [.nmos],
                                               nmosSenderId: candidate.senderId))
@@ -244,7 +245,7 @@ enum SessionList {
                                           sourceAddress: candidate.host,
                                           multicastAddress: address,
                                           port: destination.port,
-                                          ptpDomain: 0,
+                                          ptpDomain: domain,
                                           sdp: candidate.sdp,
                                           routes: [.nmos],
                                           nmosSenderId: candidate.senderId))

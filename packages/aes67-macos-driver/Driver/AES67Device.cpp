@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <utility>
 
 namespace AES67 {
@@ -130,14 +131,10 @@ AES67Device::AES67Device(const std::shared_ptr<aspl::Context>& context)
                    kNumChannels);
     }
 
-    const Float64 initialSampleRate = currentSampleRate_.load();
-    const size_t ringBufferSize = CalculateRingBufferSize(384000.0);
-    AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", initialSampleRate);
-    AES67_LOGF("AES67Device: Ring buffer size = %zu samples (sized for max 384kHz)",
-               ringBufferSize);
-    AES67_LOGF("AES67Device: Buffer latency @ %.0f Hz = %.2f ms",
-               initialSampleRate,
-               (ringBufferSize * 1000.0) / initialSampleRate);
+    AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", currentSampleRate_.load());
+    // Sizes, not latency: how much waits in a ring depends on who reads it.
+    AES67_LOGF("AES67Device: rings of %zu frames in, %zu frames out", inputBuffers_[0].capacity(),
+               outputBuffers_[0].capacity());
 
     // NOTE: Cannot call InitializeStreams() here because shared_from_this()
     // won't work until the shared_ptr is fully constructed
@@ -657,11 +654,6 @@ void AES67Device::Initialize() {
                     });
                     requestNMOSSync();
                 } else {
-                    if (registry.has_value()) {
-                        AES67_LOGF("AES67Device: the NMOS registry at %s:%u did not take the node: %s",
-                                   registry->host.c_str(), registry->port,
-                                   nmosClient_->lastRefusal().c_str());
-                    }
                     AES67_LOG("AES67Device: no NMOS registry registered with - continuing without it");
                     nmosClient_.reset();
                 }
@@ -794,10 +786,9 @@ std::vector<ConnectionSender> AES67Device::connectionSenders() {
     std::vector<ConnectionSender> senders;
     if (!streamManager_) return senders;
 
-    for (SDPSession sdp : streamManager_->getTransmitSessions()) {
+    const auto describe = [](SDPSession sdp) {
         SDPParser::nameOwnSource(sdp);
         ConnectionSender sender;
-        sender.id = nmosIdFor("sender", sdp.sessionName);
         sender.label = sdp.sessionName;
         sender.multicastAddress = sdp.connectionAddress;
         sender.port = sdp.port;
@@ -806,6 +797,32 @@ std::vector<ConnectionSender> AES67Device::connectionSenders() {
         // that fetches it here and a receiver that asks for it there get
         // the same stream.
         sender.sdp = SDPParser::generate(sdp);
+        return sender;
+    };
+
+    std::set<std::string> listed;
+    for (const SDPSession& sdp : streamManager_->getTransmitSessions()) {
+        ConnectionSender sender = describe(sdp);
+        sender.id = nmosIdFor("sender", sdp.sessionName);
+        listed.insert(sender.id);
+        senders.push_back(std::move(sender));
+    }
+
+    // A sender a controller stopped is still a sender: it stays listed, with
+    // its id, until it is started again or removed for good. Dropping it here
+    // would make the next controller request find it gone and refuse to start it.
+    std::vector<std::pair<std::string, SDPSession>> stopped;
+    {
+        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
+        for (const auto& [senderId, record] : stoppedSenders_) {
+            stopped.emplace_back(senderId, record.sdp);
+        }
+    }
+    for (const auto& [senderId, sdp] : stopped) {
+        if (listed.count(senderId) != 0) continue;
+        ConnectionSender sender = describe(sdp);
+        sender.id = senderId;
+        sender.enabled = false;   // stopped: master_enable is off
         senders.push_back(std::move(sender));
     }
     return senders;
@@ -815,19 +832,19 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
                                              const ConnectionPatch& patch) {
     if (!streamManager_) return false;
 
-    // Which transmit stream this id names.
-    const std::vector<SDPSession> sessions = streamManager_->getTransmitSessions();
-    const auto match = std::find_if(sessions.begin(), sessions.end(),
-                                    [&](const SDPSession& sdp) {
-                                        return nmosIdFor("sender", sdp.sessionName) == senderId;
-                                    });
+    // Which transmit stream this id names. It is acted on by its own id from
+    // here: a receiver may have its name.
+    const auto sending = streamManager_->getTransmitStreams();
+    const auto match = std::find_if(sending.begin(), sending.end(), [&](const auto& stream) {
+        return nmosIdFor("sender", stream.second.sessionName) == senderId;
+    });
 
     SDPSession current;
     ChannelMapping stoppedMapping;
     uint16_t stoppedSourcePort = 0;
     bool wasStopped = false;
-    if (match != sessions.end()) {
-        current = *match;
+    if (match != sending.end()) {
+        current = match->second;
     } else {
         // A sender this driver stopped when a controller asked it to. It is
         // still a sender -- it is simply not transmitting -- and starting it
@@ -843,13 +860,8 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
 
     // master_enable false stops the sender. A stream that is not there is
     // what the controller asked for, so saying yes to that is honest.
-    const std::vector<StreamInfo> active = streamManager_->getActiveStreams();
-    const auto running = std::find_if(active.begin(), active.end(),
-                                      [&](const StreamInfo& info) {
-                                          return info.name == current.sessionName;
-                                      });
     if (!patch.masterEnable) {
-        if (running == active.end()) return true;   // already stopped
+        if (wasStopped) return true;   // already stopped
         // Remembered before it goes, so the same sender can be started again
         // at the same place: removing the stream takes it out of
         // getTransmitSessions(), and a sender the API can no longer see is a
@@ -858,13 +870,20 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
             std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
             StoppedSender stopped;
             stopped.sdp = current;
-            if (const auto mapping = streamManager_->getMapping(running->id)) {
+            if (const auto mapping = streamManager_->getMapping(match->first)) {
                 stopped.mapping = *mapping;
             }
-            stopped.sourcePort = streamManager_->getSourcePort(running->id).value_or(0);
+            stopped.sourcePort = streamManager_->getSourcePort(match->first).value_or(0);
             stoppedSenders_[senderId] = stopped;
         }
-        return streamManager_->removeStream(running->id);
+        // Still transmitting if the removal is refused: the record goes too,
+        // so the sender is not listed as stopped while it is not.
+        if (streamManager_->removeStream(match->first, StreamManager::Removal::UntilRestarted)) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
+        stoppedSenders_.erase(senderId);
+        return false;
     }
 
     // Where it should transmit now. A transport file is a description of the
@@ -894,8 +913,7 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
     // that device; the only end a controller can configure is this one.
     if (!wasStopped) {
         // It may have gone since it was looked up.
-        return running != active.end() &&
-               streamManager_->repointTransmitStream(running->id, address, port);
+        return streamManager_->repointTransmitStream(match->first, address, port);
     }
 
     // createTxStream, not createTxStreamFlows: this is ONE flow, and the flow
@@ -937,13 +955,12 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     const StreamID id = streamManager_->addStream(wanted);
     if (id.isNull()) return false;
 
-    // What the stream is called, which its receiver id is made from: not
-    // always what its session said.
+    // What the stream is called: not always what its session said.
     if (const auto added = streamManager_->getStreamInfo(id)) wanted.sessionName = added->name;
 
     if (patch.senderId.has_value()) {
         std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
-        receiverSenderIds_[nmosIdFor("receiver", wanted.sessionName)] = *patch.senderId;
+        receiverSenderIds_[nmosIdFor("receiver", id.toString())] = *patch.senderId;
         // The free receiver's own id stops meaning anything the moment it is
         // taking something: what the controller sees next is the stream.
         receiverSenderIds_.erase(receiverId);
@@ -962,9 +979,9 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
     std::vector<ConnectionReceiver> receivers;
     if (!streamManager_) return receivers;
 
-    for (const SDPSession& sdp : streamManager_->getReceiveSessions()) {
+    for (const auto& [streamId, sdp] : streamManager_->getReceiveStreams()) {
         ConnectionReceiver receiver;
-        receiver.id = nmosIdFor("receiver", sdp.sessionName);
+        receiver.id = nmosIdFor("receiver", streamId.toString());
         receiver.label = sdp.sessionName;
         receiver.multicastAddress = sdp.connectionAddress;
         receiver.port = sdp.port;
@@ -1010,10 +1027,10 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
     if (!streamManager_) return false;
 
     // Which of our receive streams this id names. The ids are derived from
-    // the session name, so this is the same walk the listing does.
+    // the stream's own, which is saved with it: two streams can have one name.
     const auto streams = streamManager_->getReceiveStreams();
     const auto match = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) {
-        return nmosIdFor("receiver", stream.second.sessionName) == receiverId;
+        return nmosIdFor("receiver", stream.first.toString()) == receiverId;
     });
     if (match == streams.end()) {
         // Not one of the streams that exist: it may be one of the free
@@ -1103,8 +1120,9 @@ std::vector<NMOSSenderResource> AES67Device::nmosSenderResources() {
 std::vector<NMOSReceiverResource> AES67Device::nmosReceiverResources() {
     std::vector<NMOSReceiverResource> receivers;
     if (!streamManager_) return receivers;
-    for (const SDPSession& sdp : streamManager_->getReceiveSessions()) {
+    for (const auto& [streamId, sdp] : streamManager_->getReceiveStreams()) {
         NMOSReceiverResource receiver;
+        receiver.key = streamId.toString();
         receiver.name = sdp.sessionName;
         receiver.description = sdp.sessionInfo;
         receiver.subscribedMulticastAddress = sdp.connectionAddress;
@@ -1123,7 +1141,7 @@ std::vector<NMOSReceiverResource> AES67Device::nmosReceiverResources() {
         // above cannot see that.
         if (connectionServer_) {
             const ConnectionActiveState state =
-                connectionServer_->receiverActiveState(nmosIdFor("receiver", sdp.sessionName));
+                connectionServer_->receiverActiveState(nmosIdFor("receiver", receiver.key));
             if (state.exists) {
                 receiver.masterEnable = state.masterEnable;
                 receiver.subscribedSenderId = state.peerId;
@@ -1323,20 +1341,6 @@ OSStatus AES67Device::SetSampleRate(Float64 sampleRate) {
     // Log the sample rate change
     AES67_LOGF("SetSampleRate: Changing from %.0f Hz to %.0f Hz",
                currentSampleRate_.load(), sampleRate);
-
-    const size_t ringBufferSize = outputBuffers_[0].capacity();
-    AES67_LOGF("SetSampleRate: Ring buffer size = %zu samples (%.2f ms @ %.0f Hz)",
-               ringBufferSize,
-               (ringBufferSize * 1000.0) / sampleRate,
-               sampleRate);
-
-    // Check if buffer size would need to change (for diagnostic purposes)
-    const size_t idealBufferSize = CalculateRingBufferSize(sampleRate);
-    if (idealBufferSize != ringBufferSize) {
-        AES67_LOGF("SetSampleRate: NOTE - Ideal buffer size for %.0f Hz would be %zu samples",
-                   sampleRate, idealBufferSize);
-        AES67_LOG("SetSampleRate: Using fixed buffer sized for maximum sample rate (384kHz)");
-    }
 
     // Update current sample rate
     currentSampleRate_.store(sampleRate);
@@ -1688,37 +1692,6 @@ size_t AES67Device::CalculateRingBufferSize(Float64 sampleRate, double latencyMs
     size = std::min(size, kMaxRingBufferSize);
 
     return size;
-}
-
-void AES67Device::ResizeRingBuffers(Float64 sampleRate) {
-    // IMPORTANT: Ring buffers cannot be resized after construction because
-    // SPSCRingBuffer has deleted copy/move assignment operators.
-    //
-    // The ring buffers are sized based on sample rate at construction time.
-    // If sample rate needs to change significantly (requiring different buffer size),
-    // the device must be torn down and recreated.
-    //
-    // Current approach: Ring buffers are sized for worst-case (highest sample rate)
-    // to avoid needing to resize. The buffer size calculation uses power-of-2 sizing,
-    // so adjacent sample rates often share the same buffer size:
-    //   - 44.1/48 kHz → 512 samples
-    //   - 88.2/96 kHz → 512 samples
-    //   - 176.4/192 kHz → 1024 samples
-    //   - 352.8/384 kHz → 2048 samples
-    //
-    // This function logs a warning if sample rate change requires buffer resize.
-
-    const size_t newSize = CalculateRingBufferSize(sampleRate);
-    const size_t currentSize = outputBuffers_[0].capacity();  // The input's is fixed
-
-    if (newSize != currentSize) {
-        AES67_LOGF("ResizeRingBuffers: WARNING - Sample rate change from %.0f Hz to %.0f Hz",
-                   currentSampleRate_.load(), sampleRate);
-        AES67_LOGF("ResizeRingBuffers: Would require buffer resize: %zu → %zu samples",
-                   currentSize, newSize);
-        AES67_LOG("ResizeRingBuffers: Ring buffers CANNOT be resized after construction");
-        AES67_LOG("ResizeRingBuffers: Continuing with existing buffer size - may cause underruns");
-    }
 }
 
 } // namespace AES67

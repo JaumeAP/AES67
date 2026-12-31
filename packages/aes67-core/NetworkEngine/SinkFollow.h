@@ -109,9 +109,8 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     // match. SAP announcements are unauthenticated multicast: matching on
     // the session name alone lets any host on the network re-point a live
     // receiver at its own multicast group simply by announcing a session
-    // with the same name, and the sourceAddress check below never fired
-    // because no SDP parse populates that field — only a config reload
-    // does (2026-09-04 audit). "o=" is mandatory in a well-formed SDP, so
+    // with the same name (2026-09-04 audit). "o=" is mandatory in a
+    // well-formed SDP, so
     // requiring it costs nothing against a real source. That the origin
     // is also the host that sent the announcement is for the caller to
     // check, with isFromItsOrigin(): SAPListener passes on whatever it
@@ -119,14 +118,6 @@ inline SinkFollowDecision evaluateSinkFollow(const SDPSession& stored,
     if (stored.originAddress.empty() || announced.originAddress.empty() ||
         stored.originAddress != announced.originAddress) {
         return SinkFollowDecision::OtherOrigin;
-    }
-    // Only where sourceAddress is a claim about identity. Next to a
-    // filter it is the filter's first address, part of what a source
-    // may change and the sink has to follow.
-    if (stored.sourceFilters.empty() && announced.sourceFilters.empty() &&
-        !stored.sourceAddress.empty() && !announced.sourceAddress.empty() &&
-        stored.sourceAddress != announced.sourceAddress) {
-        return SinkFollowDecision::NotBound;
     }
     return sameTransport(stored, asFollowedBy(stored, announced)) &&
                    stored.numChannels == announced.numChannels &&

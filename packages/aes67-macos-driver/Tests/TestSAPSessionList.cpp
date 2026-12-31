@@ -135,15 +135,31 @@ TEST_CASE("A sender that withdraws a change and goes back is followed back") {
     }
 }
 
-TEST_CASE("With a session id of 0, going back is noticed when the change is over") {
-    SAPSessionList list;
-    CHECK(list.take(heard(0, 1, sdp(1, "0"))));
-    CHECK(list.take(heard(30, 2, sdp(9, "0"))));
-    for (int second = 60; second <= 3630; second += 30) {
-        CHECK_FALSE(list.take(heard(second, 1, sdp(1, "0"))));
+TEST_CASE("With no session id, going back is noticed when the change has gone silent") {
+    for (const std::string id : {"0", ""}) {
+        CAPTURE(id);
+        SAPSessionList list;
+        CHECK(list.take(heard(0, 1, sdp(1, id))));
+        CHECK(list.take(heard(30, 2, sdp(9, id))));
+        // Silent is more than 90 s, three announcements at the usual 30 s.
+        for (int second = 60; second <= 120; second += 30) {
+            CHECK_FALSE(list.take(heard(second, 1, sdp(1, id))));
+        }
+        CHECK(list.take(heard(150, 1, sdp(1, id))));
+        CHECK_FALSE(list.take(heard(180, 1, sdp(1, id))));
     }
-    CHECK(list.take(heard(3660, 1, sdp(1, "0"))));
-    CHECK_FALSE(list.take(heard(3690, 1, sdp(1, "0"))));
+}
+
+TEST_CASE("Two sessions announced far apart are not taken for silent") {
+    SAPSessionList list;
+    const std::string first = sdp(1, "0");
+    const std::string second = sdp(9, "0");
+    CHECK(list.take(heard(0, 1, first)));
+    CHECK(list.take(heard(150, 2, second)));
+    for (int time = 300; time <= 1500; time += 300) {
+        CHECK_FALSE(list.take(heard(time, 1, first)));
+        CHECK_FALSE(list.take(heard(time + 150, 2, second)));
+    }
 }
 
 TEST_CASE("A session is over after ten announcement periods or an hour, the greater") {

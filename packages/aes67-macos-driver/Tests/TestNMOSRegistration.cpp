@@ -14,8 +14,11 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "Driver/DebugLog.h"
 #include "NetworkEngine/Discovery/NMOSRegistrationClient.h"
 #include "support/FakeRegistry.h"
+
+#include <fstream>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -71,6 +74,45 @@ TEST_CASE("A Label With A Quote In It Does Not Break The Body") {
     node.label = "Studio \"B\"";
     const std::string body = NMOSRegistrationClient::buildRegistrationBody(node, 1, 0);
     CHECK(body.find("\"label\": \"Studio \\\"B\\\"\"") != std::string::npos);
+}
+
+namespace {
+
+/// How many lines of the driver's log end with `text`.
+size_t logged(const std::string& text) {
+    std::ifstream log(AES67::Debug::GetLogPath());
+    size_t count = 0;
+    for (std::string line; std::getline(log, line);) {
+        if (line.size() >= text.size() &&
+            line.compare(line.size() - text.size(), text.size(), text) == 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("Why A Registry Refused The Node Is Logged When It Changes") {
+    FakeRegistry registry(answer("500 Internal Server Error"));
+    REQUIRE(registry.start());
+    const std::string line = "registry at 127.0.0.1:" + std::to_string(registry.port()) +
+                             " did not take the node: HTTP 500";
+    const size_t before = logged(line);
+
+    NMOSRegistrationClient client(testNode());
+    NMOSRegistry where;
+    where.host = "127.0.0.1";
+    where.port = registry.port();
+    CHECK_FALSE(client.registerWith(where));
+    CHECK(logged(line) == before + 1);
+    CHECK_FALSE(client.registerWith(where));
+    CHECK(logged(line) == before + 1);
+
+    // With no registry to ask, the reason of the last one does not stay.
+    CHECK_FALSE(client.registerWith(NMOSRegistry{}));
+    CHECK(client.lastRefusal() == "there is no registry to register with");
+    registry.stop();
 }
 
 TEST_CASE("Registration Posts The Node And Reads The Answer") {

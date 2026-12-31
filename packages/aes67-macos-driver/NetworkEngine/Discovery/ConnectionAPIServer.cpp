@@ -280,7 +280,8 @@ private:
     /// What each resource looked like the last time it was copied into the
     /// API, so a resource the driver changed underneath is re-seeded and one
     /// it did not is left with whatever a controller staged on it.
-    mutable std::map<std::string, std::string> seeded_;
+    mutable std::map<std::string, ConnectionSender> seededSenders_;
+    mutable std::map<std::string, ConnectionReceiver> seededReceivers_;
 };
 
 namespace {
@@ -325,14 +326,13 @@ void ConnectionAPIServer::Impl::wireApi() {
     // already worked out which one -- the controller's overrides followed into
     // the SDP -- so what reaches the driver is the stream it is to take.
     api_.onReceiverActivation([this](const std::string& id, const std::string& sdp,
-                                     bool masterEnable, std::string& error) {
+                                     bool masterEnable, const Ravenna::ConnectionState& state,
+                                     std::string& error) {
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
-        if (const auto receiver = api_.receiver(id)) {
-            if (!receiver->staged.senderId.empty()) patch.senderId = receiver->staged.senderId;
-            legOntoPatch(receiver->staged.transportParams, /*forSender=*/false, patch);
-        }
+        if (!state.senderId.empty()) patch.senderId = state.senderId;
+        legOntoPatch(state.transportParams, /*forSender=*/false, patch);
         if (!this->patch(id, patch)) {
             error = "the driver would not take it";
             return false;
@@ -343,7 +343,8 @@ void ConnectionAPIServer::Impl::wireApi() {
     // A sender is re-addressed the same way: its transport file describes
     // where it transmits, and the API has already moved it.
     api_.onSenderActivation([this](const std::string& id, const std::string& sdp,
-                                   bool masterEnable, std::string& error) {
+                                   bool masterEnable, const Ravenna::ConnectionState& state,
+                                   std::string& error) {
         if (!hasSenderPatcher()) {
             error = "this driver's senders cannot be re-addressed";
             return false;
@@ -351,9 +352,7 @@ void ConnectionAPIServer::Impl::wireApi() {
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
-        if (const auto sender = api_.sender(id)) {
-            legOntoPatch(sender->staged.transportParams, /*forSender=*/true, patch);
-        }
+        legOntoPatch(state.transportParams, /*forSender=*/true, patch);
         if (!patchSender(id, patch)) {
             error = "the driver would not take it";
             return false;
@@ -366,15 +365,13 @@ void ConnectionAPIServer::Impl::syncResources() const {
     const std::vector<ConnectionSender> senderList = senders();
     const std::vector<ConnectionReceiver> receiverList = receivers();
 
-    std::map<std::string, std::string> present;
+    std::map<std::string, ConnectionSender> presentSenders;
+    std::map<std::string, ConnectionReceiver> presentReceivers;
 
     for (const ConnectionSender& sender : senderList) {
-        std::ostringstream shape;
-        shape << sender.label << '\x1f' << sender.multicastAddress << '\x1f' << sender.port
-              << '\x1f' << sender.sourceAddress << '\x1f' << sender.enabled << '\x1f' << sender.sdp;
-        present[sender.id] = shape.str();
-        const auto known = seeded_.find(sender.id);
-        if (known != seeded_.end() && known->second == shape.str()) continue;
+        presentSenders[sender.id] = sender;
+        const auto known = seededSenders_.find(sender.id);
+        if (known != seededSenders_.end() && known->second == sender) continue;
 
         Ravenna::ConnectionSender fresh;
         fresh.id = sender.id;
@@ -390,13 +387,9 @@ void ConnectionAPIServer::Impl::syncResources() const {
     }
 
     for (const ConnectionReceiver& receiver : receiverList) {
-        std::ostringstream shape;
-        shape << receiver.label << '\x1f' << receiver.multicastAddress << '\x1f' << receiver.port
-              << '\x1f' << receiver.senderId << '\x1f' << receiver.enabled << '\x1f'
-              << receiver.sdp << '\x1f' << receiver.sourceChosen;
-        present[receiver.id] = shape.str();
-        const auto known = seeded_.find(receiver.id);
-        if (known != seeded_.end() && known->second == shape.str()) continue;
+        presentReceivers[receiver.id] = receiver;
+        const auto known = seededReceivers_.find(receiver.id);
+        if (known != seededReceivers_.end() && known->second == receiver) continue;
 
         Ravenna::ConnectionReceiver fresh;
         fresh.id = receiver.id;
@@ -423,12 +416,16 @@ void ConnectionAPIServer::Impl::syncResources() const {
 
     // A resource the driver no longer lists is one a controller must stop
     // being able to patch.
-    for (const auto& [id, shape] : seeded_) {
-        if (present.count(id) != 0) continue;
+    for (const auto& [id, sender] : seededSenders_) {
+        if (presentSenders.count(id) != 0) continue;
         api_.removeSender(id);
+    }
+    for (const auto& [id, receiver] : seededReceivers_) {
+        if (presentReceivers.count(id) != 0) continue;
         api_.removeReceiver(id);
     }
-    seeded_ = std::move(present);
+    seededSenders_ = std::move(presentSenders);
+    seededReceivers_ = std::move(presentReceivers);
 }
 
 

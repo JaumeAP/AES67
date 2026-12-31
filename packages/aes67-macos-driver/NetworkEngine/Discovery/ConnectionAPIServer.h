@@ -55,6 +55,8 @@ struct ConnectionSender {
     /// than an empty file.
     std::string sdp;
     bool enabled{true};
+
+    bool operator==(const ConnectionSender&) const = default;
 };
 
 /// A receiver: what it is, and what it is currently taking.
@@ -73,6 +75,8 @@ struct ConnectionReceiver {
     /// Whether the source that file names was a controller's choice.
     bool sourceChosen{false};
     bool enabled{true};
+
+    bool operator==(const ConnectionReceiver&) const = default;
 };
 
 /// The state being activated, as the driver is handed it. ConnectionApi holds

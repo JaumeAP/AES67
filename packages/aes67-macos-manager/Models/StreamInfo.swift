@@ -66,7 +66,6 @@ struct ChannelMappingInfo: Codable {
 /// What came of asking to add a stream.
 enum AddStreamResult: Equatable {
     case success
-    case noChannels
     case sampleRateMismatch(streamRate: UInt32, deviceRate: Double)
     case channelLimitExceeded
 
@@ -74,11 +73,12 @@ enum AddStreamResult: Equatable {
     /// `channelsUsed` taken, or nil when it can.
     static func refusal(numChannels: UInt16, sampleRate: UInt32, deviceRate: Double,
                         channelsUsed: Int) -> AddStreamResult? {
-        if numChannels == 0 { return .noChannels }
+        // The channels first: the device's rate is not to be changed for a
+        // stream that does not fit.
+        if channelsUsed + Int(numChannels) > 128 { return .channelLimitExceeded }
         if sampleRate != UInt32(deviceRate) {
             return .sampleRateMismatch(streamRate: sampleRate, deviceRate: deviceRate)
         }
-        if channelsUsed + Int(numChannels) > 128 { return .channelLimitExceeded }
         return nil
     }
 }
@@ -232,6 +232,7 @@ struct DriverConfiguration: Codable {
                 description: saved.description,
                 multicastIP: saved.multicastIP,
                 port: saved.port,
+                ttl: saved.ttl ?? 32,
                 encoding: saved.encoding,
                 sampleRate: saved.sampleRate,
                 numChannels: saved.numChannels,
@@ -254,4 +255,16 @@ struct StreamConfig: Codable {
     var numChannels: UInt16
     var payloadType: UInt8
     var ptpDomain: Int
+    /// Not in a list saved by an earlier version.
+    var ttl: UInt8?
+}
+
+extension StreamConfig {
+    /// What config.json holds of a stream.
+    init(_ stream: StreamInfo) {
+        self.init(id: stream.id.uuidString, name: stream.name, description: stream.description,
+                  multicastIP: stream.multicastIP, port: stream.port, encoding: stream.encoding,
+                  sampleRate: stream.sampleRate, numChannels: stream.numChannels,
+                  payloadType: stream.payloadType, ptpDomain: stream.ptpDomain, ttl: stream.ttl)
+    }
 }

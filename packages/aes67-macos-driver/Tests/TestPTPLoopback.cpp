@@ -32,6 +32,7 @@
 #include "NetworkEngine/PTP/PTPSlave.h"
 #include "NetworkEngine/PTP/PTPClockSource.h"
 #include "NetworkEngine/RTP/SenderTimestamp.h"
+#include "support/Loopback.h"
 #include "support/WaitFor.h"
 
 #include <atomic>
@@ -46,7 +47,7 @@ using AES67::TestSupport::waitFor;
 namespace {
 constexpr uint16_t kTestEventPort = 10319;
 constexpr uint16_t kTestGeneralPort = 10320;
-constexpr const char* kInterface = "lo0";
+constexpr const char* kInterface = AES67::TestSupport::kLoopbackInterface;
 } // namespace
 
 TEST_CASE("Master And Slave Complete The Full Exchange Over Loopback") {

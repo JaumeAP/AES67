@@ -5,7 +5,7 @@
 // network.
 //
 // Every byte is written where the AES67-MasterBox's library writes it
-// (packages/t41-ptp/src/ptp/ptp-base.cpp). TestPTPMasterBoxInterop compares
+// (packages/t41-ptp/src/ptp/ptp-send.cpp). TestPTPMasterBoxInterop compares
 // them with what that library really emits, so any suite that builds its
 // traffic here is held to the same check.
 //

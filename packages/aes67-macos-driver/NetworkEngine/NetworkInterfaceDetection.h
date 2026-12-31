@@ -65,6 +65,22 @@ public:
      * @return Name of the best interface for PTP, or empty string if none found
      */
     static std::string detectPTPInterface();
+
+    /// An interface that could carry PTP, with its IPv4 address.
+    struct Ipv4Interface {
+        std::string name;
+        std::string address;
+    };
+
+    /// The one of `candidates` to run PTP on: as detectPTPInterface() chooses
+    /// among those with a routable address, a link-local one when there is no
+    /// other, and empty when there is none.
+    static std::string preferredPTPInterface(const std::vector<Ipv4Interface>& candidates);
+
+    /// The interface for one start of a PTP port: `configured`, or when that
+    /// is empty the preferred one of those there are now. Empty when there is
+    /// none, so the start fails and the next one looks again.
+    static std::string ptpStartInterface(const std::string& configured);
 };
 
 } // namespace AES67

@@ -457,7 +457,8 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
                                    std::string& error) {
     // What is active has to say what this device chose, so the leg is worked
     // out once here -- the file's values, the controller's on top, every
-    // "auto" resolved -- and stored whole.
+    // "auto" resolved -- and stored whole. The host is told what was asked.
+    const ConnectionState asked = state;
     JsonObject leg = transportParamsFromSdp(sender.sdp, /*forSender=*/true);
     for (const auto& [name, value] : state.transportParams) leg[name] = value;
     resolveAutoLeg(leg, /*forSender=*/true, sender.sdp, interfaceAddress_);
@@ -467,7 +468,8 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
     std::string moved = sender.sdp;
     followSdpToLeg(moved, leg);
 
-    if (onSenderActivation_ && !onSenderActivation_(sender.id, moved, state.masterEnable, error)) {
+    if (onSenderActivation_ &&
+        !onSenderActivation_(sender.id, moved, state.masterEnable, asked, error)) {
         return false;
     }
 
@@ -484,6 +486,7 @@ bool ConnectionApi::activateSender(ConnectionSender& sender, ConnectionState sta
 
 bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionState state,
                                      std::string& error) {
+    const ConnectionState asked = state;
     JsonObject leg = legOf(state, /*forSender=*/false);
     const bool sourceAuto = isAuto(state.transportParams, "source_ip");
     const bool sourceSaid = state.transportParams.count("source_ip") != 0 && !sourceAuto;
@@ -503,7 +506,7 @@ bool ConnectionApi::activateReceiver(ConnectionReceiver& receiver, ConnectionSta
     followSdpToLeg(state.transportFile, leg, sourceSaid);
 
     if (onActivation_ && !onActivation_(receiver.id, state.transportFile, state.masterEnable,
-                                        error)) {
+                                        asked, error)) {
         return false;
     }
 

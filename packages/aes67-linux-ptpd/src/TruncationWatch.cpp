@@ -16,6 +16,13 @@ uint64_t TruncationWatch::count() {
     return last_ - atStart_;
 }
 
+bool TruncationWatch::poll(std::chrono::steady_clock::time_point now) {
+    if (now < nextPoll_) return false;
+    nextPoll_ = now + std::chrono::seconds(1);
+    const uint64_t before = std::exchange(polled_, count());
+    return before == 0 && polled_ != 0;
+}
+
 /// Two lines for each protocol, both starting with its name: what the counters
 /// are called and what they are at, in the same order.
 bool TruncationWatch::read(uint64_t& value) const {

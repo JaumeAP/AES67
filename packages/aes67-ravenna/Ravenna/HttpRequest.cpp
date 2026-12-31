@@ -23,7 +23,9 @@ namespace {
 /// it had on its way is there by then, and a server's only thread waits too.
 constexpr int kFinishSilenceMs = 200;
 
-/// What every line of that header says, in their order.
+/// What every line of that header says, in their order, without the spaces
+/// around it. The name may be written in any case (RFC 9110 sec 5.1). The first
+/// line, which is no header, and whatever follows the headers are not looked at.
 std::vector<std::string> headerValues(const std::string& text, const std::string& name) {
     std::vector<std::string> values;
     const std::string wanted = lowered(name);
@@ -67,7 +69,9 @@ BodyFraming bodyFraming(const std::string& text) {
     if (!codings.empty()) {
         if (!stated.empty()) return {Kind::Malformed, 0, {}};
         const bool isChunked = codings.size() == 1 && lowered(codings.front()) == "chunked";
-        return {isChunked ? Kind::Chunked : Kind::Coded, 0, codings.front()};
+        std::string names = codings.front();
+        for (size_t i = 1; i < codings.size(); ++i) names += ", " + codings[i];
+        return {isChunked ? Kind::Chunked : Kind::Coded, 0, names};
     }
     if (stated.empty()) return {};
     const std::optional<size_t> length = digitsOnly(stated.front());
@@ -78,30 +82,42 @@ BodyFraming bodyFraming(const std::string& text) {
     return {Kind::Length, *length, {}};
 }
 
-ChunkedBody decodeChunked(const std::string& coded, size_t most) {
+void continueChunked(std::string_view coded, size_t most, ChunkedBody& chunks) {
     using State = ChunkedBody::State;
-    std::string body;
-    size_t at = 0;
-    while (true) {
+    size_t& at = chunks.at;
+    while (chunks.state == State::NotWhole) {
+        if (chunks.chunk && !chunks.inTrailers) {
+            const size_t size = *chunks.chunk;
+            if (coded.size() - at < size + 2) return;
+            if (coded.compare(at + size, 2, "\r\n") != 0) {
+                chunks.state = State::Malformed;
+                return;
+            }
+            chunks.body.append(coded.substr(at, size));
+            at += size + 2;
+            chunks.chunk.reset();
+        }
         const size_t lineEnd = coded.find('\n', at);
-        if (lineEnd == std::string::npos) return {State::NotWhole, {}};
-        const auto size = chunkSize(coded.substr(at, lineEnd - at), most - body.size());
-        if (!size) return {State::Malformed, {}};
-        at = lineEnd + 1;
-        if (*size == 0) break;
-        if (coded.size() - at < *size + 2) return {State::NotWhole, {}};
-        if (coded.compare(at + *size, 2, "\r\n") != 0) return {State::Malformed, {}};
-        body.append(coded, at, *size);
-        at += *size + 2;
-    }
-    // The trailers, up to an empty line.
-    while (true) {
-        const size_t lineEnd = coded.find('\n', at);
-        if (lineEnd == std::string::npos) return {State::NotWhole, {}};
-        if (lineEnd == at || coded[lineEnd - 1] != '\r') return {State::Malformed, {}};
-        if (lineEnd == at + 1) return {State::Whole, std::move(body)};
+        if (lineEnd == std::string_view::npos) return;
+        if (chunks.inTrailers) {
+            // The trailers, up to an empty line.
+            if (lineEnd == at || coded[lineEnd - 1] != '\r') chunks.state = State::Malformed;
+            else if (lineEnd == at + 1) chunks.state = State::Whole;
+        } else {
+            chunks.chunk = chunkSize(std::string(coded.substr(at, lineEnd - at)),
+                                     most - chunks.body.size());
+            if (!chunks.chunk) chunks.state = State::Malformed;
+            else if (*chunks.chunk == 0) chunks.inTrailers = true;
+        }
         at = lineEnd + 1;
     }
+}
+
+ChunkedBody decodeChunked(const std::string& coded, size_t most) {
+    ChunkedBody chunks;
+    continueChunked(coded, most, chunks);
+    if (chunks.state != ChunkedBody::State::Whole) chunks.body.clear();
+    return chunks;
 }
 
 size_t endOfHeaders(const std::string& text) {
@@ -110,12 +126,6 @@ size_t endOfHeaders(const std::string& text) {
         if (text.compare(end + 1, 2, "\r\n") == 0) return end + 3;
     }
     return std::string::npos;
-}
-
-std::optional<std::string> headerValue(const std::string& text, const std::string& name) {
-    const std::vector<std::string> values = headerValues(text, name);
-    if (values.empty()) return std::nullopt;
-    return values.front();
 }
 
 std::optional<size_t> digitsOnly(const std::string& text) {

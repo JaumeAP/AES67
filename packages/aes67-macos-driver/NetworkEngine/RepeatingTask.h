@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -31,9 +32,9 @@ public:
     /// There is something to do. The thread is made the first time, and sleeps
     /// from when the task says that it is done until this is called again.
     /// Nothing after stop().
-    void wake() { wake(false); }
+    void wake() { wakeIn(std::chrono::milliseconds{0}); }
     /// The same, for something that has just been tried: after `interval`.
-    void wakeLater() { wake(true); }
+    void wakeLater() { wakeIn(interval_); }
 
     /// For good. The task is not running, and will not run, when this returns.
     /// Not to be called by the task, nor with a lock held that it takes.
@@ -49,18 +50,23 @@ public:
     }
 
 private:
-    void wake(bool later) {
+    using Clock = std::chrono::steady_clock;
+
+    void wakeIn(std::chrono::milliseconds delay) {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (stopped_) return;
         if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
         wanted_ = true;
-        later_ = later;
+        due_ = Clock::now() + delay;
         signal_.notify_all();
     }
 
     bool done() noexcept {
         try {
             return !task_();
+        } catch (const std::exception& e) {
+            AES67_LOGF("RepeatingTask: the task threw, and is done again: %s", e.what());
+            return false;
         } catch (...) {
             AES67_LOG("RepeatingTask: the task threw, and is done again");
             return false;
@@ -71,8 +77,8 @@ private:
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
             signal_.wait(lock, [this] { return wanted_ || stopped_; });
-            if (later_) signal_.wait_for(lock, interval_, [this] { return !later_ || stopped_; });
-            later_ = false;
+            // due_ is read again after each signal: a wake() brings it forward.
+            while (!stopped_ && Clock::now() < due_) signal_.wait_until(lock, Clock::time_point(due_));
             if (stopped_) return;
             // Before the task and not after: a wake() while it runs may be about
             // something it has already passed over.
@@ -80,8 +86,10 @@ private:
             lock.unlock();
             const bool again = !done();
             lock.lock();
-            wanted_ = wanted_ || again;
-            signal_.wait_for(lock, interval_, [this] { return stopped_; });
+            if (again && !wanted_) {
+                wanted_ = true;
+                due_ = Clock::now() + interval_;
+            }
         }
     }
 
@@ -91,7 +99,7 @@ private:
     std::condition_variable signal_;
     std::thread thread_;
     bool wanted_{false};
-    bool later_{false};
+    Clock::time_point due_;   ///< not before this, when wanted_
     bool stopped_{false};
 };
 

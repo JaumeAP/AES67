@@ -17,8 +17,9 @@
   unprivileged process binds UDP 319/320 without trouble. It starts as root
   only so that it can create the status socket in /var/run, and drops to
   "nobody" as soon as that and the PTP sockets exist — the packet parsing,
-  which is what runs for the life of the machine, never runs as root. Change
-  --interface to the port carrying the AES67 traffic.
+  which is what runs for the life of the machine, never runs as root. The
+  interface is detected at each start; add an --interface argument to name the
+  port carrying the AES67 traffic instead.
 -->
 <plist version="1.0">
 <dict>
@@ -34,8 +35,6 @@
     <key>ProgramArguments</key>
     <array>
         <string>aes67ptpd</string>
-        <string>--interface</string>
-        <string>en0</string>
         <string>--domain</string>
         <string>0</string>
         <string>--socket</string>

@@ -183,6 +183,7 @@ std::vector<std::string> SDPParser::generateAttributes(const SDPSession& session
     }
     if (namesASource(session.sourceAddress) && !sourceNamed) {
         SDPSourceFilter own;
+        own.addressTypes = session.connectionNetwork;
         own.destination = session.connectionAddress;
         own.sources = {session.sourceAddress};
         attributes.push_back("a=source-filter: " + own.toString());

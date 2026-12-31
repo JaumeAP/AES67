@@ -224,10 +224,10 @@ if(NOT TARGET aes67_ravenna)
 endif()
 
 # Includes are written relative to the repository root now, not to the file
-# doing the including. That became necessary when the core moved out: a header
-# that says "Shared/Types.h" resolves the same whether Shared/ is here or in
-# external/aes67-core, while "../Shared/Types.h" only resolved while the two
-# sat side by side.
+# doing the including. The core is another directory, packages/aes67-core: a
+# header that says "Shared/Types.h" resolves the same whether Shared/ is here or
+# there, while "../Shared/Types.h" would only resolve if the two sat side by
+# side.
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
 set(AES67_NET_SOURCES
@@ -235,6 +235,7 @@ set(AES67_NET_SOURCES
     NetworkEngine/NetworkUtils.cpp
     NetworkEngine/NetworkInterfaceDetection.cpp
     NetworkEngine/StreamManager.cpp
+    NetworkEngine/StreamAdmission.cpp
     NetworkEngine/RTP/SimpleRTP.cpp
     NetworkEngine/RTP/RTPReceiver.cpp
     NetworkEngine/RTP/RTPTransmitter.cpp

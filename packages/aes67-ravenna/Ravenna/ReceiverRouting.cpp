@@ -131,7 +131,7 @@ std::optional<StreamID> ReceiverRouting::streamIdFor(const std::string& receiver
 
 ConnectionApi::ReceiverActivation ReceiverRouting::callback() {
     return [this](const std::string& receiverId, const std::string& sdp, bool enable,
-                  std::string& why) {
+                  const ConnectionState&, std::string& why) {
         RoutingOutcome outcome;
         return apply(receiverId, sdp, enable, outcome, why);
     };

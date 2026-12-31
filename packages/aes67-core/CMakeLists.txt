@@ -126,7 +126,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer DiscardTogether RingsInStep SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig TextStore UnloadedStreams SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable PTPOffsetTracker PTPLockedOffset PTPLockedOffsetTiming PTPExchangeState PTPPathDelayFilter PTPPeerDelayExchange RTCPReceiverTable JsonText DebugLog)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer DiscardTogether RingsInStep SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig TextStore UnloadedStreams SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable PTPOffsetTracker PTPLockedOffset PTPLockedOffsetTiming PTPExchangeState PTPPathDelayFilter PTPPeerDelayExchange RTCPReceiverTable JsonText DebugLog SDPTiming)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})
@@ -141,6 +141,9 @@ if(AES67_CORE_TESTS)
     # them: they are other people's output, and a file that can be diffed
     # against the daemon's is worth more than a string literal.
     target_compile_definitions(TestInteropSDP PRIVATE
+        AES67_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/fixtures")
+    # The Manager reads the same clock domain cases.
+    target_compile_definitions(TestSDPStandards PRIVATE
         AES67_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/fixtures")
 
     # The parsers, fed what nobody wrote a test for: Tests/fuzz/FuzzParsers.cpp.
@@ -162,5 +165,6 @@ if(AES67_CORE_TESTS)
     # does, and what it does under several threads and a clock. The second is
     # labelled for what it is, so a consumer that wants only the deterministic
     # ones can exclude it.
-    set_tests_properties(RingBufferTiming PTPLockedOffsetTiming PROPERTIES LABELS "unit;timing")
+    set_tests_properties(RingBufferTiming PTPLockedOffsetTiming SDPTiming
+        PROPERTIES LABELS "unit;timing")
 endif()

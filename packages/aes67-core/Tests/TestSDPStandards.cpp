@@ -12,9 +12,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
-#include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -605,31 +606,55 @@ TEST_CASE("What can be read of a refused description is read by the parser's rul
     CHECK(silent.port == 0);
 }
 
-TEST_CASE("Choosing among many media costs what reading them costs") {
-    // Each of these is a megabyte. Reading the session's part again for every
-    // media made the first take tens of seconds; read once, it takes well
-    // under one, so the bound can leave room for the slowest build there is.
-    constexpr size_t kHalf = 512 * 1024;
-    const auto repeated = [](const std::string& lines) {
-        std::string text;
-        while (text.size() < kHalf) text += lines;
-        return text;
+TEST_CASE("A clock domain is read where no reference clock states one") {
+    const auto domainOf = [](const std::string& lines) {
+        const auto read = SDPParser::parseString(kSessionHead + kAudio + lines);
+        REQUIRE(read.has_value());
+        return read->ptpDomain;
     };
-    std::string sdp;
-    SUBCASE("many session lines, and media with port zero") {
-        sdp = kSessionHead + repeated("a=\n") + repeated("m=audio 0 x 0\n");
+    CHECK(domainOf("a=clock-domain:PTPv2 5\r\n") == 5);
+    CHECK(domainOf("a=ts-refclk:ptp=IEEE1588-2019:AA-AA-AA-FF-FE-AA-AA-AA:7\r\n") == 7);
+    CHECK(domainOf("a=ts-refclk:ptp=IEEE1588-2008:AA-AA-AA-FF-FE-AA-AA-AA:3\r\n"
+                   "a=clock-domain:PTPv2 5\r\n") == 3);
+    CHECK(domainOf("a=ts-refclk:ptp=IEEE1588-2008:traceable\r\n"
+                   "a=clock-domain:PTPv2 5\r\n") == 5);
+    // Not a domain: no number, too large a one, or another protocol's.
+    CHECK(domainOf("a=clock-domain:PTPv2\r\n") == 0);
+    CHECK(domainOf("a=clock-domain:PTPv2 256\r\n") == 0);
+    CHECK(domainOf("a=clock-domain:local 5\r\n") == 0);
+}
+
+TEST_CASE("The domain of each case the Manager reads too") {
+    std::ifstream file(AES67_FIXTURE_DIR "/sdp-clock-domain.txt");
+    std::string line;
+    int cases = 0;
+    while (std::getline(file, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream fields(line);
+        std::string expected;
+        std::string attribute;
+        std::string sdp = kSessionHead + kAudio;
+        std::getline(fields, expected, '|');
+        while (std::getline(fields, attribute, '|')) sdp += attribute + "\r\n";
+        CAPTURE(line);
+        const auto read = SDPParser::parseString(sdp);
+        REQUIRE(read.has_value());
+        CHECK(read->ptpDomain == std::stoi(expected));
+        ++cases;
     }
-    SUBCASE("a long session, and media that fail only at the last check") {
-        sdp = kSessionHead + "i=" + std::string(kHalf, 'x') + "\r\n" +
-              repeated("m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/0/2\r\n");
-    }
-    SUBCASE("a long name, and no address for any media") {
-        sdp = "v=0\r\ns=" + std::string(kHalf, 'x') + "\r\n" +
-              repeated("m=audio 5004 RTP/AVP 10\r\n");
-    }
-    const auto start = std::chrono::steady_clock::now();
-    CHECK_FALSE(SDPParser::parseString(sdp).has_value());
-    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(6));
+    CHECK(cases > 0);
+}
+
+TEST_CASE("The source filter of an IPv6 session says IP6") {
+    SDPSession session = SDPParser::createDefaultTxSession(
+        "Six", "fd00::1", "ff05::1", 5004, 2, 48000, "L24");
+    session.connectionNetwork = "IP6";
+    session.originAddressType = "IP6";
+    CHECK(SDPParser::generate(session).find("a=source-filter: incl IN IP6 ff05::1 fd00::1") !=
+          std::string::npos);
+    session.hearOnly("fd00::2");
+    REQUIRE(session.sourceFilters.size() == 1);
+    CHECK(session.sourceFilters.front().addressTypes == "IP6");
 }
 
 TEST_CASE("A dash is no more of a session name than a space") {

@@ -266,6 +266,11 @@ struct PTPAnnounceData {
     }
 };
 
+/// The octets of an Announce (sec 13.5) as the dataset the comparison reads,
+/// with the sender and the interval from its header. When it was received is for
+/// the caller. The message must have passed ptpCheckMessage().
+PTPAnnounceData ptpParseAnnounce(const PTPHeader& header, const uint8_t* data);
+
 // What is reported of the master when there is none: the last class there is
 // and accuracy unknown (sec 7.6.2.4 and 7.6.2.5).
 constexpr uint8_t kPtpClockClassNoMaster = 255;

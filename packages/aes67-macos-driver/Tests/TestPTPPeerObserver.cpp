@@ -79,6 +79,15 @@ TEST_CASE("A message makes a peer, identified by its clock identity") {
     CHECK(peers[0].messageCount == 1);
 }
 
+TEST_CASE("A station of version 1 is not a peer") {
+    // Its octet 4 is the start of a subdomain name, '_' being domain 95.
+    PTPPeerObserver observer;
+    auto version1 = ptpMessage(kSync, '_', kGrandmaster);
+    version1[1] = 0x01;
+    deliver(observer, version1, "192.168.1.10");
+    CHECK(observer.peers().empty());
+}
+
 TEST_CASE("One clock is one peer however many messages it sends") {
     // A grandmaster sends Announce, Sync and Follow_Up continuously. Counting
     // those as separate participants would report one device as three.

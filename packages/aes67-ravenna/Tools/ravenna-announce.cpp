@@ -285,7 +285,8 @@ int main(int argc, char** argv) {
     // binary is behaviour nothing tests.
     ReceiverRouting routing(mapper);
     connections.onReceiverActivation([&routing](const std::string& id, const std::string& sdp,
-                                                bool enable, std::string& why) {
+                                                bool enable, const ConnectionState&,
+                                                std::string& why) {
         RoutingOutcome outcome;
         if (!routing.apply(id, sdp, enable, outcome, why)) return false;
 

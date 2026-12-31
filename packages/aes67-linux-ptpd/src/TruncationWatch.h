@@ -13,6 +13,7 @@
 //
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -27,12 +28,21 @@ public:
     /// be read counts for nothing.
     uint64_t count();
 
+    /// Counts again when a second has gone by since it last did here. True the
+    /// one time there are first any: when to warn of them.
+    bool poll(std::chrono::steady_clock::time_point now);
+
+    /// What the last poll() found.
+    uint64_t polled() const { return polled_; }
+
 private:
     bool read(uint64_t& value) const;
 
     std::string path_;
     uint64_t atStart_ = 0;
     uint64_t last_ = 0;
+    uint64_t polled_ = 0;
+    std::chrono::steady_clock::time_point nextPoll_{};
 };
 
 }  // namespace AES67::LinuxPtpd

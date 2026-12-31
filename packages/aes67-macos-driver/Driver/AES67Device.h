@@ -325,7 +325,8 @@ private:
     /// A sender a controller switched off, kept so it can be switched on
     /// again: removing the stream takes it out of getTransmitSessions(), and
     /// a sender the API can no longer see is a crosspoint that goes off once
-    /// and never back on.
+    /// and never back on. The record is in memory only: a driver restart
+    /// drops it and releases the channels.
     struct StoppedSender {
         SDPSession sdp;
         ChannelMapping mapping;
@@ -415,9 +416,6 @@ private:
     // Statistics
     std::atomic<uint64_t> inputUnderruns_{0};
     std::atomic<uint64_t> outputUnderruns_{0};
-
-    // Resize ring buffers to accommodate new sample rate
-    void ResizeRingBuffers(Float64 sampleRate);
 };
 
 } // namespace AES67

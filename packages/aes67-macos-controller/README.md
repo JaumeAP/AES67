@@ -48,7 +48,8 @@ source:
 - **Its own** — `AES67ControllerApp.swift`, `Views/ControllerWindow.swift`,
   `Models/DiscoveryService.swift`.
 - **The Manager's, by path** — `NmosResources.swift`, `NmosController.swift`,
-  `SessionList.swift`, `RoutingMatrixView.swift`. One implementation, two
+  `SessionList.swift`, `SDPLines.swift`, `SDPClock.swift`,
+  `RoutingMatrixView.swift`, `NoticeView.swift`. One implementation, two
   applications; copying them is how two implementations start.
 - **The driver's libraries** — `libaes67_net.a` and what it rests on, reached
   through `Bridging/Controller-Bridging-Header.h`, which exposes exactly one

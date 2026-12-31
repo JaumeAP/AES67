@@ -5,6 +5,7 @@
 //
 
 #include "StreamChannelMapper.h"
+#include "NetworkEngine/JsonEscape.h"
 #include "NetworkEngine/JsonFields.h"
 #include <fstream>
 #include <sstream>
@@ -436,7 +437,7 @@ std::string StreamChannelMapper::toJSON() const {
 
         json << "    {\n"
              << "      \"streamID\": \"" << mapping.streamID.toString() << "\",\n"
-             << "      \"streamName\": \"" << mapping.streamName << "\",\n"
+             << "      \"streamName\": \"" << jsonEscape(mapping.streamName) << "\",\n"
              << "      \"streamChannelCount\": " << mapping.streamChannelCount << ",\n"
              << "      \"streamChannelOffset\": " << mapping.streamChannelOffset << ",\n"
              << "      \"deviceChannelStart\": " << mapping.deviceChannelStart << ",\n"
@@ -450,8 +451,16 @@ std::string StreamChannelMapper::toJSON() const {
 
 namespace {
 
-
-
+/// The first '}' from `from` on that is not inside a string.
+size_t closingBrace(const std::string& json, size_t from) {
+    bool inString = false;
+    for (size_t i = from; i < json.size(); ++i) {
+        if (inString && json[i] == '\\') ++i;
+        else if (json[i] == '"') inString = !inString;
+        else if (!inString && json[i] == '}') return i;
+    }
+    return std::string::npos;
+}
 
 } // namespace
 
@@ -465,7 +474,7 @@ bool StreamChannelMapper::fromJSON(const std::string& json) {
     while (true) {
         size_t entryStart = json.find('{', searchPos);
         if (entryStart == std::string::npos) break;
-        size_t entryEnd = json.find('}', entryStart);
+        size_t entryEnd = closingBrace(json, entryStart);
         if (entryEnd == std::string::npos) break;
 
         std::string block = json.substr(entryStart, entryEnd - entryStart + 1);

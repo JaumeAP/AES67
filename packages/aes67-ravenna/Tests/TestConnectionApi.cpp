@@ -10,6 +10,10 @@
 #include "Ravenna/ConnectionApi.h"
 #include "Ravenna/HttpServer.h"
 
+#include <chrono>
+#include <thread>
+#include <vector>
+
 using namespace AES67::Ravenna;
 
 namespace {
@@ -85,7 +89,8 @@ TEST_CASE("A receiver has no transport file to serve") {
 TEST_CASE("Staging a transport file does not start anything") {
     ConnectionApi api = apiWithOne();
     bool activated = false;
-    api.onReceiverActivation([&](const std::string&, const std::string&, bool, std::string&) {
+    api.onReceiverActivation([&](const std::string&, const std::string&, bool,
+                                 const ConnectionState&, std::string&) {
         activated = true;
         return true;
     });
@@ -112,7 +117,7 @@ TEST_CASE("Activating it is what hands the stream to the device") {
     std::string handedSdp;
     bool handedEnable = false;
     api.onReceiverActivation([&](const std::string& id, const std::string& sdp, bool enable,
-                                 std::string&) {
+                                 const ConnectionState&, std::string&) {
         CHECK(id == "receiver-1");
         handedSdp = sdp;
         handedEnable = enable;
@@ -143,7 +148,8 @@ TEST_CASE("Activating it is what hands the stream to the device") {
 
 TEST_CASE("A receiver that refuses the stream is not left saying it took it") {
     ConnectionApi api = apiWithOne();
-    api.onReceiverActivation([](const std::string&, const std::string&, bool, std::string& why) {
+    api.onReceiverActivation([](const std::string&, const std::string&, bool,
+                                const ConnectionState&, std::string& why) {
         why = "no free device channels";
         return false;
     });
@@ -652,7 +658,8 @@ std::string fileAfterMoving(const std::string& leg, JsonValue* activeLeg = nullp
     ConnectionApi api = apiWithOne();
     std::string handed;
     api.onReceiverActivation(
-        [&handed](const std::string&, const std::string& sdp, bool, std::string&) {
+        [&handed](const std::string&, const std::string& sdp, bool, const ConnectionState&,
+                  std::string&) {
             handed = sdp;
             return true;
         });
@@ -719,6 +726,38 @@ TEST_CASE("A receiver's source_ip replaces the filter, and null takes any source
               .find("incl IN IP4 239.69.1.10 192.168.1.50 192.168.1.51") != std::string::npos);
 }
 
+TEST_CASE("The host is handed the state being activated, as it was asked for") {
+    ConnectionApi api = apiWithOne();
+    std::vector<ConnectionState> handed;
+    api.onReceiverActivation([&handed](const std::string&, const std::string&, bool,
+                                       const ConnectionState& state, std::string&) {
+        handed.push_back(state);
+        return true;
+    });
+    const std::string staged = path("/single/receivers/receiver-1/staged/");
+    JsonObject file;
+    file["data"] = JsonValue(kSdp);
+    file["type"] = JsonValue("application/sdp");
+    REQUIRE(api.handle("PATCH", staged,
+                       JsonValue(JsonObject{{"transport_file", JsonValue(file)}}).serialise())
+                .status == 200);
+
+    REQUIRE(api.handle("PATCH", staged,
+                       R"({"sender_id":"promised","activation":{)"
+                       R"("mode":"activate_scheduled_relative","requested_time":"0:100000000"}})")
+                .status == 202);
+    // Staged again while the other waits: not what is activated.
+    REQUIRE(api.handle("PATCH", staged, R"({"sender_id":"later"})").status == 200);
+    CHECK(handed.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    REQUIRE(api.handle("GET", staged, "").status == 200);
+
+    REQUIRE(handed.size() == 1);
+    CHECK(handed.front().senderId == "promised");
+    // What the file says is not something a controller fixed.
+    CHECK(handed.front().transportParams.count("multicast_ip") == 0);
+}
+
 TEST_CASE("Bulk stages every resource it names and answers for each one") {
     ConnectionApi api = apiWithOne();
 
@@ -759,7 +798,7 @@ TEST_CASE("An activation callback may read the resource back without deadlocking
 
     bool receiverCallbackRan = false;
     api.onReceiverActivation([&](const std::string& id, const std::string&, bool,
-                                 std::string&) {
+                                 const ConnectionState&, std::string&) {
         receiverCallbackRan = true;
         const auto self = api.receiver(id);  // re-enters handle()'s lock
         return self.has_value();
@@ -767,7 +806,7 @@ TEST_CASE("An activation callback may read the resource back without deadlocking
 
     bool senderCallbackRan = false;
     api.onSenderActivation([&](const std::string& id, const std::string&, bool,
-                               std::string&) {
+                               const ConnectionState&, std::string&) {
         senderCallbackRan = true;
         const auto self = api.sender(id);  // re-enters handle()'s lock
         return self.has_value();

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace AES67::LinuxPtpd {
 namespace {
@@ -69,8 +70,7 @@ const char* nameOf(ClockSourceState state) {
 
 ReferenceLoop::ReferenceLoop(PulseInput& input, int64_t lockWindowNs, double startFrequency)
     : input_(input) {
-    tuning_.kp = kProportional;
-    tuning_.ki = kIntegral;
+    retune();
     tuning_.maxDriftNsps = static_cast<double>(kCredibleNsps);
     tuning_.lockThresholdNs = lockWindowNs;
     servo_.driftNsps =
@@ -223,10 +223,12 @@ void ReferenceLoop::reject(uint64_t edgeNs, TimePoint now) {
         // from edges that were out of place, and that can happen again.
         search_.rejectedInARow = 0;
         std::fprintf(stderr, "[ptpd] the reference edges are not one second apart\n");
+        // What it locked at is tried first, and once.
         servo_ = {};
+        learn(std::exchange(lockedNsps_, 0));
         search_.candidate.reset();
         measureAgain();
-        status_.driftNsps = 0;
+        status_.driftNsps = frequency();
     }
 }
 
@@ -272,6 +274,7 @@ void ReferenceLoop::accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorN
     }
     status_.driftNsps = frequency();
     countInWindow(offsetNs, now);
+    if (status_.locked && search_.inWindow > 0) lockedNsps_ = frequency();
 }
 
 void ReferenceLoop::countInWindow(int64_t offsetNs, TimePoint now) {
@@ -284,11 +287,17 @@ void ReferenceLoop::countInWindow(int64_t offsetNs, TimePoint now) {
     if (!status_.locked && search_.inWindow >= kEdgesToLock) {
         status_.locked = true;
         search_.extraEdges = 0;
-        setGains(kProportionalLocked, kIntegralLocked);
+        retune();
     }
 }
 
-void ReferenceLoop::setGains(double proportional, double integral) {
+/// The gains for where it stands: those of the lock, or, without one, those for
+/// the longest gap between two edges there has been of late.
+void ReferenceLoop::retune() {
+    const auto seconds = static_cast<double>(search_.longestGap);
+    const double proportional = status_.locked ? kProportionalLocked : kProportional / seconds;
+    const double integral =
+        status_.locked ? kIntegralLocked : kIntegral / (seconds * seconds);
     // The integral term is the accumulator times its gain, and it is the
     // clock's frequency: it has to come out the same.
     servo_.offsetAccumulator *= tuning_.ki / integral;
@@ -306,9 +315,7 @@ void ReferenceLoop::allowForGaps(int64_t wholeSeconds) {
         search_.longestGap = wholeSeconds;
         search_.edgesSinceLongestGap = 0;
     }
-    if (status_.locked) return;
-    const auto seconds = static_cast<double>(search_.longestGap);
-    setGains(kProportional / seconds, kIntegral / (seconds * seconds));
+    if (!status_.locked) retune();
 }
 
 /// What the clock needs to keep pace is this, and there is no integral on top.
@@ -373,7 +380,7 @@ void ReferenceLoop::measureAgain() {
 
 void ReferenceLoop::unlock(const char* why) {
     status_.locked = false;
-    setGains(kProportional, kIntegral);
+    retune();
     search_.inWindow = 0;
     std::fprintf(stderr, "[ptpd] %s: holding the last frequency, no longer announcing a lock\n",
                  why);

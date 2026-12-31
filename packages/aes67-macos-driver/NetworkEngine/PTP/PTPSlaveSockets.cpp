@@ -83,6 +83,7 @@ bool PTPSlaveSockets::open(const PTPSlaveConfig& config, std::ostream& errorsOut
     mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
 
     // Get interface IP address for the multicast join
+    bool addressed = false;
     struct ifaddrs* ifaddrs_ptr = nullptr;
     if (getifaddrs(&ifaddrs_ptr) == 0) {
         for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
@@ -90,10 +91,21 @@ bool PTPSlaveSockets::open(const PTPSlaveConfig& config, std::ostream& errorsOut
             if (ifa->ifa_addr->sa_family == AF_INET &&
                 config.interfaceName == ifa->ifa_name) {
                 mreq.imr_interface = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr;
+                addressed = true;
                 break;
             }
         }
         freeifaddrs(ifaddrs_ptr);
+    }
+    // Joined on the system's default interface instead, the start would
+    // succeed and nothing would try again when the address comes.
+    if (!addressed) {
+        errorsOut << "[PTPSlave] "
+                  << (config.interfaceName.empty() ? "no interface" : config.interfaceName)
+                  << " has no IPv4 address" << (config.interfaceName.empty() ? " to use" : "")
+                  << '\n';
+        close();
+        return false;
     }
 
     if (setsockopt(eventSocket_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) < 0) {
@@ -234,34 +246,22 @@ bool PTPSlaveSockets::send(Channel channel, Group group, const uint8_t* data, si
 PTPSlaveSockets::Wait PTPSlaveSockets::receive(const Handler& handler) const {
     uint8_t buf[kMaxPTPMessageSize];
 
-    // Use select() to monitor both sockets
-    fd_set readfds;
-    FD_ZERO(&readfds);
+    if (eventSocket_ < 0 && generalSocket_ < 0) return Wait::Failed;
 
-    int maxfd = -1;
-    addReadable(eventSocket_, &readfds, maxfd);
-    addReadable(generalSocket_, &readfds, maxfd);
-
-    if (maxfd < 0) return Wait::Failed;
-
-    struct timeval tv;
-    tv.tv_sec = 0;
-    tv.tv_usec = 250000; // 250ms timeout
-
-    int ret = select(maxfd + 1, &readfds, nullptr, nullptr, &tv);
-    if (ret < 0) {
-        return errno == EINTR ? Wait::Interrupted : Wait::Failed;
-    }
-    // ret == 0, nothing arrived, is Done:
-    // select() has cleared the set, so neither socket is read, and a
-    // segment gone silent is the case the receipt timeout is for
-    // (IEEE 1588-2008 sec 9.2.6.11).
+    // poll() and not select(): inside coreaudiod a socket may get a number that
+    // an fd_set cannot hold. A negative descriptor is passed over.
+    struct pollfd sockets[] = {{eventSocket_, POLLIN, 0}, {generalSocket_, POLLIN, 0}};
+    const SelectOutcome outcome = waitReadable(sockets, 2, 250);
+    if (outcome == SelectOutcome::Interrupted) return Wait::Interrupted;
+    if (outcome == SelectOutcome::Failed) return Wait::Failed;
+    // Nothing arrived is Done: a segment gone silent is the case the receipt
+    // timeout is for (IEEE 1588-2008 sec 9.2.6.11).
 
     // Check event socket (Sync; Delay_Resp is tolerated here too --
     // it belongs on the general socket per Table 15, and that is
     // where it is really handled since 2026-08-31, but accepting it
     // on 319 costs nothing and covers a master that misplaces it)
-    if (eventSocket_ >= 0 && FD_ISSET(eventSocket_, &readfds)) {
+    if (sockets[0].revents != 0) {
         // Use recvmsg to get kernel timestamp
         struct msghdr msg;
         struct iovec iov;
@@ -298,7 +298,7 @@ PTPSlaveSockets::Wait PTPSlaveSockets::receive(const Handler& handler) const {
     }
 
     // Check general socket (Follow_Up, Announce)
-    if (generalSocket_ >= 0 && FD_ISSET(generalSocket_, &readfds)) {
+    if (sockets[1].revents != 0) {
         ssize_t n = recv(generalSocket_, buf, sizeof(buf), 0);
         if (n >= static_cast<ssize_t>(kPTPHeaderSize)) {
             handler(buf, static_cast<size_t>(n), 0, false);

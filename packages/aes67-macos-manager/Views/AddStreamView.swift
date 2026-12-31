@@ -79,6 +79,50 @@ struct SampleRateMismatchAlert: View {
     }
 }
 
+// MARK: - The Question for a Description
+
+/// Asks what to do about `pending`, a stream that a description gave and that
+/// is at another sample rate than the device. Changes the device and hands it
+/// to `add` again, or forgets it.
+private struct SampleRateQuestion: ViewModifier {
+    @EnvironmentObject var driverManager: DriverManager
+    @Binding var pending: ParsedSDPInfo?
+    let add: (ParsedSDPInfo) -> Void
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+
+            if let stream = pending {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+
+                SampleRateMismatchAlert(
+                    streamRate: stream.sampleRate,
+                    deviceRate: driverManager.currentDeviceSampleRate,
+                    onChangeDevice: {
+                        pending = nil
+                        if driverManager.changeSampleRate(to: stream.sampleRate, for: stream.name) {
+                            add(stream)
+                        }
+                    },
+                    onCancel: { pending = nil }
+                )
+                .shadow(radius: 20)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: pending != nil)
+    }
+}
+
+extension View {
+    func sampleRateQuestion(_ pending: Binding<ParsedSDPInfo?>,
+                            add: @escaping (ParsedSDPInfo) -> Void) -> some View {
+        modifier(SampleRateQuestion(pending: pending, add: add))
+    }
+}
+
 // MARK: - Add Stream View
 
 struct AddStreamView: View {
@@ -427,7 +471,7 @@ struct AddStreamView: View {
             dismiss()
         case .sampleRateMismatch:
             showMismatchAlert = true
-        case .noChannels, .channelLimitExceeded:
+        case .channelLimitExceeded:
             driverManager.explainRefusal(result, of: streamName)
         }
     }

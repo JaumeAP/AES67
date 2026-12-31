@@ -86,9 +86,11 @@ public:
     //   runs, locked or not.
     // - A slave that cannot start is tried again every kStartRetryPause.
     //
-    // So the slave runs while it is the source and at no other time, and a
-    // change needs a daemon that locks, or one that has lost its lock for that
-    // long. Two that are locked to different grandmasters are not compared: the
+    // So the slave runs while it is the source and at no other time, but for
+    // the source changing when a daemon locks, when one has had no lock for
+    // that long, and when one goes silent; with a daemon's socket there, the
+    // slave first waits kPTPServiceStaleMs, two seconds, at the start. Two
+    // that are locked to different grandmasters are not compared: the
     // daemon's is the one of this host, that its other readers follow too. A
     // sender on the air then moves to it once, as when a grandmaster changes.
     //

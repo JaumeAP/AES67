@@ -38,18 +38,17 @@ TEST_CASE("The headers end at the first empty line, however lines end") {
 
 TEST_CASE("A header is a line of its own, written in any case") {
     for (const std::string end : {"\r\n", "\n"}) {
+        // The last line is in the body.
         const std::string text = "PATCH /x HTTP/1.1" + end + "X-Uncompressed-Content-Length: 500" +
                                  end + "Note: Content-Length: 7" + end + "cOnTeNt-lEnGtH:  30 " +
-                                 end + "Empty:" + end + end + "Late: 1" + end;
+                                 end + end + "Content-Length: 1" + end;
         CAPTURE(end);
-        CHECK(headerValue(text, "Content-Length") == "30");
-        CHECK(headerValue(text, "content-length") == "30");
-        CHECK(headerValue(text, "Empty") == "");
-        CHECK_FALSE(headerValue(text, "Uncompressed-Content-Length").has_value());
-        CHECK_FALSE(headerValue(text, "Late").has_value());  // that is the body
+        CHECK(bodyFraming(text).kind == BodyFraming::Kind::Length);
+        CHECK(bodyFraming(text).length == 30);
     }
-    CHECK_FALSE(headerValue("Content-Length: 3\r\n\r\n", "Content-Length").has_value());
-    CHECK_FALSE(headerValue("", "Content-Length").has_value());
+    // The first line is no header.
+    CHECK(bodyFraming("Content-Length: 3\r\n\r\n").kind == BodyFraming::Kind::NotStated);
+    CHECK(bodyFraming("").kind == BodyFraming::Kind::NotStated);
 }
 
 TEST_CASE("Where a body ends is said in one way or not at all") {
@@ -70,6 +69,8 @@ TEST_CASE("Where a body ends is said in one way or not at all") {
     CHECK(framing("Transfer-Encoding: gzip\r\n").coding == "gzip");
     CHECK(framing("Transfer-Encoding: identity, chunked\r\n").kind == Kind::Coded);
     CHECK(framing("Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Coded);
+    CHECK(framing("Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n").coding ==
+          "gzip, chunked");
     CHECK(framing("Transfer-Encoding: identity\r\n").kind == Kind::NotStated);
     CHECK(framing("Transfer-Encoding: identity\r\nContent-Length: 2\r\n").length == 2);
     CHECK(framing("Content-Length: 2\r\nTransfer-Encoding: chunked\r\n").kind == Kind::Malformed);
@@ -106,6 +107,17 @@ TEST_CASE("Chunks are put together as RFC 9112 sec 7.1 says, or refused") {
     const std::string half = "20\r\n" + std::string(32, 'a') + "\r\n";
     CHECK(decodeChunked(half + half + "0\r\n\r\n", kMost).body.size() == kMost);
     CHECK(stateOf(half + half + "1\r\na\r\n0\r\n\r\n") == State::Malformed);
+}
+
+TEST_CASE("Chunks read piece by piece are the same as read at once") {
+    const std::string whole = "4;x\r\nWiki\r\n5\r\npedia\r\n0\r\nX: y\r\n\r\n";
+    ChunkedBody chunks;
+    for (size_t length = 1; length <= whole.size(); ++length) {
+        CAPTURE(length);
+        continueChunked(std::string_view(whole).substr(0, length), 64, chunks);
+        CHECK((chunks.state == ChunkedBody::State::Whole) == (length == whole.size()));
+    }
+    CHECK(chunks.body == "Wikipedia");
 }
 
 TEST_CASE("A number is digits and nothing else") {

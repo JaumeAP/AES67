@@ -59,7 +59,7 @@ enum UninstallPlan {
         // refuse even as root ("Operation not permitted while System
         // Integrity Protection is engaged"). coreaudiod is launchd's own,
         // KeepAlive-managed, so killing it is enough -- launchd restarts it.
-        commands.append("killall coreaudiod")
+        commands.append(PrivilegedScript.restartCoreAudio)
         return commands
     }
 

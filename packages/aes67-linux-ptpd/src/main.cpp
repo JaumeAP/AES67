@@ -28,7 +28,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <utility>
 
 namespace {
 
@@ -122,8 +121,11 @@ int main(int argc, char** argv) {
     std::optional<StatusFile> statusFile;
     if (!cli.statusFile.empty()) statusFile.emplace(cli.statusFile);
     TruncationWatch truncation;
-    uint64_t truncated = 0;
-    auto nextTruncationCheck = std::chrono::steady_clock::now();
+    const auto currentStatus = [&] {
+        PortStatus status = grandmaster.status();
+        status.truncatedPackets = truncation.polled();
+        return status;
+    };
 
     while (g_running.load(std::memory_order_acquire)) {
         const auto now = std::chrono::steady_clock::now();
@@ -138,27 +140,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "[ptpd] %s\n", error.c_str());
             return 1;
         }
-        if (now >= nextTruncationCheck) {
-            nextTruncationCheck = now + std::chrono::seconds(1);
-            const uint64_t before = std::exchange(truncated, truncation.count());
-            if (before == 0 && truncated != 0 && sockets.hardwareTimestamps()) {
-                std::fprintf(stderr, "[ptpd] packets arrive cut short: on a Compute Module 5 "
-                                     "they are the requests of slaves that send PTP 2.1, which "
-                                     "get no answer (in linuxptp, set ptp_minor_version 0)\n");
-            }
+        if (truncation.poll(now) && sockets.hardwareTimestamps()) {
+            std::fprintf(stderr, "[ptpd] packets arrive cut short: on a Compute Module 5 "
+                                 "they are the requests of slaves that send PTP 2.1, which "
+                                 "get no answer (in linuxptp, set ptp_minor_version 0)\n");
         }
-        if (statusFile) {
-            PortStatus status = grandmaster.status();
-            status.truncatedPackets = truncated;
-            statusFile->update(status, now);
-        }
+        if (statusFile) statusFile->update(currentStatus(), now);
         std::this_thread::sleep_for(std::chrono::microseconds(500));
     }
     if (statusFile) {
-        PortStatus status = grandmaster.status();
+        PortStatus status = currentStatus();
         status.role = PortRole::Stopped;
         status.inCharge.reset();
-        status.truncatedPackets = truncated;
         statusFile->write(status, std::chrono::steady_clock::now());
     }
     std::printf("[ptpd] stopped\n");

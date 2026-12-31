@@ -4,6 +4,7 @@
 //
 
 #include "NetworkEngine/Discovery/SDPFetcher.h"
+#include "Driver/SDPParser.h"
 
 #include "Ravenna/HTTPClient.h"
 #include "NetworkEngine/Discovery/RTSPClient.h"
@@ -125,18 +126,22 @@ SDPFetchResult SDPFetcher::fetchRTSP(const std::string& url, const URLParts& par
     client.setTimeout(timeoutMs);
     const auto session = client.describe(parts.path);
     const RTSPResponse& response = client.getLastResponse();
-    if (!session) {
-        if (response.statusCode == 0) {
-            return {{}, "no usable answer to DESCRIBE from " + parts.host};
-        }
-        if (!response.isSuccess()) {
-            return {{}, "RTSP " + std::to_string(response.statusCode) + " " +
-                        response.statusMessage + " from " + parts.host + parts.path};
-        }
-        return {{}, "the DESCRIBE answer from " + parts.host + " is not a session description"};
+    if (!session && response.statusCode == 0) {
+        return {{}, "no usable answer to DESCRIBE from " + parts.host};
+    }
+    if (!session && !response.isSuccess()) {
+        return {{}, "RTSP " + std::to_string(response.statusCode) + " " +
+                    response.statusMessage + " from " + parts.host + parts.path};
     }
     if (response.body.empty()) {
         return {{}, "empty DESCRIBE body from " + parts.host + parts.path};
+    }
+    if (!session) {
+        // Read once more, for the line that was refused.
+        std::string refusal;
+        (void)SDPParser::parseString(response.body, &refusal);
+        return {{}, "the DESCRIBE answer from " + parts.host +
+                        " is not a session description: " + refusal};
     }
     if (response.body.size() > kMaxSDPBytes) {
         return {{}, "description larger than " + std::to_string(kMaxSDPBytes) + " bytes"};

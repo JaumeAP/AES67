@@ -9,6 +9,7 @@
 
 #include "NetworkEngine/StreamConfig.h"
 #include "Driver/SDPParser.h"
+#include "Profiles/ConfigPaths.h"
 #include "support/OwnHome.h"
 #include "support/SdpFixture.h"
 #include "support/TempFolder.h"
@@ -248,6 +249,65 @@ TEST_CASE("Two quotes too many do not hide what stands between them") {
         CHECK((*read)[1].description == "Mix [1}");
         for (const auto& stream : *read) CHECK(stream.mapping.routes == config.mapping.routes);
     }
+}
+
+TEST_CASE("A bracket after a stray quote, or between two, does not end the list") {
+    auto config = StreamConfigManager::createConfig(
+        createTestSDP("Stream 1", 5004, 2, 48000), createTestMapping(2, 0), "PLACE");
+    const std::string plain = StreamConfigManager::toJSON({config, config});
+    for (const char* edited : {"5\" Mix 1]", "5\" Mix 1] 7\" reel", "5\" Mix {1"}) {
+        CAPTURE(edited);
+        std::string json = plain;
+        json.replace(json.find("PLACE"), 5, edited);
+        const auto read = StreamConfigManager::fromJSON(json);
+        REQUIRE(read.has_value());
+        REQUIRE(read->size() == 2);
+        CHECK(read->front().description == "5");
+        CHECK(read->back().description == "PLACE");
+    }
+}
+
+TEST_CASE("A source filter that cannot be read does not leave a chosen source standing") {
+    auto config = StreamConfigManager::createConfig(
+        createTestSDP("Stream 1", 5004, 2, 48000), createTestMapping(2, 0), "filtered");
+    const auto filter = SDPSourceFilter::parse("incl IN IP4 239.69.83.171 10.0.0.1");
+    REQUIRE(filter.has_value());
+    config.sdp.sourceFilters.push_back(*filter);
+    config.sdp.sourceChosen = true;
+    const std::string plain = StreamConfigManager::toJSON({config});
+
+    const auto intact = StreamConfigManager::fromJSON(plain);
+    REQUIRE(intact.has_value());
+    CHECK(intact->front().sdp.sourceChosen);
+
+    // A stray quote inside the entry, and one before it.
+    for (const char* at : {"10.0.0.1\"]", "incl IN"}) {
+        CAPTURE(at);
+        std::string json = plain;
+        json.insert(json.find(at), "\"");
+        const auto read = StreamConfigManager::fromJSON(json);
+        REQUIRE(read.has_value());
+        REQUIRE(read->size() == 1);
+        CHECK_FALSE(read->front().sdp.sourceChosen);
+    }
+}
+
+TEST_CASE("AES67_CONFIG_PATH settles which file, though it is still to be made") {
+    const char* const before = std::getenv("AES67_CONFIG_PATH");
+    const std::string kept = before != nullptr ? before : "";
+    const AES67::TestSupport::OwnHome ownHome("config-override");
+    const auto home = configSearchPaths(nullptr, "streams.json").front();
+    std::filesystem::create_directories(std::filesystem::path(home).parent_path());
+    std::ofstream(home) << "{}";
+
+    const std::string wanted = home + ".not-made-yet";
+    setenv("AES67_CONFIG_PATH", wanted.c_str(), 1);
+    CHECK(StreamConfigManager().getConfigPath() == wanted);
+    unsetenv("AES67_CONFIG_PATH");
+    CHECK(StreamConfigManager().getConfigPath() == home);
+
+    std::filesystem::remove(home);
+    if (before != nullptr) setenv("AES67_CONFIG_PATH", kept.c_str(), 1);
 }
 
 TEST_CASE("What the interface was set to is written, not the address found for it") {
@@ -674,10 +734,10 @@ TEST_CASE("A damaged file is not put over the copy of a good one") {
 }
 
 TEST_CASE("A list that ends inside an entry leaves a copy of all of it") {
-    // A quote too many and a bracket on one line: which of them are in the
-    // string is not known, and the bracket ends the list.
+    // A closing quote lost and a bracket on that line: where the string ends is
+    // not known, and the bracket ends the list.
     std::string text = twoStreams();
-    text.replace(text.rfind("\"description\": \"\""), 17, "\"description\": \"5\" Mix 1]\"");
+    text.replace(text.rfind("\"description\": \"\""), 17, "\"description\": \"Mix 1]");
     OwnFile file("half");
     file.write(text);
     const SavedStreams saved = file.manager.load();
