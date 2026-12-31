@@ -180,22 +180,39 @@ extension DriverManager {
         }
     }
 
-    /// The ptpEnabled of a settings file that does not parse as JSON, read the
-    /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
-    /// means on; a file that cannot be read means off; otherwise the first
-    /// "ptpEnabled": true or false in its text, and on when there is none.
-    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool) -> Bool {
-        guard fileExists else { return Self.ptpEnabledDefault }
-        guard let data else { return false }
+    /// The ptpEnabled the text names, read as the driver reads it (JsonFields.cpp):
+    /// the first literal true or false after the key, with ASCII blanks only
+    /// between them; nil when the text names none.
+    static func ptpEnabledNamedInText(_ data: Data) -> Bool? {
         let text = String(decoding: data, as: UTF8.self)
-        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
+        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"[ \t\r\n\x{0B}\x{0C}]*:[ \t\r\n\x{0B}\x{0C}]*(true|false)"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return Self.ptpEnabledDefault }
+              let range = Range(match.range(at: 1), in: text) else { return nil }
         return text[range] == "true"
     }
 
-    /// Loads the persisted choice, defaulting to a PTP clock that only
-    /// follows (master capability off) if the file doesn't exist yet.
+    /// Whether PTP is on when the settings file does not name it: on, except
+    /// for a profile that fixes this Mac as master, as the driver decides in
+    /// withPTPEnabledDefault (PTPMasterSettings.cpp).
+    var ptpEnabledUnlessNamed: Bool {
+        Self.ptpEnabledDefault && activeCompatibilityProfile.ptpRole != .forcedMaster
+    }
+
+    /// The user sets PTP on or off: the value is named from now on and saved.
+    func setPTPEnabledByUser(_ on: Bool) {
+        ptpEnabled = on
+        ptpEnabledNamed = true
+        savePTPMasterSettings()
+    }
+
+    /// The profile changed: an unnamed PTP default follows it.
+    func profileDidChange() {
+        if !ptpEnabledNamed { ptpEnabled = ptpEnabledUnlessNamed }
+    }
+
+    /// Loads the persisted choice. A missing file gets the profile's default
+    /// for PTP and master capability off. Reads the compatibility profile
+    /// first, which decides the default.
     func loadPTPMasterSettings() {
         let path = Self.ptpMasterConfigPath
         let fileExists = FileManager.default.fileExists(atPath: path)
@@ -203,14 +220,27 @@ extension DriverManager {
         guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
-            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists)
+            // A file that is missing names nothing; one that cannot be read is off.
+            let named: Bool?
+            if !fileExists {
+                named = nil
+            } else if let data {
+                named = Self.ptpEnabledNamedInText(data)
+            } else {
+                named = false
+            }
+            ptpEnabledNamed = named != nil
+            ptpEnabled = named ?? ptpEnabledUnlessNamed
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
-        ptpEnabled = obj["ptpEnabled"] as? Bool ?? Self.ptpEnabledDefault
+        // The value and the mark come from the text, as the driver reads them.
+        let named = Self.ptpEnabledNamedInText(data)
+        ptpEnabledNamed = named != nil
+        ptpEnabled = named ?? ptpEnabledUnlessNamed
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
 
@@ -239,11 +269,10 @@ extension DriverManager {
     /// Written with administrator privileges, like the device-active flag:
     /// coreaudiod cannot see a copy under this user's home.
     func savePTPMasterSettings() {
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "version": "1.0",
             "masterCapable": ptpMasterCapable,
             "clockSourceKind": ptpClockSourceKind,
-            "ptpEnabled": ptpEnabled,
             "requireLock": ptpRequireLock,
             "lockToDeviceUID": ptpLockToDeviceUID,
             "priority1": ptpPriority1,
@@ -256,6 +285,9 @@ extension DriverManager {
             "delayMechanism": ptpDelayMechanism,
             "dscp": ptpDscp,
         ]
+        // Left out while the file does not name it, so the driver applies its
+        // profile default rather than a value this file would fix.
+        if ptpEnabledNamed { obj["ptpEnabled"] = ptpEnabled }
         writeConfigWithPrivileges(obj, to: Self.ptpMasterConfigPath,
                                   failureTitle: "Save Failed",
                                   failureVerb: "save the PTP clock source setting")

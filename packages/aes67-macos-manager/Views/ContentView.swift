@@ -257,6 +257,7 @@ struct ContentView: View {
     private func selectProfile(_ id: String) {
         driverManager.compatibilityProfileID = id
         driverManager.saveCompatibilityProfile()
+        driverManager.profileDidChange()
     }
 
     var body: some View {

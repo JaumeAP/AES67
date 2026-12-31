@@ -80,6 +80,9 @@ class DriverManager: ObservableObject {
     /// PTPMasterSettings, which says why.
     static let ptpEnabledDefault = true
     @Published var ptpEnabled: Bool = DriverManager.ptpEnabledDefault
+    /// Whether the settings file names ptpEnabled. Only a named value is
+    /// written; an unnamed one takes the profile's default (ptpEnabledUnlessNamed).
+    var ptpEnabledNamed = false
     /// Whether to refuse audio until the clock locks. Only meaningful with
     /// ptpEnabled; off by default because on a system carrying audio
     /// today it can only take audio away.
@@ -148,9 +151,9 @@ class DriverManager: ObservableObject {
         loadDeviceActivation()
         loadConfiguration()
         loadDeviceSampleRate()
+        loadCompatibilityProfile()
         loadPTPMasterSettings()
         loadDeviceChannelSettings()
-        loadCompatibilityProfile()
         loadAmplifierUnit()
         loadPeerAssignments()
         startAutoRefresh()

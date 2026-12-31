@@ -413,15 +413,15 @@ the doubt to end before its first packet.
   the `PTPRoleConstraint` enum; a small header would do.
 - `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
   in three places; one private accessor would hold it.
+- `DriverManager.swift` needs the compatibility profile loaded before
+  `loadPTPMasterSettings()`, and only the order of `init` holds that. The role
+  should be passed to `loadPTPMasterSettings(role:)`, or a test should pin the order.
+- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the other keys of the settings file are read by JSON parsing while `ptpEnabled` is read from the text by regex, as the driver reads all of them; one explicit load result (missing, unreadable, parsed) read by every key would make the two agree.
+- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `ptpEnabledNamed` and `ptpEnabled` are set in two branches of `loadPTPMasterSettings`; computing them once before the guard would leave one assignment.
 - The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
   hold it in one place.
-- The Manager does not apply the forced-master default. On a new installation
-  with a profile that forces master, the driver starts with PTP off
-  (`withPTPEnabledDefault`), but `DriverManager+PTP.swift` still shows
-  `ptpEnabled` on. The Manager needs the profile's role before it reads the
-  settings, and `loadPTPMasterSettings` runs before `loadCompatibilityProfile`.
 - A directory or a dangling symlink at the settings path is read as PTP on
   (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
   reads nothing, and `exists()` is false for a dangling link. Any existing entry
