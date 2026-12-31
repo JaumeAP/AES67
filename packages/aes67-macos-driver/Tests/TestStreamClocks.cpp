@@ -118,6 +118,20 @@ TEST_CASE("What Is Asked Of A Clock Is Asked Of That Of Its Domain") {
     CHECK(none() == 100);
 }
 
+TEST_CASE("Switching PTP Off Keeps The Date Of The Last Grandmaster Change") {
+    Noted noted;
+    noted.master = "00:1d:c1:ff:fe:12:34:56";
+    StreamClocks clocks(noted, [] { return uint64_t{1000}; });
+    clocks.setEnabled(true);
+    noted.locked = {0};
+    const uint64_t before = clocks.followed(0).since;
+
+    clocks.setEnabled(false);
+    const FollowedGrandmaster off = clocks.followed(0);
+    CHECK(off.identity.empty());
+    CHECK(off.since >= before);   // a version announced with it may not go back
+}
+
 TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
     Noted noted;
     noted.master = "00:1d:c1:ff:fe:12:34:56";

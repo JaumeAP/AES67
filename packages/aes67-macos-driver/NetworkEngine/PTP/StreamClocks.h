@@ -92,14 +92,22 @@ public:
     /// one last followed, since the timestamps still count by it. None while
     /// this host is the grandmaster itself: it follows nobody then.
     FollowedGrandmaster followed(int domain) const {
-        if (domain < 0 || !enabled()) return {};
-        const PTPDiagnostics now = clocks_.diagnostics(domain);
+        if (domain < 0) return {};
+        const bool on = enabled();
+        const PTPDiagnostics now = on ? clocks_.diagnostics(domain) : PTPDiagnostics{};
         const std::lock_guard<std::mutex> lock(followedMutex_);
         // A domain that is asked for the first time starts at this run's time,
         // so a version announced after a restart is above the one before it.
         const auto [entry, fresh] = followed_.try_emplace(domain);
         FollowedGrandmaster& known = entry->second;
         if (fresh) known.since = wallSeconds_();
+        if (!on) {
+            // Nothing is followed while PTP is off, but the date of the last
+            // change still counts: a version announced with it may not go back.
+            FollowedGrandmaster quiet;
+            quiet.since = known.since;
+            return quiet;
+        }
         if (now.role == PTPDiagnostics::Role::Master) {
             change(known, {});
         } else if (now.isLocked && !now.masterClockID.empty()) {
