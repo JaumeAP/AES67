@@ -71,9 +71,8 @@ extension DriverManager {
     }
 
     private func restartCoreAudioWithPrivileges() {
-        let script = NSAppleScript(source: """
-            do shell script "killall coreaudiod" with administrator privileges
-            """)
+        let script = PrivilegedScript.adminShell([PrivilegedScript.restartCoreAudio])
+            .flatMap { NSAppleScript(source: $0) }
         var error: NSDictionary?
         script?.executeAndReturnError(&error)
 
@@ -262,13 +261,8 @@ extension DriverManager {
     }
 
     /// Installs this app's embedded driver into the HAL and restarts Core
-    /// Audio, replacing whatever was there before.
-    ///
-    /// The daemon goes last, once the driver is in its place. The copy is what
-    /// asks for a password: when it is cancelled, or fails, the daemon is as it
-    /// was. Core Audio restarts in the same step as the copy, so there is one
-    /// password to give. It need not wait for the daemon: the driver measures
-    /// by itself until one that it understands answers, whenever that is.
+    /// Audio, replacing whatever was there before. The order of the steps is
+    /// DriverInstaller's.
     func installDriver() {
         guard !isInstalling else { return }
         guard let source = embeddedDriverURL else {
@@ -278,76 +272,37 @@ extension DriverManager {
             return
         }
         runInstall { done in
-            guard copyDriver(from: source) else { return done() }
-            setLaunchAtLogin(true)
-            registerDaemon(completion: done)
+            driverInstaller.install(from: source.path, to: Self.driverInstallPath, completion: done)
         }
-    }
-
-    /// Whether the driver of this app is the installed one now.
-    private func copyDriver(from source: URL) -> Bool {
-        // ditto, not cp -R: preserves the bundle's resource fork / extended
-        // attributes, which cp -R can silently drop.
-        let q = PrivilegedScript.shellQuoted
-        let commands = [
-            "ditto \(q(source.path)) \(q(Self.driverInstallPath))",
-            "chown -R root:wheel \(q(Self.driverInstallPath))",
-            "chmod -R 755 \(q(Self.driverInstallPath))",
-            PrivilegedScript.restartCoreAudio,
-        ]
-
-        guard let source = PrivilegedScript.adminShell(commands) else {
-            showAlert(title: "Install Failed",
-                     message: "The install command could not be built. This is a defect, not "
-                            + "something to retry.")
-            return false
-        }
-        let script = NSAppleScript(source: source)
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
-
-        if let error = error {
-            showAlert(title: "Install Failed",
-                     message: "Could not install the AES67 driver: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-        }
-
-        // Refresh either way: the switch should reflect what's actually
-        // there, not what we asked for.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.checkDriverStatus(replaced: true)
-        }
-        return error == nil
     }
 
     /// Removes the driver and unregisters the PTP daemon, and restarts Core
     /// Audio.
     func uninstallDriver() {
-        // The daemon goes first, while the app that owns it is still the one
-        // asking: unregistering is launchd's business and needs no password.
-        unregisterDaemon()
-        setLaunchAtLogin(false)
+        driverInstaller.uninstall(at: Self.driverInstallPath)
+    }
 
-        let q = PrivilegedScript.shellQuoted
-        guard let source = PrivilegedScript.adminShell([
-            "rm -rf \(q(Self.driverInstallPath))",
-            "killall coreaudiod",
-        ]) else {
-            showAlert(title: "Uninstall Failed",
-                     message: "The uninstall command could not be built. This is a defect, not "
-                            + "something to retry.")
-            return
-        }
-        let script = NSAppleScript(source: source)
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
+    private var driverInstaller: DriverInstaller {
+        DriverInstaller(
+            runAsRoot: { source in
+                var error: NSDictionary?
+                NSAppleScript(source: source)?.executeAndReturnError(&error)
+                return error.map { "\($0[NSAppleScript.errorMessage] ?? "Unknown error")" }
+            },
+            setLaunchAtLogin: { self.setLaunchAtLogin($0) },
+            registerDaemon: { self.registerDaemon(completion: $0) },
+            unregisterDaemon: { self.unregisterDaemon() },
+            say: { self.showAlert(title: $0, message: $1) },
+            refresh: { replaced in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    self.checkDriverStatus(replaced: replaced)
+                }
+            })
+    }
 
-        if let error = error {
-            showAlert(title: "Uninstall Failed",
-                     message: "Could not remove the AES67 driver: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.checkDriverStatus()
-        }
+    /// The version and build of the installed driver, not those of this app.
+    var installedDriverVersion: String? {
+        Self.driverVersion(at: Self.driverInstallPath)
     }
 
     // MARK: - Launch at Login

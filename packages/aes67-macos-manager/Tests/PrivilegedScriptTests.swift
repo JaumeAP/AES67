@@ -188,6 +188,7 @@ func runUninstallPlanTests() {
     check(withApps.contains { $0.contains("/Applications/AES67Controller.app") },
           "both of them")
     check(withApps.last?.contains("killall coreaudiod") == true, "Core Audio still last")
+    check(plain.last == PrivilegedScript.restartCoreAudio, "no Core Audio running is not a failure")
 
     // Every path is quoted, and the whole thing survives the trip through
     // AppleScript.

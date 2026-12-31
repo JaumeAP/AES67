@@ -73,6 +73,7 @@ if [ "$COMPILE" -eq 1 ]; then
       Models/NmosResources.swift \
       Models/SessionList.swift \
       Models/DriverVersion.swift \
+      Models/DriverInstaller.swift \
       Models/SDPLines.swift \
       Models/SDPClock.swift \
       Models/SDPImport.swift \

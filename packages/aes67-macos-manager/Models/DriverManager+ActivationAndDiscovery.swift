@@ -59,7 +59,7 @@ extension DriverManager {
             "/bin/cp \(q(staged.path)) \(q(Self.activationPath))",
             "chown root:wheel \(q(Self.activationPath))",
             "chmod 644 \(q(Self.activationPath))",
-            "killall coreaudiod",
+            PrivilegedScript.restartCoreAudio,
         ]) else {
             showAlert(title: active ? "Activate Failed" : "Deactivate Failed",
                      message: "The command could not be built. This is a defect, not something "
@@ -130,7 +130,7 @@ extension DriverManager {
             "/bin/cp \(q(staged.path)) \(q(Self.discoveryPath))",
             "chown root:wheel \(q(Self.discoveryPath))",
             "chmod 644 \(q(Self.discoveryPath))",
-            "killall coreaudiod",
+            PrivilegedScript.restartCoreAudio,
         ]) else {
             showAlert(title: "Discovery Setting Failed",
                       message: "The command could not be built. This is a defect, not something "
