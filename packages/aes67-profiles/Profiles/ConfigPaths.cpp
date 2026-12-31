@@ -59,12 +59,11 @@ bool isNonRegularEntry(const std::string& path) {
            !std::filesystem::is_regular_file(path, ec);
 }
 
-std::string findExistingOrNonRegularConfig(const char* envVar, const std::string& fileName,
-                                           bool systemBeforeHome) {
-    const std::string existing = findExistingConfig(envVar, fileName, systemBeforeHome);
-    if (!existing.empty()) return existing;
+std::string findExistingEntry(const char* envVar, const std::string& fileName,
+                              bool systemBeforeHome) {
     for (const auto& path : configSearchPaths(envVar, fileName, systemBeforeHome)) {
-        if (isNonRegularEntry(path)) return path;
+        struct stat st;
+        if (lstat(path.c_str(), &st) == 0) return path;
     }
     return "";
 }

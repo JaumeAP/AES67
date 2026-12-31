@@ -46,12 +46,15 @@ std::string findExistingConfig(const char* envVar, const std::string& fileName,
 /// a symlink whose target is missing. A missing path is not such an entry.
 bool isNonRegularEntry(const std::string& path);
 
-/// `findExistingConfig`, and when that finds nothing, the first path from
-/// `configSearchPaths` that holds a non-regular entry, or "" when none does.
-/// For a reader that must treat such an entry as its file, and not fall back
-/// to its defaults because the entry cannot be read as one.
-std::string findExistingOrNonRegularConfig(const char* envVar, const std::string& fileName,
-                                           bool systemBeforeHome = false);
+/// The first path from `configSearchPaths` that holds anything, a regular file
+/// or not, or "" when none does. For a reader that must treat such an entry as
+/// its file, and neither fall back to its defaults nor read a later file
+/// because the entry cannot be read as one.
+///
+/// A path that cannot be looked at (no permission on its folder) is passed
+/// over: a home that coreaudiod may not enter must not hide the system file.
+std::string findExistingEntry(const char* envVar, const std::string& fileName,
+                              bool systemBeforeHome = false);
 
 /// The first path from `configSearchPaths` this process could actually write
 /// to, or the first path in that order when none of them is.

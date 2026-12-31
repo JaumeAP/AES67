@@ -15,11 +15,11 @@
 
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using AES67::PTPMasterSettings;
@@ -33,20 +33,35 @@ namespace {
 /// the only seam the manager offers: its constructor resolves the path itself
 /// rather than taking one. Which makes the variable a testing seam by
 /// accident, and a deployment one on purpose.
+///
+/// The file has a folder to itself, which goes with all that a test left in it.
 struct TempConfig {
+    std::filesystem::path folder;
     std::string path;
 
     explicit TempConfig(const std::string& contents)
-        : path(std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp")
-             + "/aes67-ptp-master-test.json") {
-        std::ofstream out(path);
-        out << contents;
-        out.close();
+        : folder(std::filesystem::temp_directory_path() / ("aes67-ptp-master-" + std::to_string(getpid())))
+        , path((folder / "ptp_master.json").string()) {
+        std::filesystem::create_directories(folder);
+        std::ofstream(path) << contents;
         setenv("AES67_PTP_MASTER_CONFIG_PATH", path.c_str(), 1);
     }
     ~TempConfig() {
         unsetenv("AES67_PTP_MASTER_CONFIG_PATH");
-        std::remove(path.c_str());
+        std::error_code ec;
+        std::filesystem::remove_all(folder, ec);
+    }
+};
+
+/// HOME is this folder for as long as this lives.
+struct TempHome {
+    const char* const before = std::getenv("HOME");
+    const std::string saved = before ? before : "";
+
+    explicit TempHome(const std::filesystem::path& folder) { setenv("HOME", folder.c_str(), 1); }
+    ~TempHome() {
+        if (before) setenv("HOME", saved.c_str(), 1);
+        else unsetenv("HOME");
     }
 };
 
@@ -91,8 +106,7 @@ TEST_CASE("The defaults turn the PTP clock on and master capability off") {
 }
 
 TEST_CASE("The environment override wins over the installed locations") {
-    // getConfigSearchPaths() is private, so the order is checked through what
-    // the manager actually resolves to rather than by reading the list.
+    // The order is checked through what the manager actually resolves to.
     // AES67_PTP_MASTER_CONFIG_PATH is first in that order, which is what makes
     // it usable both for tests and for a deployment that keeps its config
     // somewhere else.
@@ -172,15 +186,13 @@ TEST_CASE("An existing file that cannot be read turns the PTP clock off") {
 namespace {
 
 /// What the settings path holds in a test that is not a file.
-enum class Entry { EmptyDirectory, DanglingLink, LinkToDirectory };
+enum class Entry { Directory, DanglingLink, LinkToDirectory, Fifo };
 
 /// Replaces the file that TempConfig wrote with the entry asked for.
 void makeEntry(const std::string& path, Entry kind) {
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    std::filesystem::remove(path + ".missing-target", ec);   // left by an earlier run
+    std::filesystem::remove(path);
     switch (kind) {
-    case Entry::EmptyDirectory:
+    case Entry::Directory:
         std::filesystem::create_directory(path);
         break;
     case Entry::DanglingLink:
@@ -190,109 +202,50 @@ void makeEntry(const std::string& path, Entry kind) {
         std::filesystem::create_directory(path + ".target");
         std::filesystem::create_symlink(path + ".target", path);
         break;
+    case Entry::Fifo:
+        REQUIRE(mkfifo(path.c_str(), 0600) == 0);
+        break;
     }
-}
-
-/// Removes what makeEntry made, whatever the test left of it.
-void removeEntry(const std::string& path) {
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    std::filesystem::remove(path + ".target", ec);
-    std::filesystem::remove(path + ".missing-target", ec);   // a write through the link creates it
-    std::filesystem::remove(path + ".tmp", ec);
 }
 
 }  // namespace
 
-TEST_CASE("A directory at the settings path turns the PTP clock off") {
-    TempConfig cfg("");
-    makeEntry(cfg.path, Entry::EmptyDirectory);
+TEST_CASE("What is no file at the settings path turns the PTP clock off, and is not saved over") {
+    for (const Entry kind : {Entry::Directory, Entry::DanglingLink, Entry::LinkToDirectory, Entry::Fifo}) {
+        CAPTURE(static_cast<int>(kind));
+        TempConfig cfg("");
+        makeEntry(cfg.path, kind);
+        const auto before = std::filesystem::symlink_status(cfg.path).type();
 
-    PTPMasterSettingsManager manager;
-    CHECK(manager.load().ptpEnabled == false);
-    removeEntry(cfg.path);
-}
-
-TEST_CASE("Saving does not replace a symlink to a directory") {
-    TempConfig cfg("");
-    makeEntry(cfg.path, Entry::LinkToDirectory);
-
-    PTPMasterSettingsManager manager;
-    CHECK_FALSE(manager.save(PTPMasterSettings{}));
-    CHECK(std::filesystem::is_symlink(cfg.path));
-    removeEntry(cfg.path);
-}
-
-TEST_CASE("A failed write beside a dangling link leaves the link where it was") {
-    TempConfig cfg("");
-    makeEntry(cfg.path, Entry::DanglingLink);
-    std::filesystem::create_directory(cfg.path + ".tmp");   // the file cannot be opened
-
-    PTPMasterSettingsManager manager;
-    CHECK_FALSE(manager.save(PTPMasterSettings{}));
-    CHECK(std::filesystem::is_symlink(cfg.path));
-    removeEntry(cfg.path);
-}
-
-TEST_CASE("Saving replaces a dangling symlink at the settings path") {
-    TempConfig cfg("");
-    makeEntry(cfg.path, Entry::DanglingLink);
-
-    PTPMasterSettingsManager manager;
-    PTPMasterSettings settings;
-    settings.ptpEnabled = false;
-    CHECK(manager.save(settings));
-    CHECK(std::filesystem::is_regular_file(cfg.path));
-    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
-    removeEntry(cfg.path);
-}
-
-TEST_CASE("Saving does not replace a directory that holds something") {
-    TempConfig cfg("");
-    makeEntry(cfg.path, Entry::EmptyDirectory);
-    std::ofstream(cfg.path + "/keep") << "x";
-
-    PTPMasterSettingsManager manager;
-    PTPMasterSettings settings;
-    CHECK_FALSE(manager.save(settings));
-    CHECK(std::filesystem::is_directory(cfg.path));
-    std::filesystem::remove_all(cfg.path);
-}
-
-TEST_CASE("A directory on the home search path turns the PTP clock off when no file exists") {
-    // The system path is searched too: when a settings file is there, this case
-    // would read that one instead, so it is skipped.
-    const std::string systemFile = "/Library/Application Support/AES67Driver/ptp_master.json";
-    std::error_code ec;
-    if (std::filesystem::exists(systemFile, ec)) {
-        MESSAGE("skipped: a settings file exists at the system path");
-        return;
+        PTPMasterSettingsManager manager;
+        CHECK(manager.getConfigPath() == cfg.path);
+        CHECK_FALSE(manager.load().ptpEnabled);
+        CHECK_FALSE(manager.save(PTPMasterSettings{}));
+        CHECK(std::filesystem::symlink_status(cfg.path).type() == before);
+        CHECK_FALSE(std::filesystem::exists(cfg.path + ".missing-target"));   // nor written through
     }
-    const std::string base = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp")
-                             + "/aes67-ptp-home-test";
-    std::filesystem::remove_all(base);
-    std::filesystem::create_directories(
-        base + "/Library/Application Support/AES67Driver/ptp_master.json");
-
-    const char* savedHome = std::getenv("HOME");
-    const std::string home = savedHome ? savedHome : "";
-    setenv("HOME", base.c_str(), 1);
-    setenv("AES67_PTP_MASTER_CONFIG_PATH", (base + "/missing/ptp_master.json").c_str(), 1);
-
-    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
-
-    unsetenv("AES67_PTP_MASTER_CONFIG_PATH");
-    setenv("HOME", home.c_str(), 1);
-    std::filesystem::remove_all(base);
 }
 
-TEST_CASE("A dangling symlink at the settings path turns the PTP clock off") {
+TEST_CASE("The first entry on the search path decides, though a later one is a file") {
     TempConfig cfg("");
-    makeEntry(cfg.path, Entry::DanglingLink);
+    const std::filesystem::path inHome =
+        cfg.folder / "Library/Application Support/AES67Driver/ptp_master.json";
+    std::filesystem::create_directories(inHome.parent_path());
+    std::ofstream(inHome) << R"({ "ptpEnabled": true })";
+    const TempHome home(cfg.folder);
 
-    PTPMasterSettingsManager manager;
-    CHECK(manager.load().ptpEnabled == false);
-    removeEntry(cfg.path);
+    std::filesystem::remove(cfg.path);
+    CHECK(PTPMasterSettingsManager().getConfigPath() == inHome.string());   // the override is missing
+    CHECK(PTPMasterSettingsManager().load().ptpEnabled);
+
+    std::filesystem::create_directory(cfg.path);
+    CHECK_FALSE(PTPMasterSettingsManager().load().ptpEnabled);
+
+    // The same one step further on: under HOME, before the system's.
+    std::filesystem::remove(cfg.path);
+    std::filesystem::remove(inHome);
+    std::filesystem::create_directory(inHome);
+    CHECK_FALSE(PTPMasterSettingsManager().load().ptpEnabled);
 }
 
 TEST_CASE("Saving and loading round-trips every field") {
