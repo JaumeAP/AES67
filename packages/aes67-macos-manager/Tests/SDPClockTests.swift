@@ -23,7 +23,19 @@ func runSDPClockTests() {
           "clock-domain of the session")
     check(domain(head + audio + "a=clock-domain:PTPv2\r\n") == 0,
           "clock-domain without a domain")
-    check(domain(head + audio + "a=ptp-domain:7\r\n") == 7, "ptp-domain")
+
+    // The cases the driver reads too.
+    let shared = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../aes67-core/Tests/fixtures/sdp-clock-domain.txt")
+        .standardized
+    let cases = ((try? String(contentsOf: shared, encoding: .utf8)) ?? "")
+        .split(separator: "\n").filter { !$0.hasPrefix("#") }
+    check(!cases.isEmpty, "the shared clock domain cases are read")
+    for line in cases {
+        let fields = line.split(separator: "|").map(String.init)
+        let sdp = head + audio + fields.dropFirst().map { $0 + "\r\n" }.joined()
+        check(domain(sdp) == Int(fields[0]), "shared case \(line)")
+    }
 
     // The two forms of RFC 7273.
     check(domain(head + audio + clock + ":5\r\n") == 5, "ts-refclk, bare domain")

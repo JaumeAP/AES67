@@ -142,6 +142,9 @@ if(AES67_CORE_TESTS)
     # against the daemon's is worth more than a string literal.
     target_compile_definitions(TestInteropSDP PRIVATE
         AES67_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/fixtures")
+    # The Manager reads the same clock domain cases.
+    target_compile_definitions(TestSDPStandards PRIVATE
+        AES67_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Tests/fixtures")
 
     # The parsers, fed what nobody wrote a test for: Tests/fuzz/FuzzParsers.cpp.
     # Not a CTest test -- the gate runs it under AES67_ANALYSE=1, in the

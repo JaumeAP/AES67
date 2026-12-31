@@ -158,6 +158,26 @@ TEST_CASE("One Not Loaded Is Tried Again When What Was In Its Way Changes") {
     CHECK(entriesOf(file).size() == 2);
 }
 
+TEST_CASE("One Not Loaded Is Tried Again When A Mapping Frees Its Channels") {
+    const ConfigFile file("moved");
+    const PersistedStreamConfig first = saved("First", 0);
+    const PersistedStreamConfig overlapping = saved("Overlapping", 0);
+    file.write(StreamConfigManager::toJSON({first, overlapping}));
+
+    ManagerFixture mac;
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
+    REQUIRE(mac.manager.getStreamCount() == 1);
+
+    // The same channels: nothing is free.
+    REQUIRE(mac.manager.updateMapping(first.mapping.streamID, createTestMapping(2, 0)));
+    CHECK_FALSE(mac.manager.hasStream(overlapping.mapping.streamID));
+
+    REQUIRE(mac.manager.updateMapping(first.mapping.streamID, createTestMapping(2, 4)));
+    CHECK(mac.manager.hasStream(overlapping.mapping.streamID));
+    CHECK(mac.manager.getUnloadedStreams().empty());
+    CHECK(entriesOf(file).size() == 2);
+}
+
 TEST_CASE("Starting And Stopping The Audio Says Which Streams Changed") {
     const ConfigFile file("states");
     file.write(StreamConfigManager::toJSON({}));

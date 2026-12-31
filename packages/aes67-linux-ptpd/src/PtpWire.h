@@ -84,12 +84,10 @@ struct PortContext {
 /// (ptpIsForMasterOf) and not of its own clock.
 bool isForPort(const PTPHeader& header, const PortContext& port);
 
-/// What this port announces, and what another one did, as the dataset that the
-/// shared comparison reads (NetworkEngine/PTP/PTPForeignMasterTable.h). The
-/// message must have passed ptpCheckMessage(), and when it was received is for
-/// the caller to fill in.
+/// What this port announces, as the dataset that the shared comparison reads
+/// (NetworkEngine/PTP/PTPForeignMasterTable.h). What another one announced is
+/// read by ptpParseAnnounce().
 PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& dataset);
-PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header);
 
 /// The requesting port identity of a Delay_Req is its source port identity,
 /// so ptpParseHeader is all a Delay_Resp needs. These four return the number of

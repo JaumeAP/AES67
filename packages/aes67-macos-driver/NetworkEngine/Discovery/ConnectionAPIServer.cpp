@@ -256,16 +256,6 @@ private:
     /// staged, so one is copied into the other rather than merged.
     void syncResources() const;
 
-    /// Keeps what each scheduled activation promised. Called after each request.
-    void notePromises() const;
-
-    /// The state being activated: what a scheduled activation promised, or else
-    /// what is staged. ConnectionApi forgets that one is waiting before it calls
-    /// back with it, and `staged` may have been patched since.
-    Ravenna::ConnectionState activating(const std::string& id,
-                                        const Ravenna::ConnectionState& staged,
-                                        bool stillWaiting) const;
-
     ConnectionSenderLister senders_;
     ConnectionReceiverLister receivers_;
     ConnectionReceiverPatcher patcher_;
@@ -292,8 +282,6 @@ private:
     /// it did not is left with whatever a controller staged on it.
     mutable std::map<std::string, ConnectionSender> seededSenders_;
     mutable std::map<std::string, ConnectionReceiver> seededReceivers_;
-    /// By resource id: what a scheduled activation that waits is to make active.
-    mutable std::map<std::string, Ravenna::ConnectionState> promised_;
 };
 
 namespace {
@@ -338,16 +326,13 @@ void ConnectionAPIServer::Impl::wireApi() {
     // already worked out which one -- the controller's overrides followed into
     // the SDP -- so what reaches the driver is the stream it is to take.
     api_.onReceiverActivation([this](const std::string& id, const std::string& sdp,
-                                     bool masterEnable, std::string& error) {
+                                     bool masterEnable, const Ravenna::ConnectionState& state,
+                                     std::string& error) {
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
-        if (const auto receiver = api_.receiver(id)) {
-            const Ravenna::ConnectionState state =
-                activating(id, receiver->staged, receiver->pending.waiting);
-            if (!state.senderId.empty()) patch.senderId = state.senderId;
-            legOntoPatch(state.transportParams, /*forSender=*/false, patch);
-        }
+        if (!state.senderId.empty()) patch.senderId = state.senderId;
+        legOntoPatch(state.transportParams, /*forSender=*/false, patch);
         if (!this->patch(id, patch)) {
             error = "the driver would not take it";
             return false;
@@ -358,7 +343,8 @@ void ConnectionAPIServer::Impl::wireApi() {
     // A sender is re-addressed the same way: its transport file describes
     // where it transmits, and the API has already moved it.
     api_.onSenderActivation([this](const std::string& id, const std::string& sdp,
-                                   bool masterEnable, std::string& error) {
+                                   bool masterEnable, const Ravenna::ConnectionState& state,
+                                   std::string& error) {
         if (!hasSenderPatcher()) {
             error = "this driver's senders cannot be re-addressed";
             return false;
@@ -366,36 +352,13 @@ void ConnectionAPIServer::Impl::wireApi() {
         ConnectionPatch patch;
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
-        if (const auto sender = api_.sender(id)) {
-            legOntoPatch(activating(id, sender->staged, sender->pending.waiting).transportParams,
-                         /*forSender=*/true, patch);
-        }
+        legOntoPatch(state.transportParams, /*forSender=*/true, patch);
         if (!patchSender(id, patch)) {
             error = "the driver would not take it";
             return false;
         }
         return true;
     });
-}
-
-Ravenna::ConnectionState ConnectionAPIServer::Impl::activating(
-    const std::string& id, const Ravenna::ConnectionState& staged, bool stillWaiting) const {
-    const auto found = promised_.find(id);
-    if (found == promised_.end() || stillWaiting) return staged;
-    Ravenna::ConnectionState state = std::move(found->second);
-    promised_.erase(found);
-    return state;
-}
-
-void ConnectionAPIServer::Impl::notePromises() const {
-    for (const std::string& id : api_.senderIds()) {
-        const auto sender = api_.sender(id);
-        if (sender && sender->pending.waiting) promised_[id] = sender->pending.state;
-    }
-    for (const std::string& id : api_.receiverIds()) {
-        const auto receiver = api_.receiver(id);
-        if (receiver && receiver->pending.waiting) promised_[id] = receiver->pending.state;
-    }
 }
 
 void ConnectionAPIServer::Impl::syncResources() const {
@@ -409,7 +372,6 @@ void ConnectionAPIServer::Impl::syncResources() const {
         presentSenders[sender.id] = sender;
         const auto known = seededSenders_.find(sender.id);
         if (known != seededSenders_.end() && known->second == sender) continue;
-        promised_.erase(sender.id);   // what is seeded anew waits for nothing
 
         Ravenna::ConnectionSender fresh;
         fresh.id = sender.id;
@@ -428,7 +390,6 @@ void ConnectionAPIServer::Impl::syncResources() const {
         presentReceivers[receiver.id] = receiver;
         const auto known = seededReceivers_.find(receiver.id);
         if (known != seededReceivers_.end() && known->second == receiver) continue;
-        promised_.erase(receiver.id);
 
         Ravenna::ConnectionReceiver fresh;
         fresh.id = receiver.id;
@@ -458,12 +419,10 @@ void ConnectionAPIServer::Impl::syncResources() const {
     for (const auto& [id, sender] : seededSenders_) {
         if (presentSenders.count(id) != 0) continue;
         api_.removeSender(id);
-        promised_.erase(id);
     }
     for (const auto& [id, receiver] : seededReceivers_) {
         if (presentReceivers.count(id) != 0) continue;
         api_.removeReceiver(id);
-        promised_.erase(id);
     }
     seededSenders_ = std::move(presentSenders);
     seededReceivers_ = std::move(presentReceivers);
@@ -512,7 +471,6 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
     std::lock_guard<std::mutex> held(apiMutex_);
     syncResources();
     const Ravenna::ApiResponse answer = api_.handle(method, path, body);
-    notePromises();
     return {answer.status, answer.contentType, answer.body};
 }
 

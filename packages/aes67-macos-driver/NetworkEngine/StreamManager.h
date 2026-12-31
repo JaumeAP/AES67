@@ -200,8 +200,10 @@ public:
 
     /// Removes a stream, from the settings file too. That goes for one of
     /// getUnloadedStreams() as well. When both have the id, for the one that is
-    /// loaded.
-    bool removeStream(const StreamID& id);
+    /// loaded. What it held goes to the saved streams that wait for it, unless
+    /// it is removed UntilRestarted: a sender a controller stopped.
+    enum class Removal { ForGood, UntilRestarted };
+    bool removeStream(const StreamID& id, Removal removal = Removal::ForGood);
 
     // Remove all streams
     void removeAllStreams();
@@ -527,7 +529,8 @@ private:
 
     /// Loads the saved streams that were not loaded and can be now. After what
     /// was in their way may have changed: the sample rate, the profile, or a
-    /// stream that had channels or a clock. NOT with streamsMutex_ held.
+    /// stream that had channels or a clock, by going or by moving. NOT with
+    /// streamsMutex_ held.
     void retryUnloaded();
 
     /// Logs why a stream was not added and hands it on.

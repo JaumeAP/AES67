@@ -376,9 +376,9 @@ yet leaves the one before running, with two descriptors and four threads.
 **Suggested fix:** after a while without a stream, stop a clock that is not
 master capable. One that is may have other devices following it.
 
-### The election and the parsing of an Announce are written per port
+### The election is written per port
 
-**Where:** `Grandmaster::elect` and `parseAnnounce`
+**Where:** `Grandmaster::elect`
 (`packages/aes67-linux-ptpd/src`), `PTPMaster::evaluateBMCA` and
 `PTPMaster::handleForeignAnnounce`, and `PTPSlave::handleAnnounce`
 (`packages/aes67-macos-driver/NetworkEngine/PTP`).
@@ -386,15 +386,13 @@ master capable. One that is may have other devices following it.
 **What happens:** the table of foreign masters and the comparison are shared,
 and what is done with them is not. Both masters listen, wait a little for a
 better one's second Announce and take over by the same rules, with the same
-constants, written twice. Three functions fill the same struct from the octets
-of an Announce. They agree today, and a change to one leaves the other behind.
-They are not quite alike: the Linux port also gives way to any master while its
-Syncs are not sent or not stamped.
+constants, written twice. They agree today, and a change to one leaves the other
+behind. They are not quite alike: the Linux port also gives way to any master
+while its Syncs are not sent or not stamped.
 
-**Suggested fix:** a `ptpParseAnnounce` in `aes67-core`, beside
-`ptpCheckMessage`, and one pure function beside the table, given the role, how
-long the port has listened, its dataset and whether it can be followed, that
-answers what it should be.
+**Suggested fix:** one pure function beside the table, given the role, how long
+the port has listened, its dataset and whether it can be followed, that answers
+what it should be.
 
 ### The Linux grandmaster port does five things in one class
 

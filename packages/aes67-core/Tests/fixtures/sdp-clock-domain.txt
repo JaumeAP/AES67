@@ -1,0 +1,18 @@
+# The PTP domain of a description, read by the driver (TestSDPStandards.cpp)
+# and by the Manager (SDPClockTests.swift).
+# <domain>|<attribute line of the audio media>[|<attribute line>...]
+5|a=clock-domain:PTPv2 5
+127|a=clock-domain:PTPv2  127
+0|a=clock-domain:PTPv1 5
+0|a=clock-domain:local 5
+0|a=clock-domain:PTPv2
+0|a=clock-domain:PTPv2 256
+0|a=clock-domain:PTPv2 +5
+0|a=clock-domain:PTPv2 5 6
+0|a=clock-domain:PTPv2=5
+0|a=ptp-domain:7
+6|a=clock-domain:PTPv2 5|a=clock-domain:PTPv2 6
+0|a=clock-domain:PTPv2 5|a=clock-domain:PTPv1 6
+0|a=clock-domain:PTPv2 5|a=clock-domain
+3|a=ts-refclk:ptp=IEEE1588-2008:AA-AA-AA-FF-FE-AA-AA-AA:3|a=clock-domain:PTPv2 5
+5|a=ts-refclk:ptp=IEEE1588-2008:traceable|a=clock-domain:PTPv2 5

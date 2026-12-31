@@ -407,7 +407,7 @@ StreamID StreamManager::importSDPURL(const std::string& url, std::string* errorO
     return addStream(*sdpSession, errorOut);
 }
 
-bool StreamManager::removeStream(const StreamID& id) {
+bool StreamManager::removeStream(const StreamID& id, Removal removal) {
     std::unique_lock<std::mutex> lock(streamsMutex_);
 
     auto it = streams_.find(id);
@@ -442,8 +442,9 @@ bool StreamManager::removeStream(const StreamID& id) {
     lock.unlock();   // see addNew: callbacks and disk go outside the lock
 
     notifyStreamRemoved(info);
-    // Its channels and its clock are no longer in the way of a saved one.
-    retryUnloaded();
+    // Its channels and its clock are no longer in the way of a saved one,
+    // unless it is coming back for them.
+    if (removal == Removal::ForGood) retryUnloaded();
     autoSaveIfEnabled();
 
     return true;
@@ -656,6 +657,8 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     completeMapping.streamName = managed.mapping.streamName;
     completeMapping.streamChannelCount = managed.sdp.numChannels;
 
+    const std::vector<int> held = managed.mapping.deviceChannels();
+
     // Whatever refuses it does so before anything has changed.
     if (!mappingFitsDevice(completeMapping, managed.sdp.numChannels) ||
         !mapper_.updateMapping(completeMapping)) {
@@ -674,6 +677,12 @@ bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newM
     lock.unlock();   // see addNew
 
     notifyStreamStatusChanged(changed);
+    // Only for channels it let go: a retry also hands out what a stopped
+    // sender is to come back to.
+    const bool freed = std::any_of(held.begin(), held.end(), [&](int channel) {
+        return !completeMapping.containsDeviceChannel(channel);
+    });
+    if (freed) retryUnloaded();
     autoSaveIfEnabled();
 
     return true;

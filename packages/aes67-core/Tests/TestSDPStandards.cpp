@@ -13,7 +13,9 @@
 #include "doctest.h"
 
 #include <cstdint>
+#include <fstream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -620,6 +622,27 @@ TEST_CASE("A clock domain is read where no reference clock states one") {
     CHECK(domainOf("a=clock-domain:PTPv2\r\n") == 0);
     CHECK(domainOf("a=clock-domain:PTPv2 256\r\n") == 0);
     CHECK(domainOf("a=clock-domain:local 5\r\n") == 0);
+}
+
+TEST_CASE("The domain of each case the Manager reads too") {
+    std::ifstream file(AES67_FIXTURE_DIR "/sdp-clock-domain.txt");
+    std::string line;
+    int cases = 0;
+    while (std::getline(file, line)) {
+        if (line.empty() || line.front() == '#') continue;
+        std::istringstream fields(line);
+        std::string expected;
+        std::string attribute;
+        std::string sdp = kSessionHead + kAudio;
+        std::getline(fields, expected, '|');
+        while (std::getline(fields, attribute, '|')) sdp += attribute + "\r\n";
+        CAPTURE(line);
+        const auto read = SDPParser::parseString(sdp);
+        REQUIRE(read.has_value());
+        CHECK(read->ptpDomain == std::stoi(expected));
+        ++cases;
+    }
+    CHECK(cases > 0);
 }
 
 TEST_CASE("The source filter of an IPv6 session says IP6") {

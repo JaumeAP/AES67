@@ -850,7 +850,8 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
             stopped.sourcePort = streamManager_->getSourcePort(match->first).value_or(0);
             stoppedSenders_[senderId] = stopped;
         }
-        return streamManager_->removeStream(match->first);
+        return streamManager_->removeStream(match->first,
+                                            StreamManager::Removal::UntilRestarted);
     }
 
     // Where it should transmit now. A transport file is a description of the

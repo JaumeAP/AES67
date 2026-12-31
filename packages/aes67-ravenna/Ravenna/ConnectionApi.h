@@ -140,9 +140,13 @@ public:
     /// given and whether it is enabled. This is where the host maps the
     /// stream's channels onto device channels -- aes67-core's
     /// StreamChannelMapper -- and where it joins or leaves the group.
+    ///
+    /// `state` is the one being activated, as it was staged or promised: its
+    /// transport parameters are the ones a controller fixed, "auto" unresolved.
     using ReceiverActivation =
         std::function<bool(const std::string& receiverId, const std::string& sdp,
-                           bool masterEnable, std::string& error)>;
+                           bool masterEnable, const ConnectionState& state,
+                           std::string& error)>;
 
     /// Called when a sender's staged state is activated. The SDP is the one
     /// the sender now describes itself with, destination and port already
@@ -152,10 +156,11 @@ public:
     /// Senders had no equivalent of the callback above, and a device whose
     /// only configurable end is the source -- gear with no control protocol
     /// of its own is patched by moving the sender, not the receiver -- had
-    /// nowhere to be told that a controller had moved it.
+    /// nowhere to be told that a controller had moved it. `state` is as above.
     using SenderActivation =
         std::function<bool(const std::string& senderId, const std::string& sdp,
-                           bool masterEnable, std::string& error)>;
+                           bool masterEnable, const ConnectionState& state,
+                           std::string& error)>;
 
     void addSender(const ConnectionSender& sender);
     void addReceiver(const ConnectionReceiver& receiver);
@@ -223,12 +228,12 @@ private:
     //
     // Recursive, not a plain mutex: activateSender/activateReceiver, called
     // from inside handle() with this already held, invoke the
-    // onSenderActivation_/onActivation_ callbacks a host registers, and the
-    // driver's own callback (ConnectionAPIServer.cpp) reads the resource back
-    // with sender(id)/receiver(id) -- the same public, locking accessors --
-    // before it returns. A plain mutex deadlocks the request thread against
-    // itself the moment a host does that; found as a real hang
-    // (TestConnectionAPI timed out) rather than reasoned out in advance.
+    // onSenderActivation_/onActivation_ callbacks a host registers, and a
+    // callback may read the resource back with sender(id)/receiver(id) -- the
+    // same public, locking accessors -- before it returns. A plain mutex
+    // deadlocks the request thread against itself the moment a host does that;
+    // found as a real hang (TestConnectionAPI timed out) rather than reasoned
+    // out in advance.
     mutable std::recursive_mutex resourcesMutex_;
     std::map<std::string, ConnectionSender> senders_;
     std::map<std::string, ConnectionReceiver> receivers_;

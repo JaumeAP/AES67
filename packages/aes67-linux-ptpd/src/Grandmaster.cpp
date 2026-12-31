@@ -181,7 +181,7 @@ void Grandmaster::giveWayTo(const PTPAnnounceData& better) {
 }
 
 void Grandmaster::hear(const PTPHeader& header, const uint8_t* message, TimePoint now) {
-    PTPAnnounceData announce = parseAnnounce(message, header);
+    PTPAnnounceData announce = ptpParseAnnounce(header, message);
     // Ourselves, relayed by a boundary clock.
     if (announce.grandmasterId() == port_.clockIdentity) return;
     announce.lastReceived = now;

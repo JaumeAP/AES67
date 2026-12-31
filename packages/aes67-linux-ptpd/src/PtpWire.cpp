@@ -17,10 +17,6 @@ void put32(uint8_t* p, uint32_t v) {
     p[3] = static_cast<uint8_t>(v & 0xFF);
 }
 
-uint16_t get16(const uint8_t* p) {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
 /// sec 5.3.3: six octets of seconds and four of nanoseconds, both unsigned
 /// and both big-endian.
 void putTimestamp(uint8_t* p, uint64_t timeNs) {
@@ -75,23 +71,6 @@ PTPAnnounceData announceDataOf(const PortContext& port, const AnnounceDataset& d
     data.dataset.stepsRemoved = dataset.stepsRemoved;
     data.timeSource = dataset.timeSource;
     return data;
-}
-
-PTPAnnounceData parseAnnounce(const uint8_t* data, const PTPHeader& header) {
-    PTPAnnounceData announce{};
-    announce.setSourcePort(header.sourcePortIdentity);
-    announce.dataset.priority1 = data[47];
-    announce.dataset.clockClass = data[48];
-    announce.dataset.clockAccuracy = data[49];
-    announce.dataset.offsetScaledLogVariance = get16(data + 50);
-    announce.dataset.priority2 = data[52];
-    PTPClockIdentity grandmaster;
-    std::memcpy(grandmaster.id.data(), data + 53, 8);
-    announce.setGrandmasterId(grandmaster);
-    announce.dataset.stepsRemoved = get16(data + 61);
-    announce.timeSource = data[63];
-    announce.logAnnounceInterval = header.logMessageInterval;
-    return announce;
 }
 
 size_t buildAnnounce(uint8_t* out, size_t capacity, const PortContext& port,

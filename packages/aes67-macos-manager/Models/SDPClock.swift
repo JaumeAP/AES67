@@ -22,11 +22,24 @@ enum SDPClock {
         let referenceClock = (ofMedia.isEmpty ? referenceClocks(of: lines.session) : ofMedia)
             .filter { $0.hasPrefix("ts-refclk:ptp=") }
             .compactMap(lastNumber).last
+        // The last line says it, whether or not it can be read, as in the
+        // driver (SDPParser.cpp). Both sides read the same cases:
+        // aes67-core/Tests/fixtures/sdp-clock-domain.txt.
         let clockDomain = attributes(of: lines.session + lines.audio)
-            .filter { !$0.hasPrefix("ts-refclk:")
-                && ($0.hasPrefix("clock-domain:") || $0.contains("ptp-domain")) }
-            .compactMap(lastNumber).last
+            .map { $0.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false) }
+            .last { $0.first == "clock-domain" }
+            .flatMap(ravennaDomain)
         return referenceClock ?? clockDomain ?? 0
+    }
+
+    /// The domain of the parts of `clock-domain:PTPv2 <n>`, and of no other
+    /// protocol or form.
+    private static func ravennaDomain(of parts: [Substring]) -> Int? {
+        guard parts.count == 2 else { return nil }
+        let fields = parts[1].split(whereSeparator: \.isWhitespace)
+        guard fields.count == 2, fields[0] == "PTPv2",
+              fields[1].allSatisfy({ "0"..."9" ~= $0 }) else { return nil }
+        return UInt8(fields[1]).map(Int.init)
     }
 
     private static func attributes(of lines: [String]) -> [Substring] {
@@ -37,9 +50,8 @@ enum SDPClock {
         attributes(of: lines).filter { $0.hasPrefix("ts-refclk:") }
     }
 
-    /// The last field of an attribute as a domain, which is one octet
-    /// (IEEE 1588). The last and not the first number: the 2 of
-    /// `clock-domain:PTPv2 5` is the version of the protocol.
+    /// The last field of a reference clock as a domain, which is one octet
+    /// (IEEE 1588). The last and not the first number: a gmid comes before it.
     private static func lastNumber(of attribute: Substring) -> Int? {
         let fields = attribute.split(whereSeparator: { $0 == ":" || $0 == "=" || $0.isWhitespace })
         return fields.last.flatMap { UInt8($0) }.map(Int.init)
