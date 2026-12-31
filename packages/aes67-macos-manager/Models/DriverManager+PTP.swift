@@ -184,18 +184,26 @@ extension DriverManager {
     /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
     /// means on; a file that cannot be read means off; otherwise the first
     /// "ptpEnabled": true or false in its text, and on when there is none.
-    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool) -> Bool {
-        guard fileExists else { return Self.ptpEnabledDefault }
+    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool, unnamedDefault: Bool) -> Bool {
+        guard fileExists else { return unnamedDefault }
         guard let data else { return false }
         let text = String(decoding: data, as: UTF8.self)
         guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return Self.ptpEnabledDefault }
+              let range = Range(match.range(at: 1), in: text) else { return unnamedDefault }
         return text[range] == "true"
+    }
+
+    /// Whether PTP is on when the settings file does not name it: on, except
+    /// for a profile that fixes this Mac as master, as the driver decides in
+    /// withPTPEnabledDefault (PTPMasterSettings.h).
+    var ptpEnabledUnlessNamed: Bool {
+        Self.ptpEnabledDefault && activeCompatibilityProfile.ptpRole != .forcedMaster
     }
 
     /// Loads the persisted choice, defaulting to a PTP clock that only
     /// follows (master capability off) if the file doesn't exist yet.
+    /// Reads the compatibility profile first, which decides the default.
     func loadPTPMasterSettings() {
         let path = Self.ptpMasterConfigPath
         let fileExists = FileManager.default.fileExists(atPath: path)
@@ -203,14 +211,15 @@ extension DriverManager {
         guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
-            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists)
+            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists,
+                                                     unnamedDefault: ptpEnabledUnlessNamed)
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
-        ptpEnabled = obj["ptpEnabled"] as? Bool ?? Self.ptpEnabledDefault
+        ptpEnabled = obj["ptpEnabled"] as? Bool ?? ptpEnabledUnlessNamed
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
 

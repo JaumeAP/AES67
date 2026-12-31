@@ -417,11 +417,6 @@ the doubt to end before its first packet.
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
   hold it in one place.
-- The Manager does not apply the forced-master default. On a new installation
-  with a profile that forces master, the driver starts with PTP off
-  (`withPTPEnabledDefault`), but `DriverManager+PTP.swift` still shows
-  `ptpEnabled` on. The Manager needs the profile's role before it reads the
-  settings, and `loadPTPMasterSettings` runs before `loadCompatibilityProfile`.
 - A directory or a dangling symlink at the settings path is read as PTP on
   (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
   reads nothing, and `exists()` is false for a dangling link. Any existing entry
