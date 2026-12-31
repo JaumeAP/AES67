@@ -702,8 +702,8 @@ void AES67Device::Initialize() {
 }
 
 void AES67Device::LoadStreams() {
-    // PTP. Off unless the installation has asked for it — see
-    // StreamManager::setPTPEnabled() for why that default is what it is.
+    // PTP. On unless the installation has turned it off — see
+    // PTPMasterSettings::ptpEnabled for why that default is what it is.
     {
         PTPMasterSettingsManager ptpSettingsManager;
         const PTPMasterSettings ptpSettings = ptpSettingsManager.load();

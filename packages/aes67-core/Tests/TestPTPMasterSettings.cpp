@@ -51,11 +51,11 @@ struct TempConfig {
 
 }  // namespace
 
-TEST_CASE("The defaults are the behaviour from before the feature existed") {
+TEST_CASE("The defaults follow a clock and never offer one") {
     const PTPMasterSettings defaults;
 
     CHECK(defaults.masterCapable == false);
-    CHECK(defaults.ptpEnabled == false);
+    CHECK(defaults.ptpEnabled);
     CHECK(defaults.requireLock == false);
     CHECK(defaults.clockSourceKind == "internal");
     CHECK(defaults.lockToDeviceUID.empty());
@@ -131,8 +131,15 @@ TEST_CASE("Fields absent from the file keep their defaults") {
 
     CHECK(settings.clockSourceKind == "device");
     CHECK(settings.masterCapable == false);
-    CHECK(settings.ptpEnabled == false);
+    CHECK(settings.ptpEnabled);
     CHECK(settings.requireLock == false);
+}
+
+TEST_CASE("A file that turns the PTP clock off keeps it off") {
+    TempConfig cfg(R"({ "ptpEnabled": false })");
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
 }
 
 TEST_CASE("Saving and loading round-trips every field") {
@@ -140,7 +147,7 @@ TEST_CASE("Saving and loading round-trips every field") {
 
     PTPMasterSettings written;
     written.masterCapable = true;
-    written.ptpEnabled = true;
+    written.ptpEnabled = false;   // not the default, or the trip proves nothing
     written.requireLock = false;
     written.clockSourceKind = "device";
     written.lockToDeviceUID = "SomeDevice:1234";

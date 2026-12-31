@@ -25,7 +25,7 @@
 // Honest boundary, unchanged: none of this is verified against real
 // reference hardware here — the same "written, not hardware-verified"
 // caveat the whole PTP path carries, which is why the driver ships with
-// PTP off by default. If the device can't be read (absent, asleep, refuses
+// the master role off by default. If the device can't be read (absent, asleep, refuses
 // to run), the source falls back to the Mac clock AND drops its clockClass
 // to 248, so it never announces a lock it doesn't have.
 //

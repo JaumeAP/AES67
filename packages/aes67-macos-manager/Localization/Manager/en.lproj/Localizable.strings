@@ -137,7 +137,7 @@
 "Firewall Configuration Needed" = "Firewall Configuration Needed";
 "PTP Diagnostic Information" = "PTP Diagnostic Information";
 "Run a PTP clock" = "Run a PTP clock";
-"Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver." = "Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver.";
+"On by default: the driver follows the network's clock, and streams it sends are timed by it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver." = "On by default: the driver follows the network's clock, and streams it sends are timed by it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver.";
 "Refuse audio until the clock locks" = "Refuse audio until the clock locks";
 "Act as PTP master when eligible (BMCA decides)" = "Act as PTP master when eligible (BMCA decides)";
 "Clock source:" = "Clock source:";

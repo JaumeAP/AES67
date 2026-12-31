@@ -132,10 +132,9 @@ public:
     /// with no stream left: it may be the grandmaster of the network, and a
     /// stream that comes back would have to wait for a new one to lock.
     ///
-    /// Off by default, deliberately. Starting PTP opens multicast sockets
-    /// and threads on a path that has been verified against real hardware
-    /// without them; this is the one change here that can't be checked by
-    /// building and running the tests. Turn it on knowingly.
+    /// Off until this is called. The driver calls it with what the
+    /// installation saved, which is on by default: see
+    /// PTPMasterSettings::ptpEnabled.
     void setPTPEnabled(bool enabled);
 
     /// Whether a stream carries no audio until the PTP clock of its domain has

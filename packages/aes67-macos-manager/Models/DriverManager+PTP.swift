@@ -180,20 +180,20 @@ extension DriverManager {
         }
     }
 
-    /// Loads the persisted choice, defaulting to master capability off
-    /// (exactly the driver's original slave-only behavior) if the file
-    /// doesn't exist yet.
+    /// Loads the persisted choice, defaulting to a PTP clock that only
+    /// follows (master capability off) if the file doesn't exist yet.
     func loadPTPMasterSettings() {
         guard let data = FileManager.default.contents(atPath: Self.ptpMasterConfigPath),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
+            ptpEnabled = true
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
-        ptpEnabled = obj["ptpEnabled"] as? Bool ?? false
+        ptpEnabled = obj["ptpEnabled"] as? Bool ?? true
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
 

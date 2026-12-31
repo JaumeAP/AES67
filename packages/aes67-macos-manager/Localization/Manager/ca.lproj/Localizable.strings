@@ -137,7 +137,7 @@
 "Firewall Configuration Needed" = "Cal configurar el tallafoc";
 "PTP Diagnostic Information" = "Informació de diagnòstic PTP";
 "Run a PTP clock" = "Fes córrer un rellotge PTP";
-"Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver." = "Apagat per defecte: les compilacions anteriors incloïen el subsistema PTP sense arrencar-lo mai, o sigui que encendre-ho és un canvi real en un driver que ha estat portant àudio sense ell. Té efecte el proper cop que Core Audio arrenqui el driver.";
+"On by default: the driver follows the network's clock, and streams it sends are timed by it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver." = "Encès per defecte: el driver segueix el rellotge de la xarxa, i els fluxos que envia hi van sincronitzats. Si no hi ha cap rellotge per seguir, continua amb el d'aquest Mac. Té efecte el proper cop que Core Audio arrenqui el driver.";
 "Refuse audio until the clock locks" = "Refusa l'àudio fins que el rellotge enganxi";
 "Act as PTP master when eligible (BMCA decides)" = "Fes de mestre PTP quan toqui (ho decideix el BMCA)";
 "Clock source:" = "Font de rellotge:";

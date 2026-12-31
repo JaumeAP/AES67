@@ -549,7 +549,7 @@ struct PTPDiagnosticView: View {
                             get: { driverManager.ptpEnabled },
                             set: { driverManager.ptpEnabled = $0; driverManager.savePTPMasterSettings() }
                         ))
-                        Text("Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver.")
+                        Text("On by default: the driver follows the network's clock, and streams it sends are timed by it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

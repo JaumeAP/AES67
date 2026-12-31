@@ -85,7 +85,7 @@ ever-growing pile of stale entries.
 It also does mDNS (Avahi) for RAVENNA-style discovery, which our RAVENNA
 profile's caveats already admit we don't implement.
 
-### 2. PTP — **now startable, off by default**
+### 2. PTP — **now running, as a slave, by default**
 
 `StreamManager::ptpManager_` was declared and never assigned; nothing in
 the driver path ever called `PTPClockManager::getClockForDomain()`, so the
@@ -97,16 +97,17 @@ Adding a stream now starts (or joins) a clock for that stream's PTP
 domain, so several streams on one domain share a clock rather than each
 starting its own, and diagnostics report something real.
 
-Two switches, both **off by default**, in the PTP Diagnostics window:
+Two switches in the PTP Diagnostics window:
 
-- *Run a PTP clock* — the master switch. Off because every build before
-  this carried audio with no PTP at all, and starting it opens multicast
-  sockets and threads on the one path that has been verified against real
-  hardware. This is the single change in this whole comparison that a
-  build and a test run cannot check.
+- *Run a PTP clock* — the master switch, **on by default**. Without it the
+  RTP timestamps of what this Mac sends follow its own clock and not the
+  network's. It opens multicast sockets and threads that were not there
+  when the receive path was verified against real hardware, and it has
+  never been tested against a hardware grandmaster: a build and a test run
+  cannot check that.
 - *Refuse audio until the clock locks* — the daemon does this
   unconditionally ("audio operations require the PTP slave to achieve
-  locked status"). Here it is opt-in and depends on the first switch,
+  locked status"). Here it is **off by default** and depends on the first switch,
   because on a system carrying audio today it can only ever take audio
   away.
 
@@ -351,6 +352,6 @@ wiring, not missing subsystems.
 
 Every item above is now done. The two that touch the path verified
 against real hardware — PTP and playout delay — are the two a build and a
-test run cannot check. PTP is therefore shipped off by default rather
-than assumed good; playout delay defaults to the cushion this receiver
+test run cannot check. PTP follows a clock by default but never offers
+one, and audio does not wait for its lock; playout delay defaults to the cushion this receiver
 has always used, so leaving it alone changes nothing.

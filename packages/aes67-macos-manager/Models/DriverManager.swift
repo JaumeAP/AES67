@@ -64,11 +64,9 @@ class DriverManager: ObservableObject {
     @Published var discoveryRunsEveryRoute: Bool = false
 
     @Published var ptpMasterCapable: Bool = false
-    /// Whether the driver runs a PTP clock at all. Off by default — the
-    /// PTP subsystem was compiled and never started in every build before
-    /// this, and starting it opens sockets and threads on a path verified
-    /// against hardware without them.
-    @Published var ptpEnabled: Bool = false
+    /// Whether the driver runs a PTP clock at all. On by default, as in
+    /// PTPMasterSettings, which says why.
+    @Published var ptpEnabled: Bool = true
     /// Whether to refuse audio until the clock locks. Only meaningful with
     /// ptpEnabled; off by default because on a system carrying audio
     /// today it can only take audio away.

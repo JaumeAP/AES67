@@ -137,7 +137,7 @@
 "Firewall Configuration Needed" = "Hay que configurar el cortafuegos";
 "PTP Diagnostic Information" = "Información de diagnóstico PTP";
 "Run a PTP clock" = "Ejecutar un reloj PTP";
-"Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver." = "Apagado por defecto: las compilaciones anteriores incluían el subsistema PTP sin arrancarlo nunca, así que encenderlo es un cambio real en un driver que ha estado llevando audio sin él. Tiene efecto la próxima vez que Core Audio arranque el driver.";
+"On by default: the driver follows the network's clock, and streams it sends are timed by it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver." = "Encendido por defecto: el driver sigue el reloj de la red, y los flujos que envía van sincronizados con él. Si no hay ningún reloj que seguir, continúa con el de este Mac. Tiene efecto la próxima vez que Core Audio arranque el driver.";
 "Refuse audio until the clock locks" = "Rechazar el audio hasta que el reloj enganche";
 "Act as PTP master when eligible (BMCA decides)" = "Actuar como maestro PTP cuando corresponda (lo decide el BMCA)";
 "Clock source:" = "Fuente de reloj:";
