@@ -268,7 +268,8 @@ Dolby with automatic discovery. The driver finds Dolby elements on the network b
     }
 
     // Same file convention and same privileged path as the device-active
-    // flag above, and for the same reason: the driver reads this from inside
+    // flag in DriverManager+ActivationAndDiscovery.swift, and for the same
+    // reason: the driver reads this from inside
     // coreaudiod, whose HOME is not the logged-in user's, so a copy under
     // ~/Library would never be seen.
     private static let compatibilityProfileConfigPath =

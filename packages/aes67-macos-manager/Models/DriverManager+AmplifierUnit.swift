@@ -59,7 +59,8 @@ extension DriverManager {
     }
 
     // Same file convention and same privileged path as the device-active
-    // flag above, and for the same reason: the driver reads this from inside
+    // flag in DriverManager+ActivationAndDiscovery.swift, and for the same
+    // reason: the driver reads this from inside
     // coreaudiod, whose HOME is not the logged-in user's, so a copy under
     // ~/Library would never be seen.
     private static let amplifierUnitConfigPath =

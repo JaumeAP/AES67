@@ -1,7 +1,7 @@
 //
 // DriverManager+PTP.swift
 // AES67 Manager
-// PTP master clock settings and the diagnostics of the running driver
+// PTP master clock settings and the clock sources to choose from
 //
 
 import Foundation
@@ -14,10 +14,10 @@ extension DriverManager {
     // mock: it reads/writes the same ptp_master.json file
     // PTPMasterSettingsManager reads in the driver (NetworkEngine/PTP/
     // PTPMasterSettings.h) — same directory convention as streams.json
-    // (configURL above), different filename. Takes effect on the driver's
-    // next start (PTPClock's constructor loads it once, at construction),
-    // not live — there's no running-driver IPC channel for that yet (see
-    // ptpDiagnostics below, which is still mock for exactly that reason).
+    // (configURL in DriverManager.swift), different filename. Takes effect on
+    // the driver's next start (PTPClock's constructor loads it once, at
+    // construction), not live — there's no running-driver IPC channel for that
+    // yet.
 
     struct PTPClockSourceOption: Identifiable, Equatable {
         let id: String       // "internal", or the device's UID
@@ -63,9 +63,10 @@ extension DriverManager {
     }
 
     // Same file convention and same privileged path as the device-active flag
-    // and discovery routing above, and for the same reason: the driver reads
-    // this from inside coreaudiod, whose HOME is not the logged-in user's, so
-    // a copy under ~/Library would never be seen.
+    // and discovery routing in DriverManager+ActivationAndDiscovery.swift, and
+    // for the same reason: the driver reads this from inside coreaudiod, whose
+    // HOME is not the logged-in user's, so a copy under ~/Library would never
+    // be seen.
     private static let ptpMasterConfigPath =
         "/Library/Application Support/AES67Driver/ptp_master.json"
 
@@ -241,66 +242,5 @@ extension DriverManager {
         writeConfigWithPrivileges(obj, to: Self.ptpMasterConfigPath,
                                   failureTitle: "Save Failed",
                                   failureVerb: "save the PTP clock source setting")
-    }
-
-    // MARK: - PTP Diagnostics Gateway
-    //
-    // Reads AES67Device's custom property — Shared/CustomProperties.h,
-    // kPTPDiagnosticsPropertySelector — the live bridge from the running
-    // driver process (inside coreaudiod) to this app. AudioObjectGetPropertyData
-    // is already cross-process, so this needed no XPC or shared files: the
-    // driver registers the property (RegisterCustomProperty in
-    // Driver/AES67Device.cpp), any client queries it.
-    //
-    // Must match Shared/CustomProperties.h's kPTPDiagnosticsPropertySelector
-    // exactly — there's no shared header across the C++/Swift boundary, so
-    // this is kept in sync by hand.
-    private static let kPTPDiagnosticsPropertySelector: AudioObjectPropertySelector = 0x61363764 // 'a67d'
-
-    /// Live diagnostics from the running driver, or nil if the driver isn't
-    /// loaded, doesn't expose this property (e.g. an older build without
-    /// this gateway), or the query otherwise fails. Callers should fall
-    /// back to something else — see PTPDiagnosticView.refreshDiagnostics().
-    func fetchLivePTPDiagnostics() -> PTPDiagnostics? {
-        guard let deviceID = findAES67DeviceID() else { return nil }
-
-        var address = AudioObjectPropertyAddress(
-            mSelector: Self.kPTPDiagnosticsPropertySelector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectHasProperty(deviceID, &address) else { return nil }
-
-        var dataSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize) == noErr else {
-            return nil
-        }
-
-        // Unmanaged, for the same reason as the CFString properties above.
-        var cfDict: Unmanaged<CFDictionary>? = nil
-        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &cfDict) == noErr,
-              let dict = cfDict?.takeRetainedValue() as? [String: Any] else {
-            return nil
-        }
-
-        var diag = PTPDiagnostics()
-        diag.isConnected = dict["isConnected"] as? Bool ?? false
-        diag.isLocked = dict["isLocked"] as? Bool ?? false
-        diag.masterClockID = dict["masterClockID"] as? String
-        diag.clockClass = (dict["clockClass"] as? Int64).map(Int.init) ?? 248
-        diag.clockAccuracy = (dict["clockAccuracy"] as? Int64).map(Int.init) ?? 254
-        diag.offsetNs = dict["offsetNs"] as? Int64 ?? 0
-        diag.currentDomain = (dict["currentDomain"] as? Int64).map(Int.init) ?? 0
-        diag.role = (dict["role"] as? String) == "master" ? .master : .slave
-        diag.everWasMaster = dict["everWasMaster"] as? Bool ?? false
-        diag.hasCompetitor = dict["hasCompetitor"] as? Bool ?? false
-        diag.competitorPriority1 = (dict["competitorPriority1"] as? Int64).map(Int.init) ?? 0
-        diag.competitorPriority2 = (dict["competitorPriority2"] as? Int64).map(Int.init) ?? 0
-        diag.syncMessagesReceived = (dict["syncMessagesReceived"] as? Int64).map(Int.init) ?? 0
-        diag.announceMessagesReceived = (dict["announceMessagesReceived"] as? Int64).map(Int.init) ?? 0
-        // Not there while the driver has not measured it, nor from a driver that
-        // does not say it: a zero would be shown as the best there is.
-        diag.offsetStdDev = (dict["offsetDeviationNs"] as? Int64).map(Double.init)
-        return diag
     }
 }

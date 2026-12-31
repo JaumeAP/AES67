@@ -97,7 +97,7 @@ extension DriverManager {
     // a switch (ContentView) bound to isDriverInstalled that calls
     // setDriverInstalled() when the user flips it. Launch just reflects
     // whatever's actually installed (checkDriverStatus(), called from
-    // init() below); quitting leaves the driver exactly as the last flip
+    // init() in DriverManager.swift); quitting leaves the driver exactly as the last flip
     // left it — no forced install or removal either way.
 
     private static let driverName = "AES67Driver.driver"
@@ -277,13 +277,11 @@ extension DriverManager {
                              + "rebuild with AES67Driver.driver present before build.sh runs.")
             return
         }
-        isInstalling = true
-        guard copyDriver(from: source) else {
-            isInstalling = false
-            return
+        runInstall { done in
+            guard copyDriver(from: source) else { return done() }
+            setLaunchAtLogin(true)
+            registerDaemon(completion: done)
         }
-        setLaunchAtLogin(true)
-        registerDaemon { self.isInstalling = false }
     }
 
     /// Whether the driver of this app is the installed one now.

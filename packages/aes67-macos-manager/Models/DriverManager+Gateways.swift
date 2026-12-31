@@ -1,19 +1,82 @@
 //
 // DriverManager+Gateways.swift
 // AES67 Manager
-// What the running driver has found on the network, and what follows from it
+// The custom properties of the running driver: its PTP diagnostics and what it
+// has found on the network
 //
 
 import Foundation
 import CoreAudio
 
 extension DriverManager {
+    // MARK: - PTP Diagnostics Gateway
+    //
+    // Reads AES67Device's custom property — Shared/CustomProperties.h,
+    // kPTPDiagnosticsPropertySelector — the live bridge from the running
+    // driver process (inside coreaudiod) to this app. AudioObjectGetPropertyData
+    // is already cross-process, so this needed no XPC or shared files: the
+    // driver registers the property (RegisterCustomProperty in
+    // Driver/AES67Device.cpp), any client queries it.
+    //
+    // Must match Shared/CustomProperties.h's kPTPDiagnosticsPropertySelector
+    // exactly — there's no shared header across the C++/Swift boundary, so
+    // this is kept in sync by hand.
+    private static let kPTPDiagnosticsPropertySelector: AudioObjectPropertySelector = 0x61363764 // 'a67d'
+
+    /// Live diagnostics from the running driver, or nil if the driver isn't
+    /// loaded, doesn't expose this property (e.g. an older build without
+    /// this gateway), or the query otherwise fails. Callers should fall
+    /// back to something else — see PTPDiagnosticView.refreshDiagnostics().
+    func fetchLivePTPDiagnostics() -> PTPDiagnostics? {
+        guard let deviceID = findAES67DeviceID() else { return nil }
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: Self.kPTPDiagnosticsPropertySelector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &address) else { return nil }
+
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize) == noErr else {
+            return nil
+        }
+
+        // Unmanaged, for the same reason as the CFString properties in
+        // DriverManager+PTP.swift.
+        var cfDict: Unmanaged<CFDictionary>? = nil
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &cfDict) == noErr,
+              let dict = cfDict?.takeRetainedValue() as? [String: Any] else {
+            return nil
+        }
+
+        var diag = PTPDiagnostics()
+        diag.isConnected = dict["isConnected"] as? Bool ?? false
+        diag.isLocked = dict["isLocked"] as? Bool ?? false
+        diag.masterClockID = dict["masterClockID"] as? String
+        diag.clockClass = (dict["clockClass"] as? Int64).map(Int.init) ?? 248
+        diag.clockAccuracy = (dict["clockAccuracy"] as? Int64).map(Int.init) ?? 254
+        diag.offsetNs = dict["offsetNs"] as? Int64 ?? 0
+        diag.currentDomain = (dict["currentDomain"] as? Int64).map(Int.init) ?? 0
+        diag.role = (dict["role"] as? String) == "master" ? .master : .slave
+        diag.everWasMaster = dict["everWasMaster"] as? Bool ?? false
+        diag.hasCompetitor = dict["hasCompetitor"] as? Bool ?? false
+        diag.competitorPriority1 = (dict["competitorPriority1"] as? Int64).map(Int.init) ?? 0
+        diag.competitorPriority2 = (dict["competitorPriority2"] as? Int64).map(Int.init) ?? 0
+        diag.syncMessagesReceived = (dict["syncMessagesReceived"] as? Int64).map(Int.init) ?? 0
+        diag.announceMessagesReceived = (dict["announceMessagesReceived"] as? Int64).map(Int.init) ?? 0
+        // Not there while the driver has not measured it, nor from a driver that
+        // does not say it: a zero would be shown as the best there is.
+        diag.offsetStdDev = (dict["offsetDeviationNs"] as? Int64).map(Double.init)
+        return diag
+    }
+
     // MARK: - SAP Discovery Gateway
     //
     // Second custom property on the same gateway — Shared/CustomProperties.h,
     // kDiscoveredSessionsPropertySelector — carrying the sessions other
     // devices are announcing over SAP. Kept in sync by hand with that
-    // header, same as the diagnostics selector above.
+    // header, same as the diagnostics selector.
     private static let kDiscoveredSessionsPropertySelector: AudioObjectPropertySelector = 0x61363773 // 'a67s'
 
     /// One AES67 session another device is announcing on the network.
@@ -63,84 +126,6 @@ extension DriverManager {
         let cname: String
         let packetCount: Int
         var id: UInt32 { ssrc }
-    }
-
-    /// PTP peers that are sources to us (masters we would follow) — the
-    /// Input side of the found-elements list.
-    var inputPeers: [DiscoveredPeer] { ptpPeers.filter { $0.isInput } }
-
-    /// PTP peers that are sinks we feed (slaves following us) — the Output
-    /// side, and where the DMA unit count is read off.
-    var outputPeers: [DiscoveredPeer] { ptpPeers.filter { $0.isOutput } }
-
-    func loadPeerAssignments() {
-        if let dict = UserDefaults.standard.dictionary(forKey: peerAssignmentsKey) as? [String: String] {
-            peerModelAssignments = dict
-        }
-    }
-
-    /// Assign (or clear, with nil) a detected element's model and persist it.
-    func assignPeerModel(_ clockId: String, _ modelId: String?) {
-        if let modelId = modelId {
-            peerModelAssignments[clockId] = modelId
-        } else {
-            peerModelAssignments.removeValue(forKey: clockId)
-        }
-        UserDefaults.standard.set(peerModelAssignments, forKey: peerAssignmentsKey)
-    }
-
-    /// The model id assigned to a peer, if any.
-    func assignedModelId(_ clockId: String) -> String? { peerModelAssignments[clockId] }
-
-    /// Total input channels the found+assigned input elements would contribute
-    /// — what stage 2c will turn into the driver's input channel count.
-    var resolvedInputChannels: Int {
-        DolbyModelCatalog.totalChannels(inputPeers.compactMap { peerModelAssignments[$0.clockId] }, .input)
-    }
-
-    /// Total output channels the found+assigned output elements would contribute.
-    var resolvedOutputChannels: Int {
-        DolbyModelCatalog.totalChannels(outputPeers.compactMap { peerModelAssignments[$0.clockId] }, .output)
-    }
-
-    // Stage 2c: turn the resolved totals into the driver's usable channel
-    // counts. The driver accepts any group of 8 up to 128 (see
-    // DeviceChannelSettings::allowedChannelCounts), so a resolved total that is
-    // itself a multiple of 8 — which every catalog sum is (16/24/32 units) —
-    // is exposed exactly. ceilToAllowedChannelCount only rounds up when a
-    // total somehow isn't group-aligned, to the next group of 8.
-    static func ceilToAllowedChannelCount(_ n: Int) -> Int {
-        for count in allowedChannelCounts where count >= n { return count }
-        return maxDeviceChannels
-    }
-
-    /// The input channel count the detected+assigned input elements imply,
-    /// rounded up to a supported size (0 stays 0 — nothing assigned).
-    var suggestedInputChannelCount: Int {
-        resolvedInputChannels == 0 ? 0 : Self.ceilToAllowedChannelCount(resolvedInputChannels)
-    }
-
-    /// Same for output.
-    var suggestedOutputChannelCount: Int {
-        resolvedOutputChannels == 0 ? 0 : Self.ceilToAllowedChannelCount(resolvedOutputChannels)
-    }
-
-    /// Apply the suggested count for one side to the device channel selection
-    /// and persist it. Takes effect on the next driver start, exactly like the
-    /// manual selector — the device reads device_channels.json when Core Audio
-    /// constructs it. No-op if nothing is assigned on that side.
-    func applyDetectedLayout(_ direction: DolbyIoDirection) {
-        switch direction {
-        case .input:
-            let count = suggestedInputChannelCount
-            guard count > 0 else { return }
-            rxChannelCount = count
-        case .output:
-            let count = suggestedOutputChannelCount
-            guard count > 0 else { return }
-            txChannelCount = count
-        }
-        saveDeviceChannelSettings()
     }
 
     /// The array a custom AudioObject property publishes, as dictionaries.

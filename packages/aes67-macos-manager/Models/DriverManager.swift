@@ -21,7 +21,16 @@ class DriverManager: ObservableObject {
     /// From the press of Install or Update until the last step of it is done.
     /// launchd takes a while to let go of the daemon that is replaced, and a
     /// second install in the middle of that would find it half gone.
-    @Published var isInstalling: Bool = false
+    @Published private(set) var isInstalling: Bool = false
+
+    /// Runs `steps` as the one install in progress; does nothing while another
+    /// runs. isInstalling stays true until `steps` calls `done`, on the thread
+    /// that calls it.
+    func runInstall(_ steps: (_ done: @escaping () -> Void) -> Void) {
+        guard !isInstalling else { return }
+        isInstalling = true
+        steps { self.isInstalling = false }
+    }
 
     /// Whether the installed driver publishes its device to Core Audio.
     ///

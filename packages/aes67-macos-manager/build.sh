@@ -59,6 +59,7 @@ if [ "$COMPILE" -eq 1 ]; then
       Models/DriverManager+ActivationAndDiscovery.swift \
       Models/DriverManager+AmplifierUnit.swift \
       Models/DriverManager+CompatibilityProfile.swift \
+      Models/DriverManager+DetectedLayout.swift \
       Models/DriverManager+DeviceChannels.swift \
       Models/DriverManager+Gateways.swift \
       Models/DriverManager+Install.swift \
