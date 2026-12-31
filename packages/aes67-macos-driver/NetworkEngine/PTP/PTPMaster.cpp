@@ -11,6 +11,7 @@
 
 #include "NetworkEngine/PTP/PTPIntervals.h"
 #include "NetworkEngine/LinkLayerAddress.h"
+#include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "NetworkEngine/NetworkUtils.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
 #include "NetworkEngine/SelectWait.h"
@@ -111,12 +112,19 @@ bool PTPMaster::start() {
     std::ostream nowhere(nullptr);
     std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
 
+    interfaceName_ = NetworkInterfaceDetection::ptpStartInterface(config_.interfaceName);
+    if (interfaceName_.empty()) {
+        startFailed_ = true;
+        errorsOut << "[PTPMaster] no interface has an IPv4 address to use" << '\n';
+        return false;
+    }
+
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
         selfPortId_.clockIdentity = PTPClockIdentity::fromMAC(mac);
     } else {
         errorsOut << "[PTPMaster] Warning: could not get MAC for "
-                  << config_.interfaceName << ", using fallback identity" << '\n';
+                  << interfaceName_ << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i)
             selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
@@ -127,7 +135,7 @@ bool PTPMaster::start() {
     startFailed_ = !createSockets(errorsOut);
     if (startFailed_) {
         errorsOut << "[PTPMaster] Failed to create PTP sockets on "
-                  << config_.interfaceName << '\n';
+                  << interfaceName_ << '\n';
         return false;
     }
 
@@ -206,14 +214,14 @@ bool PTPMaster::createSockets(std::ostream& errorsOut) {
         return false;
     }
 
-    // Resolve the configured interface's IP for the multicast join/send-if.
+    // Resolve the IP of this start's interface for the multicast join/send-if.
     struct ip_mreq mreq{};
     mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
     struct ifaddrs* ifaddrs_ptr = nullptr;
     if (getifaddrs(&ifaddrs_ptr) == 0) {
         for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
             if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET &&
-                config_.interfaceName == ifa->ifa_name) {
+                interfaceName_ == ifa->ifa_name) {
                 mreq.imr_interface = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr)->sin_addr;
                 break;
             }
@@ -246,7 +254,7 @@ void PTPMaster::closeSockets() {
 }
 
 bool PTPMaster::getInterfaceMAC(uint8_t mac[6]) const {
-    return copyInterfaceMAC(config_.interfaceName, mac);
+    return copyInterfaceMAC(interfaceName_, mac);
 }
 
 // ============================================================================

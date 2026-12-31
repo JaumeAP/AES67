@@ -20,6 +20,7 @@
 #include "Profiles/PtpIntervals.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/LinkLayerAddress.h"
+#include "NetworkEngine/NetworkInterfaceDetection.h"
 
 #include <cerrno>
 #include <cstring>
@@ -98,6 +99,10 @@ bool PTPSlave::start() {
     std::ostream nowhere(nullptr);
     std::ostream& errorsOut = startFailed_ ? nowhere : std::cerr;
 
+    PTPSlaveConfig starting = config_;
+    starting.interfaceName = NetworkInterfaceDetection::ptpStartInterface(config_.interfaceName);
+    interfaceName_ = starting.interfaceName;
+
     // Build our clock identity from the interface MAC
     uint8_t mac[6] = {0};
     if (getInterfaceMAC(mac)) {
@@ -105,7 +110,7 @@ bool PTPSlave::start() {
     } else {
         // Fallback: use random-ish identity
         errorsOut << "[PTPSlave] Warning: Could not get MAC for "
-                  << config_.interfaceName << ", using fallback identity" << '\n';
+                  << interfaceName_ << ", using fallback identity" << '\n';
         auto now = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int i = 0; i < 8; ++i) {
             selfPortId_.clockIdentity.id[i] = static_cast<uint8_t>((now >> (i * 8)) & 0xFF);
@@ -114,10 +119,10 @@ bool PTPSlave::start() {
     selfPortId_.portNumber = config_.portNumber;
 
     // Create multicast sockets
-    startFailed_ = !sockets_.open(config_, errorsOut);
+    startFailed_ = !sockets_.open(starting, errorsOut);
     if (startFailed_) {
         errorsOut << "[PTPSlave] Failed to create PTP sockets on "
-                  << config_.interfaceName << '\n';
+                  << interfaceName_ << '\n';
         return false;
     }
 
@@ -133,7 +138,7 @@ bool PTPSlave::start() {
 
     running_.store(true, std::memory_order_release);
 
-    std::cout << "[PTPSlave] Starting PTP slave on " << config_.interfaceName
+    std::cout << "[PTPSlave] Starting PTP slave on " << interfaceName_
               << " domain " << config_.domain
               << " (identity: " << selfPortId_.clockIdentity.toString() << ")"
               << '\n';
@@ -1009,7 +1014,7 @@ void PTPSlave::reportMeasurement(bool valid) {
 // ============================================================================
 
 bool PTPSlave::getInterfaceMAC(uint8_t mac[6]) const {
-    return copyInterfaceMAC(config_.interfaceName, mac);
+    return copyInterfaceMAC(interfaceName_, mac);
 }
 
 } // namespace AES67

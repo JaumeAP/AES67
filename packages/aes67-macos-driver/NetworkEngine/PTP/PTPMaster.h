@@ -98,6 +98,8 @@ private:
     bool getInterfaceMAC(uint8_t mac[6]) const;
 
     PTPMasterConfig config_;
+    // config_.interfaceName, or what the last start() found when that is empty
+    std::string interfaceName_;
     PTPClockSource& clockSource_;
 
     // The two message intervals, settled once in the constructor. The log

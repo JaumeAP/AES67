@@ -15,7 +15,7 @@
 // not about root.
 //
 // Usage:
-//   aes67ptpd [--interface en0] [--domain 0] [--socket /var/run/aes67ptpd.sock]
+//   aes67ptpd [--interface <name>] [--domain 0] [--socket /var/run/aes67ptpd.sock]
 //             [--mechanism e2e|p2p] [--delay-req-ms 1000] [--verbose]
 //
 
@@ -81,7 +81,7 @@ bool DropPrivileges(const char* user) {
 void Usage() {
     (void)std::printf(
         "Usage: aes67ptpd [options]\n"
-        "  --interface <name>   network interface (default en0)\n"
+        "  --interface <name>   network interface (default: detected at the start)\n"
         "  --domain <n>         PTP domain (default 0, per AES67)\n"
         "  --socket <path>      status socket (default %s)\n"
         "  --mechanism e2e|p2p  delay mechanism (default e2e)\n"
@@ -102,6 +102,8 @@ int run(int argc, char** argv) {
     // interface, and are ports 1 and 2. A slave does not follow its own port,
     // and this one has to follow that master.
     config.portNumber = 3;
+    // Detected at the start, unless --interface names one.
+    config.interfaceName.clear();
     std::string socketPath = AES67::kPTPServiceSocketPath;
     bool verbose = false;
 
@@ -183,12 +185,14 @@ int run(int argc, char** argv) {
         return 1;
     }
 
+    const std::string named =
+        config.interfaceName.empty() ? "the detected interface" : config.interfaceName;
     AES67::PTPSlave slave(config);
     if (!slave.start()) {
         // The usual cause is exactly the one this daemon exists for, so say
         // it plainly rather than leaving a bare failure.
         std::cerr << "[aes67ptpd] PTP slave failed to start on "
-                  << config.interfaceName
+                  << named
                   << ". Check the interface name, and that nothing else already"
                      " holds UDP 319/320 on it." << '\n';
         server.stop();
@@ -204,7 +208,7 @@ int run(int argc, char** argv) {
     }
 
     std::cout << "[aes67ptpd] publishing on " << socketPath << " (interface "
-              << config.interfaceName << ", domain " << config.domain << ")"
+              << named << ", domain " << config.domain << ")"
               << '\n';
 
     while (g_running.load()) {

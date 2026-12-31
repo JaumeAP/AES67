@@ -248,11 +248,13 @@ private:
     /// masterMutex_ and callbackMutex_ in turn: call it holding neither.
     void reportMeasurement(bool valid);
 
-    // Get MAC address of the configured interface
+    // Get MAC address of the interface of this start
     bool getInterfaceMAC(uint8_t mac[6]) const;
 
     // Configuration
     PTPSlaveConfig config_;
+    // config_.interfaceName, or what the last start() found when that is empty
+    std::string interfaceName_;
 
     PTPSlaveSockets sockets_;
 

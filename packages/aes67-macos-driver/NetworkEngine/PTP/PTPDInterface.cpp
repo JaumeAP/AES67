@@ -46,7 +46,8 @@ void PTPDInterface::enableMasterCapability(PTPClockSourceKind clockSourceKind,
 }
 
 bool PTPDInterface::init(const std::string& interfaceName) {
-    interfaceName_ = interfaceName;
+    // For the log. Empty is detected by each port at each of its starts.
+    interfaceName_ = interfaceName.empty() ? "the detected interface" : interfaceName;
     {
         std::lock_guard<std::mutex> lock(diagnosticsMutex_);
         diagnostics_.currentDomain = domain_;
@@ -54,7 +55,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
 
     if (stubMode_) {
         std::cout << "[PTPDInterface] Stub initialization for interface: "
-                  << interfaceName << '\n';
+                  << interfaceName_ << '\n';
         std::cout << "[PTPDInterface] NOTE: PTP synchronization not available - using local clock"
                   << '\n';
         return true;
@@ -81,7 +82,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
         ptpArbitrator_->setMeasurementCallback(onMeasurement);
 
         std::cout << "[PTPDInterface] Master-capable PTP initialization for interface: "
-                  << interfaceName << " domain=" << domain_
+                  << interfaceName_ << " domain=" << domain_
                   << " clockSource=" << ptpArbitrator_->clockSource().name() << '\n';
         return true;
     }
@@ -113,7 +114,7 @@ bool PTPDInterface::init(const std::string& interfaceName) {
     ptpSlave_->setMeasurementCallback(onMeasurement);
 
     std::cout << "[PTPDInterface] Real PTP initialization for interface: "
-              << interfaceName << " domain=" << domain_ << '\n';
+              << interfaceName_ << " domain=" << domain_ << '\n';
 
     return true;
 }

@@ -83,7 +83,7 @@ bool PTPSlaveSockets::open(const PTPSlaveConfig& config, std::ostream& errorsOut
     mreq.imr_multiaddr.s_addr = inet_addr(kPTPPrimaryMulticast);
 
     // Get interface IP address for the multicast join
-    bool addressed = config.interfaceName.empty();
+    bool addressed = false;
     struct ifaddrs* ifaddrs_ptr = nullptr;
     if (getifaddrs(&ifaddrs_ptr) == 0) {
         for (struct ifaddrs* ifa = ifaddrs_ptr; ifa != nullptr; ifa = ifa->ifa_next) {
@@ -100,7 +100,10 @@ bool PTPSlaveSockets::open(const PTPSlaveConfig& config, std::ostream& errorsOut
     // Joined on the system's default interface instead, the start would
     // succeed and nothing would try again when the address comes.
     if (!addressed) {
-        errorsOut << "[PTPSlave] " << config.interfaceName << " has no IPv4 address" << '\n';
+        errorsOut << "[PTPSlave] "
+                  << (config.interfaceName.empty() ? "no interface" : config.interfaceName)
+                  << " has no IPv4 address" << (config.interfaceName.empty() ? " to use" : "")
+                  << '\n';
         close();
         return false;
     }

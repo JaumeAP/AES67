@@ -65,21 +65,10 @@ PTPClock::PTPClock(int domain)
     : domain_(domain)
     , running_(false)
     , localClock_(std::make_unique<LocalClock>())
-    // Auto-detected here rather than in the body: the log line and the
-    // fallback below both read it, so it has to exist before the body runs.
-    , networkInterface_(NetworkInterfaceDetection::detectPTPInterface())
 {
-
-    std::cout << "[PTPClock] Domain " << domain << " - Auto-detected network interface: "
-              << networkInterface_ << '\n';
-
-    // Verify the interface is valid
-    if (networkInterface_.empty() || !NetworkInterfaceDetection::isInterfaceActive(networkInterface_)) {
-        std::cerr << "[PTPClock] Warning: Detected interface '" << networkInterface_
-                  << "' is not active, falling back to en0" << '\n';
-        networkInterface_ = "en0";
-    }
-
+    // networkInterface_ stays empty until setNetworkInterface() names one: the
+    // PTP ports detect it at each start, so one that has its address later is
+    // still found.
     // Initialize the PTPD interface for this domain.
     // Pass useStub=false to enable real IEEE 1588 PTP synchronization.
     // While the sockets of ports 319 and 320 cannot be opened there is no lock,
@@ -121,17 +110,11 @@ PTPClock::PTPClock(int domain)
     // Initialize the Phase-Locked Loop for audio clock recovery
     pll_ = std::make_unique<PhaseLockedLoop>(1.0, 0.707); // 1Hz bandwidth, critical damping
 
-    // Initialize with the detected network interface
     if (!ptpdInterface_->init(networkInterface_)) {
-        std::cerr << "[PTPClock] Failed to initialize PTPD interface on "
-                  << networkInterface_ << '\n';
+        std::cerr << "[PTPClock] Failed to initialize PTPD interface for domain "
+                  << domain << '\n';
         // Handle initialization failure
         ptpdInterface_.reset();
-    } else {
-        std::cout << "[PTPClock] Successfully initialized on interface "
-                  << networkInterface_ << " (IP: "
-                  << NetworkInterfaceDetection::getInterfaceIPAddress(networkInterface_)
-                  << ")" << '\n';
     }
 }
 

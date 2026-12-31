@@ -16,6 +16,7 @@
 
 #include "support/PtpMessages.h"
 
+#include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "NetworkEngine/PTP/PTPSlave.h"
 
@@ -158,6 +159,16 @@ TEST_CASE("A named interface with no address is not one to start on") {
     config.interfaceName = "lo0";
     PTPSlave onLoopback(config);
     CHECK(onLoopback.start());
+}
+
+TEST_CASE("A slave with no named interface starts on whichever can carry PTP") {
+    PTPSlaveConfig config = slaveConfig();
+    config.interfaceName.clear();
+    config.eventPort = 20365;
+    config.generalPort = 20366;
+    PTPSlave slave(config);
+    // With none there is nothing to join, and the next start looks again.
+    CHECK(slave.start() == !NetworkInterfaceDetection::ptpStartInterface("").empty());
 }
 
 TEST_CASE("A stopped slave has forgotten the masters it heard") {

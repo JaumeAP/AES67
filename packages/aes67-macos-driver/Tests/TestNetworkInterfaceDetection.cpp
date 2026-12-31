@@ -102,6 +102,26 @@ TEST_CASE("The PTP interface is one of the multicast-capable ones when there are
     }
 }
 
+TEST_CASE("A port started without a name prefers a routable address, then link-local") {
+    const auto preferred = NetworkInterfaceDetection::preferredPTPInterface;
+    // A routable one over a link-local one that its name would put first.
+    CHECK(preferred({{"en0", "169.254.3.4"}, {"usb0", "192.168.1.5"}}) == "usb0");
+    CHECK(preferred({{"en0", "192.168.1.5"}, {"aes67", "169.254.3.4"}}) == "en0");
+    // Link-local is the last resort, chosen by the same names.
+    CHECK(preferred({{"usb0", "169.254.1.1"}, {"en5", "169.254.3.4"}}) == "en5");
+    // 169.253 is not link-local.
+    CHECK(preferred({{"en0", "169.254.3.4"}, {"en5", "169.253.0.1"}}) == "en5");
+    CHECK(preferred({}).empty());
+}
+
+TEST_CASE("A port started with a name keeps it, whatever the machine has") {
+    CHECK(NetworkInterfaceDetection::ptpStartInterface("nosuchif0") == "nosuchif0");
+    // Without one it is one that is there, or none.
+    const std::string found = NetworkInterfaceDetection::ptpStartInterface("");
+    CHECK((found.empty() ||
+           !NetworkInterfaceDetection::getInterfaceIPAddress(found).empty()));
+}
+
 TEST_CASE("Choosing twice chooses the same") {
     // The driver resolves this at start and again on reconfiguration; an
     // answer that moved between calls would put PTP and RTP on different
