@@ -183,3 +183,22 @@ TEST_CASE("The kernel's count of packets cut short, from the start of the daemon
     TruncationWatch none("no-such-file");
     CHECK(none.count() == 0);
 }
+
+TEST_CASE("The packets cut short are counted once a second, and warned of once") {
+    const std::string path = "TestStatusFile-poll.tmp";
+    const auto write = [&](int count) {
+        std::ofstream(path) << "IpExt: InTruncatedPkts\nIpExt: " << count << "\n";
+    };
+    write(5);
+    TruncationWatch watch(path);
+    CHECK_FALSE(watch.poll(kNow));
+    write(7);
+    CHECK_FALSE(watch.poll(kNow + std::chrono::milliseconds(999)));
+    CHECK(watch.polled() == 0);
+    CHECK(watch.poll(kNow + std::chrono::milliseconds(1000)));
+    CHECK(watch.polled() == 2);
+    write(9);
+    CHECK_FALSE(watch.poll(kNow + std::chrono::milliseconds(2000)));
+    CHECK(watch.polled() == 4);
+    std::remove(path.c_str());
+}
