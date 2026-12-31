@@ -185,12 +185,12 @@ extension DriverManager {
     /// means on; a file that cannot be read means off; otherwise the first
     /// "ptpEnabled": true or false in its text, and on when there is none.
     static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool) -> Bool {
-        guard fileExists else { return true }
+        guard fileExists else { return Self.ptpEnabledDefault }
         guard let data else { return false }
         let text = String(decoding: data, as: UTF8.self)
         guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return true }
+              let range = Range(match.range(at: 1), in: text) else { return Self.ptpEnabledDefault }
         return text[range] == "true"
     }
 

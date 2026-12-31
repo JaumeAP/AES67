@@ -391,6 +391,29 @@ daemon waits.
 **Suggested fix:** let the transmitter tell a doubt from no lock, and wait for
 the doubt to end before its first packet.
 
+### Review of the PTP-on-by-default branch, left for later
+
+- `PTPClockManager::recordMediaClockReference` (`PTPClock.h`, `PTPClock.cpp`)
+  has no caller in `packages/`. It was dead before the role went into it; the
+  role parameter is the only thing the branch added. Delete it with the dead
+  path it serves, or give it a caller.
+- A profile switched to ForcedSlave in a running driver does not re-apply the
+  role to a clock that already runs, so the clock stays master-capable until
+  Core Audio restarts. The Manager discloses this. Stop or re-apply the clocks
+  whose role changed, or keep the disclosure as accepted.
+- `NMOSRegistrationClient.cpp` reports the IS-04 clock as "internal", though PTP
+  is on by default and sender RTP follows the PTP clock. Report "ptp" when the
+  domain's clock runs and is locked, or correct the comment.
+- `DriverManager+PTP.swift` (`ptpEnabledWhenUnparsed`) scans the settings file
+  with a regex, a second reader of the driver's JSON format. One explicit load
+  result (missing, unreadable, parsed) at the parse site would replace it.
+- `withPTPRoleConstraint` is a pure function over `PTPMasterSettings`, but lives
+  in `PTPClock.cpp`; it belongs beside `PTPMasterSettings`.
+- `PTPClock.h` and `StreamClocks.h` include all of `CompatibilityProfile.h` for
+  the `PTPRoleConstraint` enum; a small header would do.
+- `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
+  in three places; one private accessor would hold it.
+
 ### The rules for who measures can only be tested with sockets and waits
 
 **Where:** `PTPDInterface::serviceLoop`
