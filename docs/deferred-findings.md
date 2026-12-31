@@ -413,6 +413,17 @@ the doubt to end before its first packet.
   the `PTPRoleConstraint` enum; a small header would do.
 - `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
   in three places; one private accessor would hold it.
+- The Manager does not apply the forced-master default. On a new installation
+  with a profile that forces master, the driver starts with PTP off
+  (`withPTPEnabledDefault`), but `DriverManager+PTP.swift` still shows
+  `ptpEnabled` on. The Manager needs the profile's role before it reads the
+  settings, and `loadPTPMasterSettings` runs before `loadCompatibilityProfile`.
+- A directory or a dangling symlink at the settings path is read as PTP on
+  (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
+  reads nothing, and `exists()` is false for a dangling link. Any existing entry
+  that is not a readable regular file should count as off. The driver's lookup
+  (`ConfigPaths.cpp`, stat and `S_ISREG`) can also pick another file than the
+  Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
 - The Manager keeps the saved `ptpMasterCapable` and the derived
   `effectiveMasterCapable` for one concept (`DriverManager.swift`), and the rule
   that picks between them lives in a doc comment. Publish only the effective

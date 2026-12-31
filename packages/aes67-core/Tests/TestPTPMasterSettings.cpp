@@ -52,6 +52,17 @@ struct TempConfig {
 
 }  // namespace
 
+TEST_CASE("A forced master starts with PTP off until the file names ptpEnabled") {
+    PTPMasterSettings fresh;   // no file: load() gives the defaults, not named
+    CHECK(AES67::withPTPEnabledDefault(fresh, true).ptpEnabled == false);
+    CHECK(AES67::withPTPEnabledDefault(fresh, false).ptpEnabled == true);
+
+    PTPMasterSettings named;
+    named.ptpEnabled = true;
+    named.ptpEnabledSaved = true;   // the file says on
+    CHECK(AES67::withPTPEnabledDefault(named, true).ptpEnabled == true);
+}
+
 TEST_CASE("The defaults turn the PTP clock on and master capability off") {
     const PTPMasterSettings defaults;
 

@@ -210,7 +210,7 @@ private:
 
     /// Gives the stream manager its PTP settings and the streams the host had.
     /// Before anything that can change a stream from outside is started.
-    void LoadStreams();
+    void LoadStreams(bool forcedMaster);
 
     // Calculate optimal ring buffer size based on sample rate
     // Returns size for desired latency (default: 3ms for network jitter tolerance)

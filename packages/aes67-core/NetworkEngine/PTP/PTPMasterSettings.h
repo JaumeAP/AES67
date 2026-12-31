@@ -28,6 +28,11 @@ struct PTPMasterSettings {
     /// grandmaster.
     bool ptpEnabled{true};
 
+    /// Whether the file names ptpEnabled. Set by load(), never written. A
+    /// profile that fixes this Mac as master turns the default off while
+    /// nothing is named; see withPTPEnabledDefault().
+    bool ptpEnabledSaved{false};
+
     /// Whether to refuse audio until the clock has locked. Only meaningful
     /// alongside ptpEnabled. False by default for the blunt reason that on
     /// a system carrying audio today, turning it on can only take audio
@@ -99,6 +104,10 @@ struct PTPMasterSettings {
     /// set.
     int dscp{-1};
 };
+
+/// The settings with the PTP default of the profile: off for a forced master
+/// that the file does not name ptpEnabled for, otherwise unchanged.
+PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedMaster);
 
 class PTPMasterSettingsManager {
 public:

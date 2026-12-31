@@ -104,6 +104,14 @@ int8_t migrateLogInterval(const std::string& json, const char* msKey, const char
 
 } // namespace
 
+PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedMaster) {
+    // A grandmaster that starts by itself on a new installation is a choice
+    // the installation has not made, so a forced master starts with PTP off
+    // until the file names it.
+    if (forcedMaster && !settings.ptpEnabledSaved) settings.ptpEnabled = false;
+    return settings;
+}
+
 PTPMasterSettings PTPMasterSettingsManager::load() {
     PTPMasterSettings settings; // defaults: masterCapable=false, i.e. old slave-only behavior
 
@@ -124,7 +132,10 @@ PTPMasterSettings PTPMasterSettingsManager::load() {
     const std::string json = buffer.str();
 
     if (auto v = extractBoolField(json, "masterCapable")) settings.masterCapable = *v;
-    if (auto v = extractBoolField(json, "ptpEnabled")) settings.ptpEnabled = *v;
+    if (auto v = extractBoolField(json, "ptpEnabled")) {
+        settings.ptpEnabled = *v;
+        settings.ptpEnabledSaved = true;
+    }
     if (auto v = extractBoolField(json, "requireLock")) settings.requireLock = *v;
     if (auto v = extractStringField(json, "clockSourceKind")) settings.clockSourceKind = *v;
     if (auto v = extractStringField(json, "lockToDeviceUID")) settings.lockToDeviceUID = *v;
