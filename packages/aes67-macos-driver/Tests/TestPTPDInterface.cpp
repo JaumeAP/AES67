@@ -180,7 +180,44 @@ private:
     int moved_{0};
 };
 
+/// What is written to stderr while it lives. Put back also when a REQUIRE
+/// leaves the case.
+struct CaughtErrors {
+    std::ostringstream log;
+    std::streambuf* const before{std::cerr.rdbuf(log.rdbuf())};
+    CaughtErrors() = default;
+    CaughtErrors(const CaughtErrors&) = delete;
+    CaughtErrors& operator=(const CaughtErrors&) = delete;
+    ~CaughtErrors() { std::cerr.rdbuf(before); }
+};
+
 }  // namespace
+
+TEST_CASE("A slave that cannot start leaves what a daemon with no lock says") {
+    constexpr uint16_t kEvent = 10351;
+    const std::string path = TempSocketPath("kept");
+    PTPServiceServer server(path);
+    REQUIRE(server.start());
+    const PortHolder holder(kEvent);
+    REQUIRE(holder.holds());
+    PTPDInterface ptp(false);
+    ptp.setServiceSocketPath(path);
+    ptp.setLoopbackPorts(kEvent, kEvent + 1);
+    ptp.setStartRetryPause(kRetryPause);
+    REQUIRE(ptp.init("lo0"));
+    ptp.start();
+
+    PTPServiceStatus status;
+    status.grandmasterIdentity[7] = 0x2A;
+    const auto named = [&] {
+        server.publish(status);
+        return ptp.getDiagnostics().masterClockID == "00:00:00:00:00:00:00:2a";
+    };
+    REQUIRE(waitFor(named, std::chrono::milliseconds(4000)));
+    // Past the grace a daemon without a lock is given, and several attempts.
+    CHECK_FALSE(waitFor([&] { return !named(); }, std::chrono::milliseconds(7000)));
+    ptp.stop();
+}
 
 TEST_CASE("PTPDInterface Reads The Daemon When Its Socket Is There") {
     // When the daemon's socket exists, the measurements come from there
@@ -435,8 +472,8 @@ TEST_CASE("No change of who measures moves the timestamp of a sender that is on 
 
 TEST_CASE("A slave that cannot start is tried again, and that is said once") {
     constexpr uint16_t kEvent = 10341;
-    std::ostringstream log;
-    std::streambuf* const before = std::cerr.rdbuf(log.rdbuf());
+    const CaughtErrors caught;
+    const std::ostringstream& log = caught.log;
     const std::string path = TempSocketPath("ports");
     auto server = std::make_unique<PTPServiceServer>(path);
     auto holder = std::make_unique<PortHolder>(kEvent);
@@ -473,15 +510,14 @@ TEST_CASE("A slave that cannot start is tried again, and that is said once") {
         CHECK(sender.moved() == 0);
         ptp.stop();
     }
-    std::cerr.rdbuf(before);
     CHECK(occurrences(log.str(), "Failed to bind event socket") == 1);
     CHECK(occurrences(log.str(), "Failed to start PTP slave") == 1);
 }
 
 TEST_CASE("A clock that can be master and cannot start is tried again, and that is said once") {
     constexpr uint16_t kEvent = 10345;
-    std::ostringstream log;
-    std::streambuf* const before = std::cerr.rdbuf(log.rdbuf());
+    const CaughtErrors caught;
+    const std::ostringstream& log = caught.log;
     auto holder = std::make_unique<PortHolder>(kEvent);
     PTPDInterface ptp(false);
     ptp.enableMasterCapability(PTPClockSourceKind::Internal);
@@ -522,7 +558,6 @@ TEST_CASE("A clock that can be master and cannot start is tried again, and that 
     std::this_thread::sleep_for(kRetryPause * 5 / 2);
     CHECK(isFree(kEvent));
     CHECK_FALSE(ptp.getDiagnostics().isLocked);
-    std::cerr.rdbuf(before);
     // Once at each outage.
     CHECK(occurrences(log.str(), "Failed to bind event socket") == 2);
     CHECK(occurrences(log.str(), "Failed to start PTP arbitrator") == 2);

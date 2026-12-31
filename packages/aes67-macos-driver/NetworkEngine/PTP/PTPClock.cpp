@@ -393,7 +393,7 @@ bool PTPClock::isMediaClockLocked() const {
     //    points correlate RTP timestamps to real PTP time. This gives
     //    multi-device synchronization.
     //
-    // 2. Local clock fallback: PTP is not available (stub mode), but we
+    // 2. Local clock fallback: PTP has no lock, or was not asked for, but we
     //    still have valid reference points correlating RTP timestamps to
     //    local time. This gives single-device timing — enough for audio
     //    to flow correctly through this driver, just not synchronized
@@ -403,7 +403,7 @@ bool PTPClock::isMediaClockLocked() const {
     //   - At least one valid reference point
     //   - The reference is recent (not stale)
     //   - If PTP IS locked, also require PLL lock for full accuracy
-    //   - If PTP is NOT locked (stub), accept local-clock-based references
+    //   - If PTP is NOT locked, accept local-clock-based references
 
     std::lock_guard<std::mutex> lock(mediaClockMutex_);
 
@@ -428,7 +428,7 @@ bool PTPClock::isMediaClockLocked() const {
         return true;
     }
 
-    // PTP not locked (stub mode): accept local-clock-based recovery.
+    // PTP not locked: accept local-clock-based recovery.
     // We have a valid, recent reference point — that's sufficient for
     // single-device operation using the local system clock.
     return true;
