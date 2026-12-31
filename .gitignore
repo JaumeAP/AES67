@@ -57,8 +57,7 @@ Icon
 # Serena plugin.
 .serena/
 
-# npx-skills universal-format mirror of .claude/skills/ (not read by any
-# tooling in this repository; .claude/skills/ is the copy that matters).
+# Skills installed by npx-skills; nothing in this repository reads them.
 .agents/
 
 # Per-machine Claude Code permission overrides (e.g. additionalDirectories) --
