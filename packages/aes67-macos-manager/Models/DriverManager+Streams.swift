@@ -72,8 +72,6 @@ extension DriverManager {
         switch result {
         case .success:
             break
-        case .noChannels:
-            showAlert(title: "Cannot add \(name)", message: "Its description says that it has no channels.")
         case .sampleRateMismatch(let streamRate, let deviceRate):
             showAlert(title: "Cannot add \(name)",
                       message: "It is at \(streamRate) Hz and the device at \(Int(deviceRate)) Hz. "
@@ -205,20 +203,7 @@ extension DriverManager {
         try? FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
 
         let config = DriverConfiguration(
-            streams: streams.map { stream in
-                StreamConfig(
-                    id: stream.id.uuidString,
-                    name: stream.name,
-                    description: stream.description,
-                    multicastIP: stream.multicastIP,
-                    port: stream.port,
-                    encoding: stream.encoding,
-                    sampleRate: stream.sampleRate,
-                    numChannels: stream.numChannels,
-                    payloadType: stream.payloadType,
-                    ptpDomain: stream.ptpDomain
-                )
-            },
+            streams: streams.map(StreamConfig.init),
             mappings: streams.compactMap { $0.mapping }
         )
 

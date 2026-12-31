@@ -25,9 +25,9 @@ struct DiscoveredSessionsView: View {
     /// window is open, exactly like the driver's half.
     @StateObject private var nmos = NmosController()
 
-    /// The session whose Add found the device at another sample rate, and its
-    /// own rate, while the user is asked what to do.
-    @State private var mismatched: (session: UnifiedSession, sampleRate: UInt32)?
+    /// The session whose Add found the device at another sample rate, while
+    /// the user is asked what to do.
+    @State private var mismatched: ParsedSDPInfo?
 
     /// The one list: what the driver heard, plus what NMOS offered, merged on
     /// the destination the audio is on.
@@ -66,28 +66,14 @@ struct DiscoveredSessionsView: View {
     }
 
     var body: some View {
-        ZStack {
-            VStack(alignment: .leading, spacing: 0) {
-                header
-                Divider()
-                content
-                Divider()
-                footer
-            }
-
-            if let mismatched {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-
-                SampleRateMismatchAlert(
-                    streamRate: mismatched.sampleRate,
-                    deviceRate: driverManager.currentDeviceSampleRate,
-                    onChangeDevice: { changeDeviceAndAdd(mismatched.session, at: mismatched.sampleRate) },
-                    onCancel: { self.mismatched = nil }
-                )
-                .shadow(radius: 20)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            content
+            Divider()
+            footer
         }
+        .sampleRateQuestion($mismatched) { add($0) }
         .frame(minWidth: 560, minHeight: 420)
         .onAppear {
             driverManager.refreshDiscoveredSessions()
@@ -185,21 +171,18 @@ struct DiscoveredSessionsView: View {
     /// (docs/deferred-findings.md).
     private func add(_ session: UnifiedSession) {
         do {
-            let parsed = try SDPImport.parse(session)
-            let result = driverManager.addStream(parsed)
-            if case .sampleRateMismatch(let streamRate, _) = result {
-                mismatched = (session, streamRate)
-            } else {
-                driverManager.explainRefusal(result, of: parsed.name)
-            }
+            add(try SDPImport.parse(session))
         } catch {
             driverManager.showAlert(title: "Cannot add that session", message: error.localizedDescription)
         }
     }
 
-    private func changeDeviceAndAdd(_ session: UnifiedSession, at sampleRate: UInt32) {
-        mismatched = nil
-        let name = session.name.isEmpty ? "that session" : session.name
-        if driverManager.changeSampleRate(to: sampleRate, for: name) { add(session) }
+    private func add(_ parsed: ParsedSDPInfo) {
+        let result = driverManager.addStream(parsed)
+        if case .sampleRateMismatch = result {
+            mismatched = parsed
+        } else {
+            driverManager.explainRefusal(result, of: parsed.name)
+        }
     }
 }
