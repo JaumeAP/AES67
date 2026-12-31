@@ -54,7 +54,7 @@ struct TempConfig {
 
 }  // namespace
 
-TEST_CASE("The defaults follow a clock and never offer one") {
+TEST_CASE("The defaults turn the PTP clock on and master capability off") {
     const PTPMasterSettings defaults;
 
     CHECK(defaults.masterCapable == false);

@@ -20,7 +20,8 @@ struct PTPMasterSettings {
     bool masterCapable{false}; // false: PTPDInterface stays slave-only, unchanged from before this feature existed
 
     /// Whether the driver runs a PTP clock at all — see
-    /// StreamManager::setPTPEnabled(). On by default, as a slave: without it
+    /// StreamManager::setPTPEnabled(). On by default, as a slave unless the
+    /// active profile fixes the role as master (ForcedMaster): without it
     /// the RTP timestamps of what this Mac sends follow its own clock and
     /// not the network's. While there is no lock they do that anyway, and
     /// audio does not wait (requireLock). Never tested against a hardware
