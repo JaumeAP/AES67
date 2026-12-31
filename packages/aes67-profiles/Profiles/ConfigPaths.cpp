@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -59,14 +60,54 @@ bool isNonRegularEntry(const std::string& path) {
            !std::filesystem::is_regular_file(path, ec);
 }
 
+bool replaceNonRegularEntry(const std::string& path, const std::string& content, const char* who) {
+    std::error_code statusError;
+    const auto status = std::filesystem::symlink_status(path, statusError);
+    const bool danglingLink = status.type() == std::filesystem::file_type::symlink &&
+                              !std::filesystem::exists(path, statusError);
+    std::error_code emptyError;
+    const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
+                                std::filesystem::is_empty(path, emptyError) && !emptyError;
+    if (!danglingLink && !emptyDirectory) {
+        AES67_LOGF("%s: %s is not a file and is not empty; not saving over it", who, path.c_str());
+        return false;
+    }
+
+    const std::string temp = path + ".tmp";
+    {
+        std::ofstream out(temp);
+        if (!out.is_open()) {
+            AES67_LOGF("%s: Failed to open %s for writing", who, temp.c_str());
+            return false;
+        }
+        out << content;
+        out.close();
+        if (!out) {
+            std::error_code cleanupError;
+            std::filesystem::remove(temp, cleanupError);
+            AES67_LOGF("%s: Failed to write %s", who, temp.c_str());
+            return false;
+        }
+    }
+
+    // remove() on a directory is rmdir: it fails if the directory has filled up since.
+    std::error_code replaceError;
+    if (emptyDirectory) std::filesystem::remove(path, replaceError);
+    if (!replaceError) std::filesystem::rename(temp, path, replaceError);
+    if (replaceError) {
+        std::error_code cleanupError;
+        std::filesystem::remove(temp, cleanupError);
+        AES67_LOGF("%s: Failed to replace %s", who, path.c_str());
+        return false;
+    }
+    return true;
+}
+
 std::string findExistingOrNonRegularConfig(const char* envVar, const std::string& fileName,
                                            bool systemBeforeHome) {
-    const std::vector<std::string> paths = configSearchPaths(envVar, fileName, systemBeforeHome);
-    for (const auto& path : paths) {
-        struct stat st;
-        if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return path;
-    }
-    for (const auto& path : paths) {
+    const std::string existing = findExistingConfig(envVar, fileName, systemBeforeHome);
+    if (!existing.empty()) return existing;
+    for (const auto& path : configSearchPaths(envVar, fileName, systemBeforeHome)) {
         if (isNonRegularEntry(path)) return path;
     }
     return "";

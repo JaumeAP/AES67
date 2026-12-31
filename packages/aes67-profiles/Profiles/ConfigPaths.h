@@ -46,6 +46,15 @@ std::string findExistingConfig(const char* envVar, const std::string& fileName,
 /// a symlink whose target is missing. A missing path is not such an entry.
 bool isNonRegularEntry(const std::string& path);
 
+/// Writes `content` beside the non-regular entry at `path` and replaces the
+/// entry with it only when the entry is a dangling link or an empty directory.
+/// Anything else is left alone: the refusal is logged, with `who` as prefix,
+/// and nothing is written. True when the entry now holds `content`.
+///
+/// Decides before it writes, so a refused entry never has a temporary file
+/// created beside it. A failed write leaves the entry where it was.
+bool replaceNonRegularEntry(const std::string& path, const std::string& content, const char* who);
+
 /// `findExistingConfig`, and when that finds nothing, the first path from
 /// `configSearchPaths` that holds a non-regular entry, or "" when none does.
 /// For a reader that must treat such an entry as its file, and not fall back
