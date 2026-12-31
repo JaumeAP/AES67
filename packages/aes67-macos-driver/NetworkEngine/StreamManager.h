@@ -117,10 +117,6 @@ public:
     void setPlayoutDelaySamples(uint32_t samples) {
         playoutDelaySamples_.store(samples, std::memory_order_relaxed);
     }
-    uint32_t getPlayoutDelaySamples() const {
-        return playoutDelaySamples_.load(std::memory_order_relaxed);
-    }
-
     /// Whether this driver runs a PTP clock at all.
     ///
     /// When enabled, adding a stream starts (or joins) a PTPClock for that
@@ -139,7 +135,6 @@ public:
     /// without them; this is the one change here that can't be checked by
     /// building and running the tests. Turn it on knowingly.
     void setPTPEnabled(bool enabled);
-    bool isPTPEnabled() const { return clocks_.enabled(); }
 
     /// Whether a stream carries no audio until the PTP clock of its domain has
     /// locked. Off by default even when PTP is enabled: on a system that
@@ -155,7 +150,6 @@ public:
     /// sender counts its timestamps on from where they were, and stopping for a
     /// change of grandmaster would cost more than it saves.
     void setRequirePTPLock(bool require) { clocks_.setRequireLock(require); }
-    bool getRequirePTPLock() const { return clocks_.requiresLock(); }
 
     /// No stream that waits starts any more, and no callback comes from that,
     /// once this returns. For the owner of the callbacks, before it goes.
@@ -174,10 +168,6 @@ public:
     void setIgnoreRefClockMismatch(bool ignore) {
         ignoreRefClockMismatch_.store(ignore, std::memory_order_relaxed);
     }
-    bool getIgnoreRefClockMismatch() const {
-        return ignoreRefClockMismatch_.load(std::memory_order_relaxed);
-    }
-
     /// The PTP grandmaster every current stream is locked to, or empty if
     /// no stream has declared one. What canAddStream() compares against.
     std::string getActiveGrandmaster() const;
@@ -187,7 +177,6 @@ public:
     /// (canAddStream). Defaults to AES67, which imposes only AES67's own
     /// mandatory configuration. See CompatibilityProfile.h.
     void setCompatibilityProfile(CompatibilityProfileKind kind);
-    CompatibilityProfileKind getCompatibilityProfileKind() const;
 
     //
     // Stream Management - RX
@@ -200,9 +189,6 @@ public:
     /// Add an RX stream with explicit channel mapping.
     StreamID addStream(const SDPSession& sdp, const ChannelMapping& mapping,
                        std::string* errorOut = nullptr);
-
-    /// Import an RX stream from an SDP file on disk.
-    StreamID importSDPFile(const std::string& filepath);
 
     /// Import an RX stream from wherever the description is published: a
     /// local path, file://, http:// or rtsp:// (DESCRIBE). The reference
@@ -280,9 +266,6 @@ public:
         const ChannelMapping& mapping,
         int dscp = -1
     );
-
-    // Export stream to SDP file
-    bool exportSDPFile(const StreamID& id, const std::string& filepath);
 
     //
     // Channel Mapping
@@ -409,9 +392,6 @@ public:
     // false (RX) for callers that predate this distinction.
     bool canAddStream(const SDPSession& sdp, bool isTransmit = false, std::string* errorOut = nullptr) const;
 
-    // Get detailed error message for why stream can't be added
-    std::string getAddStreamError(const SDPSession& sdp, bool isTransmit = false) const;
-
     //
     // Device State
     //
@@ -422,9 +402,6 @@ public:
 
     // Set current device sample rate (validates against streams)
     bool setDeviceSampleRate(double sampleRate);
-
-    // Get current device sample rate
-    double getDeviceSampleRate() const { return currentDeviceSampleRate_; }
 
     // Get available channel count
     size_t getAvailableChannelCount() const;
@@ -449,9 +426,6 @@ public:
 
     // Enable/disable auto-save (automatically save after add/remove/update)
     void setAutoSave(bool enabled) { autoSaveEnabled_ = enabled; }
-
-    // Get auto-save state
-    bool isAutoSaveEnabled() const { return autoSaveEnabled_; }
 
     //
     // Callbacks
@@ -632,13 +606,13 @@ private:
 
     // Active compatibility profile. Atomic, not mutex-guarded: canAddStream()
     // reads it both with streamsMutex_ held (via addStream) and without it
-    // (via getAddStreamError), so it can't take the lock itself.
+    // (called directly), so it can't take the lock itself.
     std::atomic<CompatibilityProfileKind> profileKind_{CompatibilityProfileKind::AES67};
 
     // Running totals for CompatibilityProfile::maxTotalChannels — atomic
     // for the same reason profileKind_ is: canAddStream() must be callable
     // both with streamsMutex_ held (addStream/createTxStream) and without
-    // it (getAddStreamError), so it can't take the lock to sum streams_
+    // it (called directly), so it can't take the lock to sum streams_
     // itself. Kept in step by insertStream on success and by
     // removeStream/removeAllStreams on removal — see those for the actual
     // increment/decrement.
@@ -674,7 +648,7 @@ private:
     // Its own mutex rather than streamsMutex_, for the same reason
     // profileKind_ is atomic: canAddStream() is called both with
     // streamsMutex_ held (addStream/createTxStream) and without it
-    // (getAddStreamError), so it can't take that lock itself.
+    // (called directly), so it can't take that lock itself.
     mutable std::mutex refClockMutex_;
     std::string activeGrandmaster_;
     std::atomic<bool> ignoreRefClockMismatch_{false};
