@@ -32,11 +32,14 @@ everything() {
 # ref it does not have yet, against where it left the default branch.
 files=""
 saw_refs=0
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   saw_refs=1
   [[ $local_sha =~ $zeros ]] && continue # a deletion
   [ -n "${remote_sha:-}" ] || everything
+  # A release is checked whole: what a tag points at is mostly on the default
+  # branch already, and no difference would select it.
+  [[ $remote_ref == refs/tags/* ]] && everything
   if [[ $remote_sha =~ $zeros ]]; then
     base="$(git merge-base "$local_sha" "refs/remotes/$remote/$default_branch" 2>/dev/null)" || everything
   else

@@ -61,6 +61,17 @@ func runSessionListTests() {
     check(both.contains { $0.multicastAddress == "239.69.0.9" && $0.routes == [.nmos] },
           "and it is marked as NMOS only")
 
+    // Known only by NMOS, the domain is the one its transport file states,
+    // with a destination or without one.
+    let clock = "\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:5\r\n"
+    for (address, port) in [("239.69.0.9", 5006), ("239.69.0.9", 0)] {
+        let stated = NmosSessionCandidate(senderId: "s-5", label: "Domain", host: "other.local",
+                                          sdp: transportFile(address: address, port: port) + clock)
+        let listed = SessionList.merge(driverSessions: [], nmosCandidates: [stated])
+        check(listed.first?.ptpDomain == 5, "the transport file's domain, port \(port)")
+    }
+    check(both.first { $0.multicastAddress == "239.69.0.9" }?.ptpDomain == 0, "none stated")
+
     // Same destination, different ports: two flows, not one.
     let otherPort = NmosSessionCandidate(senderId: "s-3", label: "Studio Mic 1",
                                          host: "node.local",

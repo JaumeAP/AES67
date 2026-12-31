@@ -18,27 +18,23 @@ enum SDPClock {
     /// domain does not leave the session's standing. `a=clock-domain:PTPv2 <n>`
     /// is RAVENNA's, and answers when no reference clock does.
     static func domain(in lines: SDPLines) -> Int {
-        var referenceClock: Int?
-        var clockDomain: Int?
-        var mediaNamedClock = false
-
-        for (attributes, ofMedia) in [(lines.session, false), (lines.audio, true)] {
-            for line in attributes where line.hasPrefix("a=") {
-                let attribute = line.dropFirst(2)
-                if attribute.hasPrefix("ts-refclk:") {
-                    if ofMedia && !mediaNamedClock {
-                        referenceClock = nil
-                        mediaNamedClock = true
-                    }
-                    if attribute.hasPrefix("ts-refclk:ptp="), let stated = lastNumber(of: attribute) {
-                        referenceClock = stated
-                    }
-                } else if attribute.hasPrefix("clock-domain:") || attribute.contains("ptp-domain") {
-                    clockDomain = lastNumber(of: attribute) ?? clockDomain
-                }
-            }
-        }
+        let ofMedia = referenceClocks(of: lines.audio)
+        let referenceClock = (ofMedia.isEmpty ? referenceClocks(of: lines.session) : ofMedia)
+            .filter { $0.hasPrefix("ts-refclk:ptp=") }
+            .compactMap(lastNumber).last
+        let clockDomain = attributes(of: lines.session + lines.audio)
+            .filter { !$0.hasPrefix("ts-refclk:")
+                && ($0.hasPrefix("clock-domain:") || $0.contains("ptp-domain")) }
+            .compactMap(lastNumber).last
         return referenceClock ?? clockDomain ?? 0
+    }
+
+    private static func attributes(of lines: [String]) -> [Substring] {
+        lines.filter { $0.hasPrefix("a=") }.map { $0.dropFirst(2) }
+    }
+
+    private static func referenceClocks(of lines: [String]) -> [Substring] {
+        attributes(of: lines).filter { $0.hasPrefix("ts-refclk:") }
     }
 
     /// The last field of an attribute as a domain, which is one octet

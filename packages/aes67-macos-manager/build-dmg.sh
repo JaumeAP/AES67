@@ -63,6 +63,16 @@ for carried in "$MANAGER" "$CONTROLLER" "$DRIVER" \
 done
 [ "$MISSING" -eq 0 ] || exit 1
 
+# The installer carries copies: an app that was built again after it is not the
+# one that would be packed.
+for built in "$SCRIPT_DIR/AES67Manager.app" "$SCRIPT_DIR/../aes67-macos-controller/AES67Controller.app"; do
+    name="$(basename "$built")"
+    if [ -d "$built" ] && ! diff -rq "$built" "$APP/Contents/Resources/$name" > /dev/null; then
+        echo "ERROR: the installer does not carry the $name that is built now. Run build-installer.sh again." >&2
+        exit 1
+    fi
+done
+
 WANTED="$(< "$DRIVER_PACKAGE/VERSION.txt")"
 CARRIED_VERSION="$(plutil -extract CFBundleShortVersionString raw "$DRIVER/Contents/Info.plist")"
 CARRIED_VERSION="$CARRIED_VERSION-build.$(plutil -extract CFBundleVersion raw "$DRIVER/Contents/Info.plist")"

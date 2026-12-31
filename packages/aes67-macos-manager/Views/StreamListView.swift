@@ -21,12 +21,11 @@ struct StreamListView: View {
     @State private var streamToRemove: StreamInfo?
     @State private var showingRemoveConfirmation = false
 
-    // Sample rate mismatch handling for SDP imports
-    @State private var showingSampleRateMismatchAlert = false
+    /// An import that found the device at another sample rate, while the user
+    /// is asked what to do.
     @State private var pendingSDPImport: ParsedSDPInfo?
 
     var body: some View {
-        ZStack {
         List(selection: $selectedStream) {
             Section("Active Streams (\(driverManager.streams.count))") {
                 ForEach(driverManager.streams) { stream in
@@ -104,40 +103,7 @@ struct StreamListView: View {
         } message: { stream in
             Text("Are you sure you want to remove \"\(stream.name)\"? This will stop receiving audio from this stream.")
         }
-
-            // Sample rate mismatch overlay for SDP imports
-            if showingSampleRateMismatchAlert, let pending = pendingSDPImport {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-
-                SampleRateMismatchAlert(
-                    streamRate: pending.sampleRate,
-                    deviceRate: driverManager.currentDeviceSampleRate,
-                    onChangeDevice: {
-                        handleChangeSampleRateForSDPImport()
-                    },
-                    onCancel: {
-                        showingSampleRateMismatchAlert = false
-                        pendingSDPImport = nil
-                    }
-                )
-                .shadow(radius: 20)
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: showingSampleRateMismatchAlert)
-    }
-
-    // MARK: - Sample Rate Mismatch Handling for SDP Import
-
-    private func handleChangeSampleRateForSDPImport() {
-        guard let pending = pendingSDPImport else { return }
-        showingSampleRateMismatchAlert = false
-        pendingSDPImport = nil
-
-        if driverManager.changeSampleRate(to: pending.sampleRate, for: pending.name) {
-            add(pending)
-        }
+        .sampleRateQuestion($pendingSDPImport) { add($0) }
     }
 
     /// Adds a dropped stream and says what came of it, whichever it is.
@@ -149,8 +115,7 @@ struct StreamListView: View {
             showingSuccessAlert = true
         case .sampleRateMismatch:
             pendingSDPImport = parsed
-            showingSampleRateMismatchAlert = true
-        case .noChannels, .channelLimitExceeded:
+        case .channelLimitExceeded:
             driverManager.explainRefusal(result, of: parsed.name)
         }
     }

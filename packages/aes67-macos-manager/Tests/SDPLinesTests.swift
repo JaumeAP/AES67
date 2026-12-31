@@ -31,6 +31,40 @@ func runSDPLinesTests() {
         checkEqual(lines.address, "239.69.0.1", "its address: \(what)")
     }
 
+    // What the driver refuses is malformed here too: numbers are digits only,
+    // and an address is one of the family that the line states.
+    let rtpmap = "a=rtpmap:96 L24/48000/8\r\n"
+    for bad in ["c=IN IP4 239.1.1.999/32", "c=IN IP4 239.01.1.1", "c=IN IP4 239.1.1.1/+5",
+                "c=IN IP4 239.1.1.1/32x", "c=IN IP4 239.1.1.1/32/2x", "c=IN IP4 239.1.1.1/32/2/2",
+                "c=IN IP4 FF15::101", "c=IN IP6 239.1.1.1", "c=IN IP6 FF15::101/2/2", "c=IN IP6 FF15:::1",
+                "c=IN IP4 a.b", "m=audio +5004 RTP/AVP 96", "m=audio 5004/x RTP/AVP 96",
+                "m=audio 5004/2/2 RTP/AVP 96", "m=audio 5004 RTP/AVP +96", "a=rtpmap:+96 L24/48000/8",
+                "a=rtpmap:96 L24/+48000/8", "a=rtpmap:96 L24/48000/+8", "a=rtpmap:96 L24//8",
+                "t=0", "t=0 x", "a=ptime", "a=ptime:0", "a=ptime:1001", "a=ptime:x",
+                "a=framecount:x", "a=framecount:-1", "a=framecount:4294967296",
+                "a=source-filter: incl IN IP4 239.69.0.1", "a=source-filter: only IN IP4 * 192.168.1.1"] {
+        let media = bad.hasPrefix("m=") ? bad + "\r\n" + rtpmap : audio + bad + "\r\n"
+        check(SDPLines(head + media).malformed == bad, "refused as the driver does: \(bad)")
+    }
+    for good in ["c=IN IP4 239.1.1.1/32/2", "c=IN IP4 host.example", "c=IN IP6 FF15::101/2",
+                 "c=IN IP6 ::ffff:192.168.1.1", "m=audio 5004/2 RTP/AVP 96", "t=0 0",
+                 "a=ptime:0.125", "a=framecount:64-192", "a=source-filter: INCL IN IP4 * 192.168.1.1"] {
+        let media = good.hasPrefix("m=") ? good + "\r\n" + rtpmap : audio + good + "\r\n"
+        checkEqual(SDPLines(head + media).malformed, nil, "taken as the driver does: \(good)")
+    }
+
+    // v= and o= are the session's: after a media they open another one.
+    for bad in ["v=1", "o=- 1 1 IN IP4", "o=- x 1 IN IP4 192.168.1.10", "o=- 1 1 IN IP4 192.168.1.999"] {
+        checkEqual(SDPLines(bad + "\r\n" + head + audio).malformed, bad, "refused as the driver does: \(bad)")
+    }
+
+    // A description needs a name, which may be one space (RFC 4566 sec 5.3).
+    let nameless = "v=0\r\nc=IN IP4 239.69.0.1/32\r\n"
+    check(SDPLines(nameless + audio).problem == .missingSessionName, "no s=")
+    check(SDPLines(nameless + "s=\r\n" + audio).problem == .missingSessionName, "an empty s=")
+    check(SDPLines(nameless + "s= \r\n" + audio).problem == nil, "a name of one space")
+    check(SDPLines(head + audio).problem == nil, "nothing wrong with it")
+
     // With none that can be opened, the first one is described.
     let inactive = SDPLines(head + audio + "a=inactive\r\n" + usable + "a=inactive\r\n")
     check(inactive.port == 5004, "all of them inactive")

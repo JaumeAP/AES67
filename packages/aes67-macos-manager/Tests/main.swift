@@ -16,6 +16,7 @@ runSDPClockTests()
 runSDPLinesTests()
 runSDPImportTests()
 runStreamInfoTests()
+runDriverInstallerTests()
 runNmosClockAndChannelMapTests()
 runFixedSinkTests()
 

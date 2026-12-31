@@ -84,6 +84,7 @@ let package = Package(
                 "Models/NmosController.swift",
                 "Models/SessionList.swift",
                 "Models/DriverVersion.swift",
+                "Models/DriverInstaller.swift",
                 "Models/SDPLines.swift",
                 "Models/SDPClock.swift",
                 "Models/SDPImport.swift",
