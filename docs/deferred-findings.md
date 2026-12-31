@@ -197,6 +197,17 @@ fixes it.
   call to ALSA and the side the conversion is on differ. One function that
   takes the call can hold the waiting and the recovery.
 
+- **The Manager no longer reads `a=ptp-domain`.** `SDPClock.swift` follows the
+  driver and reads only `a=clock-domain:PTPv2 <n>`, the last one. An import of a
+  description that carries only `a=ptp-domain:N` lands on domain 0 where the old
+  reading kept N. This is the owner's decision (documented, not warned).
+
+- **The Manager's SDP grammar is still a hand copy.** `SDPLines.swift` accepts
+  and refuses media descriptions by its own rules, and `SDPLinesTests.swift`
+  repeats the cases of the core by hand (`SDPLinesTests.swift:47`). The shared
+  fixture `packages/aes67-core/Tests/fixtures/sdp-clock-domain.txt` covers only
+  clock domains. Add an accept/refuse corpus that both sides read.
+
 ## Two parts of the standards that are not implemented
 
 - **mDNS conflict defence (RFC 6762 sec 9).** `MdnsResponder`
