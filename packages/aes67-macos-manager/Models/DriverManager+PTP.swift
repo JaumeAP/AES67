@@ -180,15 +180,12 @@ extension DriverManager {
         }
     }
 
-    /// The ptpEnabled of a settings file that does not parse as JSON, read the
-    /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
-    /// means on; a file that cannot be read means off; otherwise the first
-    /// "ptpEnabled": true or false in its text, and on when there is none.
     /// The ptpEnabled the text names, read as the driver reads it (JsonFields.cpp):
-    /// the first literal true or false after the key; nil when the text names none.
+    /// the first literal true or false after the key, with ASCII blanks only
+    /// between them; nil when the text names none.
     static func ptpEnabledNamedInText(_ data: Data) -> Bool? {
         let text = String(decoding: data, as: UTF8.self)
-        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
+        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"[ \t\r\n\x{0B}\x{0C}]*:[ \t\r\n\x{0B}\x{0C}]*(true|false)"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text) else { return nil }
         return text[range] == "true"
