@@ -19,30 +19,62 @@ namespace AES67 {
 
 namespace {
 
-/// Whether something is at `path` that is not a regular file: a directory, or a
-/// symlink whose target is missing. Such an entry holds no readable settings.
-bool isNonRegularEntry(const std::string& path) {
-    std::error_code ec;
-    const auto status = std::filesystem::symlink_status(path, ec);
-    return !ec && status.type() != std::filesystem::file_type::not_found &&
-           !std::filesystem::is_regular_file(path, ec);
+/// Writes the settings beside a non-regular entry at `path` and replaces the
+/// entry with the file only when it is a dangling link or an empty directory.
+/// Anything else is left alone, and the refusal is logged.
+bool replaceNonRegularEntry(const std::string& path, const std::string& json) {
+    const std::string temp = path + ".tmp";
+    {
+        std::ofstream out(temp);
+        if (!out.is_open()) {
+            AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", temp.c_str());
+            return false;
+        }
+        out << json;
+        out.close();
+        if (!out) {
+            std::error_code cleanupError;
+            std::filesystem::remove(temp, cleanupError);
+            AES67_LOGF("PTPMasterSettingsManager: Failed to write %s", temp.c_str());
+            return false;
+        }
+    }
+    std::error_code statusError;
+    const auto status = std::filesystem::symlink_status(path, statusError);
+    const bool danglingLink = status.type() == std::filesystem::file_type::symlink &&
+                              !std::filesystem::exists(path, statusError);
+    std::error_code emptyError;
+    const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
+                                std::filesystem::is_empty(path, emptyError) && !emptyError;
+    std::error_code cleanupError;
+    if (!danglingLink && !emptyDirectory) {
+        std::filesystem::remove(temp, cleanupError);
+        AES67_LOGF("PTPMasterSettingsManager: %s is not a file and is not empty; not saving over it",
+                   path.c_str());
+        return false;
+    }
+    // remove() on a directory is rmdir: it fails if the directory has filled up since.
+    std::error_code replaceError;
+    if (emptyDirectory) std::filesystem::remove(path, replaceError);
+    if (!replaceError) std::filesystem::rename(temp, path, replaceError);
+    if (replaceError) {
+        std::filesystem::remove(temp, cleanupError);
+        AES67_LOGF("PTPMasterSettingsManager: Failed to replace %s", path.c_str());
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
 
 PTPMasterSettingsManager::PTPMasterSettingsManager() {
-    std::string existing = findExistingConfig();
-    // A regular file is preferred. Failing that, the first non-regular entry on
-    // the search path is the file, so load() reads it as off instead of falling
-    // back to the defaults, PTP on.
-    if (existing.empty()) {
-        for (const auto& path : getConfigSearchPaths()) {
-            if (isNonRegularEntry(path)) {
-                existing = path;
-                break;
-            }
-        }
-    }
+    // A non-regular entry on the search path is taken as the file, so load()
+    // reads it as off instead of falling back to the defaults, PTP on. It is
+    // not checked for writability: a save into it that cannot be written is
+    // refused and logged. Choosing a writable path instead would let a directory
+    // the user cannot write read as PTP on.
+    const std::string existing =
+        findExistingOrNonRegularConfig("AES67_PTP_MASTER_CONFIG_PATH", kDefaultConfigFile);
     if (!existing.empty()) {
         configPath_ = existing;
     } else {
@@ -62,14 +94,6 @@ PTPMasterSettingsManager::PTPMasterSettingsManager() {
 PTPMasterSettingsManager::~PTPMasterSettingsManager() = default;
 
 const std::string& PTPMasterSettingsManager::getConfigPath() const { return configPath_; }
-
-std::vector<std::string> PTPMasterSettingsManager::getConfigSearchPaths() {
-    return configSearchPaths("AES67_PTP_MASTER_CONFIG_PATH", kDefaultConfigFile);
-}
-
-std::string PTPMasterSettingsManager::findExistingConfig() {
-    return AES67::findExistingConfig("AES67_PTP_MASTER_CONFIG_PATH", kDefaultConfigFile);
-}
 
 bool PTPMasterSettingsManager::ensureConfigDirectoryExists() {
     return ensureParentDirectory(configPath_, "PTPMasterSettingsManager");
@@ -139,20 +163,15 @@ PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedM
 PTPMasterSettings PTPMasterSettingsManager::load() {
     PTPMasterSettings settings; // defaults: masterCapable=false, i.e. old slave-only behavior
 
-    // A non-regular entry at the path counts as off, as an unreadable file does below.
-    if (isNonRegularEntry(configPath_)) {
-        settings.ptpEnabled = false;
-        return settings;
-    }
-
+    // A non-regular entry at the path, or a file that cannot be read, is off.
+    // Only a missing file gets the defaults, PTP on: a file that exists but
+    // cannot be read keeps a saved "ptpEnabled": false out of reach, so the
+    // clock stays off rather than starting over a choice the file still holds.
+    const bool nonRegular = isNonRegularEntry(configPath_);
     std::ifstream file(configPath_);
-    if (!file.is_open()) {
-        // Only a missing file gets the defaults, PTP on. A file that exists
-        // but cannot be read keeps a saved "ptpEnabled": false out of reach,
-        // so the clock stays off rather than starting over a choice the file
-        // still holds.
+    if (nonRegular || !file.is_open()) {
         std::error_code ec;
-        const bool missing = !std::filesystem::exists(configPath_, ec) && !ec;
+        const bool missing = !nonRegular && !std::filesystem::exists(configPath_, ec) && !ec;
         if (!missing) settings.ptpEnabled = false;
         return settings;
     }
@@ -220,52 +239,18 @@ bool PTPMasterSettingsManager::save(const PTPMasterSettings& settings) {
     json << "  \"dscp\": " << settings.dscp << "\n";
     json << "}\n";
 
-    // An entry load() reads as off is replaced by the file only when it is a
-    // dangling link or an empty directory. The file is written beside it first,
-    // so a failed write leaves the entry where it was. Anything else is refused.
+    // An entry load() reads as off is replaced only when it is a dangling link
+    // or an empty directory; see replaceNonRegularEntry.
     if (isNonRegularEntry(configPath_)) {
-        const std::string temp = configPath_ + ".tmp";
-        {
-            std::ofstream out(temp);
-            if (!out.is_open()) {
-                AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", temp.c_str());
-                return false;
-            }
-            out << json.str();
-        }
-        std::error_code statusError;
-        const auto status = std::filesystem::symlink_status(configPath_, statusError);
-        const bool danglingLink = status.type() == std::filesystem::file_type::symlink &&
-                                  !std::filesystem::exists(configPath_, statusError);
-        std::error_code emptyError;
-        const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
-                                    std::filesystem::is_empty(configPath_, emptyError) && !emptyError;
-        std::error_code cleanupError;
-        if (!danglingLink && !emptyDirectory) {
-            std::filesystem::remove(temp, cleanupError);
-            AES67_LOGF("PTPMasterSettingsManager: %s is not a file and is not empty; not saving over it",
-                       configPath_.c_str());
+        if (!replaceNonRegularEntry(configPath_, json.str())) return false;
+    } else {
+        std::ofstream file(configPath_);
+        if (!file.is_open()) {
+            AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", configPath_.c_str());
             return false;
         }
-        // remove() on a directory is rmdir: it fails if the directory has filled up since.
-        std::error_code replaceError;
-        if (emptyDirectory) std::filesystem::remove(configPath_, replaceError);
-        if (!replaceError) std::filesystem::rename(temp, configPath_, replaceError);
-        if (replaceError) {
-            std::filesystem::remove(temp, cleanupError);
-            AES67_LOGF("PTPMasterSettingsManager: Failed to replace %s", configPath_.c_str());
-            return false;
-        }
-        AES67_LOGF("PTPMasterSettingsManager: Saved to %s", configPath_.c_str());
-        return true;
+        file << json.str();
     }
-
-    std::ofstream file(configPath_);
-    if (!file.is_open()) {
-        AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", configPath_.c_str());
-        return false;
-    }
-    file << json.str();
     AES67_LOGF("PTPMasterSettingsManager: Saved to %s", configPath_.c_str());
     return true;
 }

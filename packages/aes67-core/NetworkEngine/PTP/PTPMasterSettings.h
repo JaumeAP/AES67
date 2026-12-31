@@ -124,8 +124,6 @@ public:
     const std::string& getConfigPath() const;
 
 private:
-    std::vector<std::string> getConfigSearchPaths();
-    std::string findExistingConfig();
     bool ensureConfigDirectoryExists();
 
     std::string configPath_;
