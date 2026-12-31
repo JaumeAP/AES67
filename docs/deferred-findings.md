@@ -413,8 +413,8 @@ request. The RTSP client escapes its path; this one does not.
   which leaves the files that the new version no longer has.
 - `SettingsView.swift` shows the Manager's own version as the driver's;
   `DriverVersion` reads the driver's.
-- `DriverManager.swift` goes on growing, and no test sees the order in which it
-  installs: the copy, the login item, the daemon, and what is said of each. A
+- No test sees the order in which `DriverManager+Install.swift` installs: the
+  copy, the login item, the daemon, and what is said of each. A
   `DriverInstaller` that is given its steps can be tested without a password.
 - `DriverManager.uninstallDriver()` unregisters the daemon before it asks for the
   password. When that is cancelled the driver stays and the daemon is gone.
