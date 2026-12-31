@@ -256,6 +256,16 @@ private:
     /// staged, so one is copied into the other rather than merged.
     void syncResources() const;
 
+    /// Keeps what each scheduled activation promised. Called after each request.
+    void notePromises() const;
+
+    /// The state being activated: what a scheduled activation promised, or else
+    /// what is staged. ConnectionApi forgets that one is waiting before it calls
+    /// back with it, and `staged` may have been patched since.
+    Ravenna::ConnectionState activating(const std::string& id,
+                                        const Ravenna::ConnectionState& staged,
+                                        bool stillWaiting) const;
+
     ConnectionSenderLister senders_;
     ConnectionReceiverLister receivers_;
     ConnectionReceiverPatcher patcher_;
@@ -280,7 +290,10 @@ private:
     /// What each resource looked like the last time it was copied into the
     /// API, so a resource the driver changed underneath is re-seeded and one
     /// it did not is left with whatever a controller staged on it.
-    mutable std::map<std::string, std::string> seeded_;
+    mutable std::map<std::string, ConnectionSender> seededSenders_;
+    mutable std::map<std::string, ConnectionReceiver> seededReceivers_;
+    /// By resource id: what a scheduled activation that waits is to make active.
+    mutable std::map<std::string, Ravenna::ConnectionState> promised_;
 };
 
 namespace {
@@ -330,8 +343,10 @@ void ConnectionAPIServer::Impl::wireApi() {
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
         if (const auto receiver = api_.receiver(id)) {
-            if (!receiver->staged.senderId.empty()) patch.senderId = receiver->staged.senderId;
-            legOntoPatch(receiver->staged.transportParams, /*forSender=*/false, patch);
+            const Ravenna::ConnectionState state =
+                activating(id, receiver->staged, receiver->pending.waiting);
+            if (!state.senderId.empty()) patch.senderId = state.senderId;
+            legOntoPatch(state.transportParams, /*forSender=*/false, patch);
         }
         if (!this->patch(id, patch)) {
             error = "the driver would not take it";
@@ -352,7 +367,8 @@ void ConnectionAPIServer::Impl::wireApi() {
         patch.masterEnable = masterEnable;
         if (!sdp.empty()) patch.transportFile = sdp;
         if (const auto sender = api_.sender(id)) {
-            legOntoPatch(sender->staged.transportParams, /*forSender=*/true, patch);
+            legOntoPatch(activating(id, sender->staged, sender->pending.waiting).transportParams,
+                         /*forSender=*/true, patch);
         }
         if (!patchSender(id, patch)) {
             error = "the driver would not take it";
@@ -362,19 +378,38 @@ void ConnectionAPIServer::Impl::wireApi() {
     });
 }
 
+Ravenna::ConnectionState ConnectionAPIServer::Impl::activating(
+    const std::string& id, const Ravenna::ConnectionState& staged, bool stillWaiting) const {
+    const auto found = promised_.find(id);
+    if (found == promised_.end() || stillWaiting) return staged;
+    Ravenna::ConnectionState state = std::move(found->second);
+    promised_.erase(found);
+    return state;
+}
+
+void ConnectionAPIServer::Impl::notePromises() const {
+    for (const std::string& id : api_.senderIds()) {
+        const auto sender = api_.sender(id);
+        if (sender && sender->pending.waiting) promised_[id] = sender->pending.state;
+    }
+    for (const std::string& id : api_.receiverIds()) {
+        const auto receiver = api_.receiver(id);
+        if (receiver && receiver->pending.waiting) promised_[id] = receiver->pending.state;
+    }
+}
+
 void ConnectionAPIServer::Impl::syncResources() const {
     const std::vector<ConnectionSender> senderList = senders();
     const std::vector<ConnectionReceiver> receiverList = receivers();
 
-    std::map<std::string, std::string> present;
+    std::map<std::string, ConnectionSender> presentSenders;
+    std::map<std::string, ConnectionReceiver> presentReceivers;
 
     for (const ConnectionSender& sender : senderList) {
-        std::ostringstream shape;
-        shape << sender.label << '\x1f' << sender.multicastAddress << '\x1f' << sender.port
-              << '\x1f' << sender.sourceAddress << '\x1f' << sender.enabled << '\x1f' << sender.sdp;
-        present[sender.id] = shape.str();
-        const auto known = seeded_.find(sender.id);
-        if (known != seeded_.end() && known->second == shape.str()) continue;
+        presentSenders[sender.id] = sender;
+        const auto known = seededSenders_.find(sender.id);
+        if (known != seededSenders_.end() && known->second == sender) continue;
+        promised_.erase(sender.id);   // what is seeded anew waits for nothing
 
         Ravenna::ConnectionSender fresh;
         fresh.id = sender.id;
@@ -390,13 +425,10 @@ void ConnectionAPIServer::Impl::syncResources() const {
     }
 
     for (const ConnectionReceiver& receiver : receiverList) {
-        std::ostringstream shape;
-        shape << receiver.label << '\x1f' << receiver.multicastAddress << '\x1f' << receiver.port
-              << '\x1f' << receiver.senderId << '\x1f' << receiver.enabled << '\x1f'
-              << receiver.sdp << '\x1f' << receiver.sourceChosen;
-        present[receiver.id] = shape.str();
-        const auto known = seeded_.find(receiver.id);
-        if (known != seeded_.end() && known->second == shape.str()) continue;
+        presentReceivers[receiver.id] = receiver;
+        const auto known = seededReceivers_.find(receiver.id);
+        if (known != seededReceivers_.end() && known->second == receiver) continue;
+        promised_.erase(receiver.id);
 
         Ravenna::ConnectionReceiver fresh;
         fresh.id = receiver.id;
@@ -423,12 +455,18 @@ void ConnectionAPIServer::Impl::syncResources() const {
 
     // A resource the driver no longer lists is one a controller must stop
     // being able to patch.
-    for (const auto& [id, shape] : seeded_) {
-        if (present.count(id) != 0) continue;
+    for (const auto& [id, sender] : seededSenders_) {
+        if (presentSenders.count(id) != 0) continue;
         api_.removeSender(id);
-        api_.removeReceiver(id);
+        promised_.erase(id);
     }
-    seeded_ = std::move(present);
+    for (const auto& [id, receiver] : seededReceivers_) {
+        if (presentReceivers.count(id) != 0) continue;
+        api_.removeReceiver(id);
+        promised_.erase(id);
+    }
+    seededSenders_ = std::move(presentSenders);
+    seededReceivers_ = std::move(presentReceivers);
 }
 
 
@@ -474,6 +512,7 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
     std::lock_guard<std::mutex> held(apiMutex_);
     syncResources();
     const Ravenna::ApiResponse answer = api_.handle(method, path, body);
+    notePromises();
     return {answer.status, answer.contentType, answer.body};
 }
 

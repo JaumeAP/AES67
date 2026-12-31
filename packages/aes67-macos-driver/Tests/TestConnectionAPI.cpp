@@ -32,6 +32,7 @@
 #include <atomic>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace AES67;
@@ -339,6 +340,65 @@ TEST_CASE("A partial patch changes what it names and nothing else") {
     CHECK_FALSE(patch.sourceAddress.has_value());
     CHECK_FALSE(patch.interfaceAddress.has_value());
     CHECK_FALSE(patch.transportFile.has_value());
+}
+
+TEST_CASE("A scheduled activation takes what it promised, not what is staged by then") {
+    Fixture fixture;
+    fixture.senderPatchable = true;
+    REQUIRE(fixture.start());
+    const std::string receiver = base() + "/single/receivers/" + kReceiverId + "/staged";
+    const std::string sender = base() + "/single/senders/" + kSenderId + "/staged";
+    const std::string later =
+        R"("activation":{"mode":"activate_scheduled_relative","requested_time":"0:100000000"}})";
+
+    CHECK(fixture.server
+              .route("PATCH", receiver,
+                     R"({"sender_id":")" + kSenderId +
+                         R"(","transport_params":[{"multicast_ip":"239.69.0.20"}],)" + later)
+              .status == 202);
+    CHECK(fixture.server
+              .route("PATCH", sender,
+                     R"({"transport_params":[{"destination_ip":"239.69.0.21"}],)" + later)
+              .status == 202);
+    // Staged and not activated, while both wait.
+    CHECK(fixture.server
+              .route("PATCH", receiver,
+                     R"({"sender_id":null,"transport_params":[{"multicast_ip":"239.69.0.30"}]})")
+              .status == 200);
+    CHECK(fixture.server
+              .route("PATCH", sender, R"({"transport_params":[{"destination_ip":"239.69.0.31"}]})")
+              .status == 200);
+    CHECK(fixture.patches.empty());
+    CHECK(fixture.senderPatches.empty());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(fixture.server.route("GET", receiver, "").status == 200);
+
+    REQUIRE(fixture.patches.size() == 1);
+    CHECK(fixture.patches[0].second.multicastAddress.value_or("") == "239.69.0.20");
+    CHECK(fixture.patches[0].second.senderId.value_or("") == kSenderId);
+    REQUIRE(fixture.senderPatches.size() == 1);
+    CHECK(fixture.senderPatches[0].second.multicastAddress.value_or("") == "239.69.0.21");
+}
+
+TEST_CASE("An immediate activation takes what is staged, while a scheduled one waits") {
+    Fixture fixture;
+    REQUIRE(fixture.start());
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
+
+    CHECK(fixture.server
+              .route("PATCH", staged,
+                     R"({"transport_params":[{"multicast_ip":"239.69.0.20"}],)"
+                     R"("activation":{"mode":"activate_scheduled_relative","requested_time":"60:0"}})")
+              .status == 202);
+    CHECK(fixture.server
+              .route("PATCH", staged,
+                     R"({"transport_params":[{"multicast_ip":"239.69.0.30"}],)"
+                     R"("activation":{"mode":"activate_immediate"}})")
+              .status == 200);
+
+    REQUIRE(fixture.patches.size() == 1);
+    CHECK(fixture.patches[0].second.multicastAddress.value_or("") == "239.69.0.30");
 }
 
 TEST_CASE("A null sender_id is not the same as not mentioning it") {
