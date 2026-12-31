@@ -16,14 +16,6 @@ int64_t systemNanoseconds() {
     return static_cast<int64_t>(now.tv_sec) * 1'000'000'000 + now.tv_nsec;
 }
 
-std::string asRefclkIdentity(std::string identity) {
-    for (char& c : identity) {
-        if (c == ':') c = '-';
-        if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
-    }
-    return identity;
-}
-
 PtpStreamClock::PtpStreamClock(PTPSlaveConfig config) : slave_(config) {}
 
 PtpStreamClock::~PtpStreamClock() { slave_.stop(); }

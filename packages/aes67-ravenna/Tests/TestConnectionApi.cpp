@@ -52,6 +52,32 @@ std::string path(const std::string& tail) {
 
 }  // namespace
 
+TEST_CASE("Describing A Sender Again Keeps What It Is Staged With") {
+    ConnectionApi api;
+    ConnectionSender sender;
+    sender.id = "sender-1";
+    sender.label = "Mix A";
+    sender.sdp = "first description";
+    sender.staged.masterEnable = true;   // a change waiting to be activated
+    sender.staged.activationMode = "scheduled_absolute";
+    api.addSender(sender);
+
+    ConnectionSender grandmasterMoved = sender;
+    grandmasterMoved.sdp = "second description";
+    grandmasterMoved.label = "Mix A (renamed)";
+    grandmasterMoved.active.masterEnable = false;
+    api.describeSender(grandmasterMoved);
+
+    const auto kept = api.sender("sender-1");
+    REQUIRE(kept.has_value());
+    CHECK(kept->sdp == "second description");
+    CHECK(kept->label == "Mix A (renamed)");
+    CHECK(kept->staged.masterEnable);
+    CHECK(kept->staged.activationMode == "scheduled_absolute");
+    CHECK(kept->staged.transportFile == "second description");
+    CHECK_FALSE(kept->active.masterEnable);
+}
+
 TEST_CASE("The API answers where a controller starts looking") {
     ConnectionApi api = apiWithOne();
 

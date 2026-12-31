@@ -56,6 +56,7 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         PTPDiagnostics of;
         of.isLocked = locked_.count(domain) != 0;
+        if (of.isLocked) of.masterClockID = "00:1d:c1:ff:fe:12:34:56";
         return of;
     }
     std::optional<uint64_t> lockedTime(int domain) const override {
@@ -234,6 +235,29 @@ TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After
         CHECK(isTaken(port));
         CHECK(mac.state(id) == StreamState::Running);
     }
+}
+
+TEST_CASE("A Sender Says Which Grandmaster It Follows, And The Stream Does Not Keep It") {
+    Installation mac;
+    REQUIRE_FALSE(mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
+                                             createTestMapping(2, 0), freePort()).isNull());
+    const auto announced = [&] { return mac.manager.getTransmitSessions().front(); };
+    const SDPSession before = announced();
+    CHECK(SDPParser::generate(before).find("a=ts-refclk") == std::string::npos);
+
+    mac.clocks.lock(before.ptpDomain);
+    const SDPSession locked = announced();
+    CHECK(SDPParser::generate(locked).find(
+              "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:" +
+              std::to_string(before.ptpDomain) + "\r\n") != std::string::npos);
+    CHECK(locked.sessionID == before.sessionID);
+    CHECK(locked.sessionVersion > before.sessionVersion);
+
+    // Asked again, and after the lock has gone, it is word for word the same:
+    // SAP takes any other text for another session.
+    mac.clocks.unlock(before.ptpDomain);
+    CHECK(SDPParser::generate(announced()) == SDPParser::generate(locked));
+    CHECK(mac.manager.getTransmitStreams().front().second.ptpMasterMAC.empty());
 }
 
 TEST_CASE("A Lock That Comes While No Audio Runs Lets The Stream Start With It") {

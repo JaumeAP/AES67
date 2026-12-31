@@ -400,6 +400,23 @@ void ConnectionApi::addSender(const ConnectionSender& sender) {
     senders_[stored.id] = stored;
 }
 
+void ConnectionApi::describeSender(const ConnectionSender& sender) {
+    const std::lock_guard<std::recursive_mutex> held(resourcesMutex_);
+    const auto found = senders_.find(sender.id);
+    if (found == senders_.end()) {
+        addSender(sender);
+        return;
+    }
+    ConnectionSender& stored = found->second;
+    // The transport file follows the description only where it was the
+    // description: a staged or active state that carries another is kept.
+    if (stored.active.transportFile == stored.sdp) stored.active.transportFile = sender.sdp;
+    if (stored.staged.transportFile == stored.sdp) stored.staged.transportFile = sender.sdp;
+    stored.label = sender.label;
+    stored.sdp = sender.sdp;
+    stored.active.masterEnable = sender.active.masterEnable;
+}
+
 void ConnectionApi::addReceiver(const ConnectionReceiver& receiver) {
     const std::lock_guard<std::recursive_mutex> held(resourcesMutex_);
     receivers_[receiver.id] = receiver;

@@ -24,6 +24,17 @@ fixes it.
   packets have to be paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
   never the phase, so what has already been lost would stay lost.
 
+- **A Mac that is the grandmaster does not name itself.** What it sends has no
+  `a=ts-refclk` then (`StreamClocks::followed`), and a receiver cannot tell
+  which clock the stream is on. The diagnostics carry a text in place of its
+  identity (`PTPArbitrator::updateDiagnostics`). It may name itself only while
+  its senders count by the time it serves, which is not so with an audio device
+  as the clock source: a sender without a lock counts by the Mac's own clock.
+
+- **A new grandmaster is announced up to 30 seconds late.** `SAPAnnouncer` asks
+  for the sessions once every 30 seconds. The Linux service starts a new
+  announcer at the change, and so says it at once.
+
 - **The PTP clock may listen on another interface than the streams.** With no
   interface configured, `NetworkInterfaceDetection::preferredPTPInterface`
   chooses by name, and a link-local address counts only when there is no other.
@@ -418,6 +429,12 @@ the doubt to end before its first packet.
   should be passed to `loadPTPMasterSettings(role:)`, or a test should pin the order.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the other keys of the settings file are read by JSON parsing while `ptpEnabled` is read from the text by regex, as the driver reads all of them; one explicit load result (missing, unreadable, parsed) read by every key would make the two agree.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `ptpEnabledNamed` and `ptpEnabled` are set in two branches of `loadPTPMasterSettings`; computing them once before the guard would leave one assignment.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: `followed()` is a const getter that writes the grandmaster state under a mutable map, so the class carries state where its header says it has none. Moving the update to the PTP poll path needs `StreamManager::getTransmitSessions()` to be non-const, with its seven callers in `AES67Device.cpp`.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: the date of a grandmaster change is read from the wall clock, which can step back between runs and lower an announced version. The last date should be kept across runs and each new one taken as the larger of the stored date plus one and the clock.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: `followed()` seeds the entry and dates the change in its own body; a private `entryOf(domain)` helper would hold the seeding. `systemSeconds` is a generic helper in a PTP header; it belongs in an anonymous namespace or a shared time helper.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: a sender of a PTP domain announces the run's start time in its version while PTP is off, where before the grandmaster change it announced only its change count. It is a jump up, not a drop, and receivers take the higher version; a seed of zero would put the drop back after a restart. A domain that changes between no domain and a PTP one on remove and re-add may still drop a version; not reproduced.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: `followed()` reads `clocks_.diagnostics()` before `followedMutex_`, so a `setEnabled(false)` then `setEnabled(true)` in between lets the recheck pass and records a grandmaster from before the disable. Read the diagnostics under the lock, or bump a generation counter in `setEnabled`.
+- `packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`: `announcedSessionVersion` is a one-line sum used once; the comment could sit at its call site instead.
 - The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would

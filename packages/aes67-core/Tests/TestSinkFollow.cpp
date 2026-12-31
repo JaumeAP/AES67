@@ -42,6 +42,15 @@ TEST_CASE("Sink Follow Unchanged Is No Op") {
     CHECK(evaluateSinkFollow(stored, same) == SFD::Unchanged);
 }
 
+TEST_CASE("A Sink Follows A Sender That Names Another Grandmaster") {
+    SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
+    stored.ptpMasterMAC = "00-60-2B-11-22-33";
+    SDPSession moved = stored;
+    moved.ptpMasterMAC = "00-11-22-33-44-55";
+    CHECK(evaluateSinkFollow(stored, moved) == SFD::Follow);
+    CHECK(evaluateSinkFollow(stored, stored) == SFD::Unchanged);
+}
+
 TEST_CASE("Sink Follow Not Bound") {
     SDPSession stored = createTestSDP("Cam1", 5004, 8, 48000);
 
