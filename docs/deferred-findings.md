@@ -479,7 +479,13 @@ changes, and a reference that does nothing in place of a null pointer.
 
 ## Stopped senders
 
-- `Driver/AES67Device.cpp`: a controller-stopped sender's reserved channels have no removal path before the driver restarts.
-- `Driver/AES67Device.cpp`: nmosSenderResources lists only transmitting senders, so IS-04 omits a stopped sender that IS-05 lists.
-- `Driver/AES67Device.cpp`: the stopped-sender registry is spread over connectionSenders, applySenderConnectionPatch and the header; extract a StoppedSenders class. The file is over 1000 lines.
-- `Driver/AES67Device.cpp`: the two-pass listing in connectionSenders could be one map keyed by id.
+A sender stopped over IS-05 stays listed and keeps its channels until it is
+started again or the driver restarts. That is the owner's decision, not a
+defect. A refused restart does not release them either: the cause may pass, as
+a channel limit or a socket failure does.
+
+- `packages/aes67-macos-driver/Driver/AES67Device.cpp`: nothing removes a stopped sender for good before a driver restart. The Manager's removal only edits its own `config.json`, which the driver does not read.
+- `packages/aes67-macos-driver/NetworkEngine/StreamManager.cpp`: stopping a sender over IS-05 saves `streams.json` without it, so it is gone after a driver restart instead of coming back.
+- `packages/aes67-macos-driver/Driver/AES67Device.cpp`: `nmosSenderResources()` lists only transmitting senders, so IS-04 omits a stopped sender that IS-05 lists.
+- `packages/aes67-macos-driver/Driver/AES67Device.cpp`: the stopped-sender registry is spread over `connectionSenders()`, `applySenderConnectionPatch()` and the header; a `StoppedSenders` class would hold it. The file is over 1000 lines.
+- `packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp`: each `senderActiveState()` and `receiverActiveState()` call syncs every resource, so listing N of them builds every SDP N times. One sync per listing would do.

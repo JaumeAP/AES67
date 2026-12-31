@@ -180,12 +180,6 @@ public:
     // resourcesMutex_ had to become for exactly this shape of problem. Safe
     // as designed because these are called from AES67Device's own NMOS sync
     // path, never nested inside a request this server is already serving.
-    // Brings the resource lists level with the driver first, as route() does,
-    // so a sender or receiver added since the last request is reported. Only
-    // the list sync runs here: nothing is notified, released or autosaved, so
-    // a per-session call from the transmit path cannot drop a resource or
-    // change a controller's staged state. apiMutex_ is taken before the
-    // listers take stoppedSendersMutex_, the same order route() uses.
     ConnectionActiveState senderActiveState(const std::string& id) const {
         std::lock_guard<std::mutex> held(apiMutex_);
         syncResources();

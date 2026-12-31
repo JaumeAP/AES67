@@ -204,9 +204,8 @@ public:
     /// loaded. What it held goes to the saved streams that wait for it, unless
     /// it is removed UntilRestarted: a sender a controller stopped. Those
     /// channels stay reserved for it, through every retry, until
-    /// createTxStream() starts it again with its mapping, or until the driver
-    /// restarts, if the device does not remove them with ForGood by its id
-    /// before then.
+    /// createTxStream() starts it again with its mapping or it is removed
+    /// ForGood by its id.
     enum class Removal { ForGood, UntilRestarted };
     bool removeStream(const StreamID& id, Removal removal = Removal::ForGood);
 

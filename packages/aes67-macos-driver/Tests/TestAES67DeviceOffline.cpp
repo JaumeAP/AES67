@@ -548,6 +548,34 @@ TEST_CASE("A Stopped Sender's Channels Stay Reserved Across Several Requests") {
     }
 }
 
+TEST_CASE("A Stopped Sender Whose Restart Is Refused Can Still Be Started Later") {
+    const OwnHome home("stopped-refused");
+    const ServingDevice served(home, {savedMix(2, kFirstId, true)});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 1);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+
+    // Fewer output channels are allowed for a while than the sender has: it
+    // cannot start, but it is not gone, and nobody else gets its channels.
+    manager.setUsableTxChannelCount(1);
+    CHECK(served.connect("senders", senders.front()).find("200 OK") == std::string::npos);
+    CHECK(manager.getStreamCount() == 0);
+    CHECK(served.ids("senders") == senders);
+
+    manager.setUsableTxChannelCount(128);
+    CHECK(manager.createTxStream("Intruder", "239.69.7.9", 5004, 2,
+                                 TestSupport::createTestMapping(2, 2)).isNull());
+    CHECK(served.connect("senders", senders.front()).find("200 OK") != std::string::npos);
+    const auto running = manager.getTransmitStreams();
+    REQUIRE(running.size() == 1);
+    const std::optional<ChannelMapping> mapping = manager.getMapping(running.front().first);
+    REQUIRE(mapping.has_value());
+    CHECK(mapping->deviceChannelStart == 2);
+}
+
 TEST_CASE("A Reserved Stream Removed For Good Frees Its Channels") {
     // Calls StreamManager::removeStream directly: the device has no path to
     // ForGood for a stopped sender yet, so this proves the manager side only.
