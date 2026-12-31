@@ -841,8 +841,6 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
         wasStopped = true;
     }
 
-    if (!patch.activateImmediate) return false;
-
     // master_enable false stops the sender. A stream that is not there is
     // what the controller asked for, so saying yes to that is honest.
     const std::vector<StreamInfo> active = streamManager_->getActiveStreams();
@@ -850,7 +848,7 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
                                       [&](const StreamInfo& info) {
                                           return info.name == current.sessionName;
                                       });
-    if (patch.masterEnable.has_value() && !*patch.masterEnable) {
+    if (!patch.masterEnable) {
         if (running == active.end()) return true;   // already stopped
         // Remembered before it goes, so the same sender can be started again
         // at the same place: removing the stream takes it out of
@@ -924,8 +922,7 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
                                          const ConnectionPatch& patch) {
     // Nothing to disconnect: a free receiver is already taking nothing, and
     // saying yes is what the controller asked for.
-    if (patch.masterEnable.has_value() && !*patch.masterEnable) return true;
-    if (!patch.activateImmediate) return false;
+    if (!patch.masterEnable) return true;
 
     // Subscribing needs the description: transport parameters alone would
     // move an address this receiver does not have.
@@ -1031,13 +1028,8 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
     const StreamID& targetId = match->first;
     const SDPSession& target = match->second;
 
-    // A patch with no activation is staged and not applied. This driver
-    // keeps no staged state, so saying yes to it would be a promise it
-    // cannot keep on the next GET.
-    if (!patch.activateImmediate) return false;
-
     // master_enable false is a controller disconnecting the receiver.
-    if (patch.masterEnable.has_value() && !*patch.masterEnable) {
+    if (!patch.masterEnable) {
         {
             std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
             receiverSenderIds_.erase(receiverId);

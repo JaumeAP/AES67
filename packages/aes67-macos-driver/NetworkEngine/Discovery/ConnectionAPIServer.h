@@ -75,10 +75,11 @@ struct ConnectionReceiver {
     bool enabled{true};
 };
 
-/// What a PATCH asked for. Every field is optional because IS-05 patches
-/// are partial: a controller changing only master_enable sends only that.
+/// The state being activated, as the driver is handed it. ConnectionApi holds
+/// what is staged, so a PATCH with no activation never gets here. An optional
+/// field is one that state does not say.
 struct ConnectionPatch {
-    std::optional<bool> masterEnable;
+    bool masterEnable{true};
     std::optional<std::string> senderId;
     std::optional<std::string> multicastAddress;
     std::optional<uint16_t> port;
@@ -93,10 +94,6 @@ struct ConnectionPatch {
     /// address, so a receiver can be patched onto a stream it has never
     /// heard announced.
     std::optional<std::string> transportFile;
-    /// True when the patch asked for immediate activation. A staged
-    /// change with no activation is stored and not applied, which is what
-    /// "staged" means.
-    bool activateImmediate{false};
 };
 
 struct SDPSession;
@@ -188,10 +185,6 @@ public:
         std::string body;
     };
     Reply route(const std::string& method, const std::string& path, const std::string& body) const;
-
-    /// Reads a PATCH body. Public because what a controller may send is
-    /// worth pinning down on its own.
-    static ConnectionPatch parsePatch(const std::string& json);
 
     using FallbackRouter = std::function<Reply(const std::string& method,
                                                const std::string& path,

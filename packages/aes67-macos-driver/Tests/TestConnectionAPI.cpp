@@ -194,8 +194,7 @@ TEST_CASE("A sender is re-addressed when the driver can do it") {
     // multicast_ip, and one parser reads both.
     CHECK(patch.multicastAddress.value_or("") == "239.81.83.67");
     CHECK(patch.port.value_or(0) == 6517);
-    CHECK(patch.activateImmediate);
-    CHECK(patch.masterEnable.value_or(false));
+    CHECK(patch.masterEnable);
 
     // And what it answers is where it was told to go, which is what a
     // controller reads back.
@@ -242,13 +241,12 @@ TEST_CASE("Patching a receiver reaches the driver") {
     REQUIRE(fixture.patches.size() == 1);
     const auto& [id, patch] = fixture.patches[0];
     CHECK(id == kReceiverId);
-    CHECK(patch.masterEnable.value_or(false) == true);
+    CHECK(patch.masterEnable);
     CHECK(patch.senderId.value_or("") == kSenderId);
     CHECK(patch.multicastAddress.value_or("") == "239.69.0.1");
     CHECK(patch.port.value_or(0) == 5004);
     CHECK(patch.interfaceAddress.value_or("") == "192.168.0.20");
     CHECK(patch.transportFile.has_value());
-    CHECK(patch.activateImmediate == true);
 
     // What comes back is what was asked for, which is what a controller
     // reads to confirm the staging.
@@ -316,28 +314,77 @@ TEST_CASE("active reports and is never written") {
     CHECK(fixture.patches.empty());
 }
 
-TEST_CASE("A partial patch stays partial") {
+TEST_CASE("A partial patch changes what it names and nothing else") {
     // IS-05 patches are partial by design: a controller turning a receiver
     // off sends master_enable and nothing else, and reading absent fields
-    // as zeroes would silently re-address the stream.
-    const ConnectionPatch patch = ConnectionAPIServer::parsePatch("{ \"master_enable\": false }");
-    CHECK(patch.masterEnable.value_or(true) == false);
+    // as zeroes would silently re-address the stream. The driver is handed
+    // the whole resulting state, so what was not named is what it had.
+    Fixture fixture;
+    REQUIRE(fixture.start());
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
+
+    // Without an activation it is stored, and nothing reaches the driver.
+    CHECK(fixture.server.route("PATCH", staged, R"({"master_enable":false})").status == 200);
+    CHECK(fixture.patches.empty());
+
+    CHECK(fixture.server
+              .route("PATCH", staged, R"({"activation":{"mode":"activate_immediate"}})")
+              .status == 200);
+    REQUIRE(fixture.patches.size() == 1);
+    const ConnectionPatch& patch = fixture.patches[0].second;
+    CHECK_FALSE(patch.masterEnable);
     CHECK_FALSE(patch.senderId.has_value());
-    CHECK_FALSE(patch.multicastAddress.has_value());
-    CHECK_FALSE(patch.port.has_value());
+    CHECK(patch.multicastAddress.value_or("") == "239.69.0.9");
+    CHECK(patch.port.value_or(0) == 5004);
+    CHECK_FALSE(patch.sourceAddress.has_value());
+    CHECK_FALSE(patch.interfaceAddress.has_value());
     CHECK_FALSE(patch.transportFile.has_value());
-    CHECK_FALSE(patch.activateImmediate);
+}
 
-    // A null sender_id is a controller disconnecting the receiver, which
-    // is not the same as not mentioning it.
-    const ConnectionPatch nulled = ConnectionAPIServer::parsePatch("{ \"sender_id\": null }");
-    CHECK_FALSE(nulled.senderId.has_value());
+TEST_CASE("A null sender_id is not the same as not mentioning it") {
+    // Null is a controller disconnecting the receiver.
+    std::vector<ConnectionPatch> patches;
+    ConnectionAPIServer api{0};
+    REQUIRE(api.start([] { return std::vector<ConnectionSender>{}; },
+                      [] {
+                          ConnectionReceiver receiver = testReceiver();
+                          receiver.senderId = kSenderId;
+                          return std::vector<ConnectionReceiver>{receiver};
+                      },
+                      [&patches](const std::string&, const ConnectionPatch& patch) {
+                          patches.push_back(patch);
+                          return true;
+                      }));
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
 
-    // Garbage where a number goes leaves the field absent rather than
-    // taking a zero from it.
-    const ConnectionPatch garbage =
-        ConnectionAPIServer::parsePatch("{ \"destination_port\": \"soon\" }");
-    CHECK_FALSE(garbage.port.has_value());
+    CHECK(api.route("PATCH", staged, R"({"activation":{"mode":"activate_immediate"}})").status ==
+          200);
+    CHECK(api.route("PATCH", staged,
+                    R"({"sender_id":null,"activation":{"mode":"activate_immediate"}})")
+              .status == 200);
+    REQUIRE(patches.size() == 2);
+    CHECK(patches[0].senderId == std::optional<std::string>(kSenderId));
+    CHECK_FALSE(patches[1].senderId.has_value());
+}
+
+TEST_CASE("Garbage where a port goes is refused") {
+    // Rather than a zero taken from it, or the rest of the patch applied.
+    Fixture fixture;
+    REQUIRE(fixture.start());
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
+    const auto patchPort = [&](const std::string& port) {
+        return fixture.server
+            .route("PATCH", staged,
+                   R"({"transport_params":[{"destination_port":)" + port +
+                       R"(}],"activation":{"mode":"activate_immediate"}})")
+            .status;
+    };
+
+    CHECK(patchPort("\"soon\"") == 400);
+    CHECK(fixture.patches.empty());
+    CHECK(patchPort("5006") == 200);
+    REQUIRE(fixture.patches.size() == 1);
+    CHECK(fixture.patches[0].second.port.value_or(0) == 5006);
 }
 
 TEST_CASE("A transport file cannot forge the fields around it") {
@@ -346,42 +393,55 @@ TEST_CASE("A transport file cannot forge the fields around it") {
     // text of another field had it read as the request's — so a controller
     // staging a transport file could flip master_enable, or a session name
     // could decide the activation mode (2026-09-04 audit).
-    const std::string forged =
-        "{\n"
-        "  \"transport_file\": { \"data\": \"v=0\\r\\ns=\\\"master_enable\\\": true, "
-        "\\\"mode\\\": \\\"activate_immediate\\\", \\\"destination_port\\\": 9999\\r\\n\", "
-        "\"type\": \"application/sdp\" }\n"
-        "}\n";
-    const ConnectionPatch patch = ConnectionAPIServer::parsePatch(forged);
-    CHECK(patch.transportFile.has_value());
-    CHECK_FALSE(patch.masterEnable.has_value());
+    Fixture fixture;
+    REQUIRE(fixture.start());
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
+    const std::string data =
+        "v=0\r\ns=\"master_enable\": false, \"mode\": \"activate_immediate\", "
+        "\"destination_port\": 9999\r\n";
+    const std::string file = R"("transport_file":{"type":"application/sdp","data":")" +
+                             jsonEscape(data) + "\"}";
+
+    CHECK(fixture.server.route("PATCH", staged, "{" + file + "}").status == 200);
+    CHECK(fixture.patches.empty());
+
+    CHECK(fixture.server
+              .route("PATCH", staged,
+                     "{" + file + R"(,"activation":{"mode":"activate_immediate"}})")
+              .status == 200);
+    REQUIRE(fixture.patches.size() == 1);
+    const ConnectionPatch& patch = fixture.patches[0].second;
+    CHECK(patch.transportFile == std::optional<std::string>(data));
+    // What the receiver had, not what the data says; the port is the file's
+    // to say, and this file has none.
+    CHECK(patch.masterEnable);
     CHECK_FALSE(patch.port.has_value());
-    CHECK_FALSE(patch.activateImmediate);
 }
 
 TEST_CASE("Transport parameters are read from their own object") {
     // multicast_ip and friends belong to transport_params, not to the body:
     // a same-named field elsewhere is not the one that addresses the stream.
-    const std::string body =
-        "{\n"
-        "  \"transport_file\": { \"data\": \"v=0\\r\\n\", \"type\": \"application/sdp\" },\n"
-        "  \"transport_params\": [{ \"multicast_ip\": \"239.69.0.7\", "
-        "\"destination_port\": 5004 }]\n"
-        "}\n";
-    const ConnectionPatch patch = ConnectionAPIServer::parsePatch(body);
-    CHECK(patch.multicastAddress.value_or("") == "239.69.0.7");
-    CHECK(patch.port.value_or(0) == 5004);
-}
+    Fixture fixture;
+    REQUIRE(fixture.start());
+    const std::string staged = base() + "/single/receivers/" + kReceiverId + "/staged";
 
-TEST_CASE("A source is named, any, or not said") {
-    const auto sourceOf = [](const std::string& leg) {
-        return ConnectionAPIServer::parsePatch("{ \"transport_params\": [" + leg + "] }")
-            .sourceAddress;
-    };
-    CHECK(sourceOf(R"({"source_ip":"10.0.0.35"})") == std::optional<std::string>("10.0.0.35"));
-    CHECK(sourceOf(R"({"source_ip": null})") == std::optional<std::string>(""));
-    CHECK(sourceOf(R"({"source_ip":"auto"})") == std::nullopt);
-    CHECK(sourceOf(R"({"multicast_ip":"239.69.0.7"})") == std::nullopt);
+    CHECK(fixture.server
+              .route("PATCH", staged,
+                     R"({"multicast_ip":"239.69.0.8",)"
+                     R"("activation":{"mode":"activate_immediate"}})")
+              .status == 400);
+    CHECK(fixture.patches.empty());
+
+    CHECK(fixture.server
+              .route("PATCH", staged,
+                     R"({"transport_file":{"data":"v=0\r\n","type":"application/sdp"},)"
+                     R"("transport_params":[{"multicast_ip":"239.69.0.7",)"
+                     R"("destination_port":5006}],)"
+                     R"("activation":{"mode":"activate_immediate"}})")
+              .status == 200);
+    REQUIRE(fixture.patches.size() == 1);
+    CHECK(fixture.patches[0].second.multicastAddress.value_or("") == "239.69.0.7");
+    CHECK(fixture.patches[0].second.port.value_or(0) == 5006);
 }
 
 TEST_CASE("A receiver patched onto another group listens to who sends there") {
@@ -432,6 +492,9 @@ TEST_CASE("The source a controller names reaches the driver") {
     CHECK(moved.multicastAddress.value_or("") == "239.69.0.7");
     CHECK(moved.transportFile.value_or("a=source-filter").find("a=source-filter") ==
           std::string::npos);
+    // Not said is neither a source nor "any".
+    CHECK_FALSE(moved.sourceAddress.has_value());
+    CHECK_FALSE(moved.sourceAuto);
 
     const ConnectionPatch named =
         patchFor(R"({"multicast_ip":"239.69.0.7","source_ip":"10.0.0.35"})");
@@ -605,7 +668,7 @@ TEST_CASE("A header name is matched whatever its case") {
     CHECK(std::string(answer).find("200 OK") != std::string::npos);
 
     REQUIRE(fixture.patches.size() == 1);
-    CHECK(fixture.patches[0].second.masterEnable.value_or(true) == false);
+    CHECK_FALSE(fixture.patches[0].second.masterEnable);
 }
 
 TEST_CASE("The same answers come back over a real socket") {
@@ -631,7 +694,7 @@ TEST_CASE("The same answers come back over a real socket") {
                        "application/json");
     CHECK(patched.status == 200);
     REQUIRE(fixture.patches.size() == 1);
-    CHECK(fixture.patches[0].second.masterEnable.value_or(true) == false);
+    CHECK_FALSE(fixture.patches[0].second.masterEnable);
 
     const HTTPResponse missing = client.get(base() + "/single/receivers/nope/staged/");
     CHECK(missing.status == 404);
