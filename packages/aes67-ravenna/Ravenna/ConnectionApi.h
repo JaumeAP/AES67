@@ -163,6 +163,12 @@ public:
                            std::string& error)>;
 
     void addSender(const ConnectionSender& sender);
+    /// Gives a sender the description the host has now. A sender that is
+    /// already here keeps its staged and active state, including a scheduled
+    /// activation still waiting, and only its description and the transport
+    /// file that follows it change; one that is not here is added as addSender
+    /// adds it. addSender would replace the whole resource.
+    void describeSender(const ConnectionSender& sender);
     void addReceiver(const ConnectionReceiver& receiver);
     /// Forgets a resource. A host whose set of senders and receivers changes
     /// while this is serving -- the macOS driver's does, as streams are

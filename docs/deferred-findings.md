@@ -31,19 +31,6 @@ fixes it.
   its senders count by the time it serves, which is not so with an audio device
   as the clock source: a sender without a lock counts by the Mac's own clock.
 
-- **A grandmaster change replaces the IS-05 sender.** The description names the
-  grandmaster (`StreamManager::getTransmitSessions`), and `ConnectionSender`
-  compares it whole, so `syncResources` replaces the resource when the grandmaster
-  changes or the first lock comes. A scheduled activation already answered 202
-  never happens, and the staged parameters and the active `receiver_id` are lost.
-  The fix is to update the description in place and keep the rest.
-
-- **Another Mac keeps the old grandmaster of a sink.** `evaluateSinkFollow`
-  answers `Unchanged` for a description that differs only in `ptpMasterMAC`
-  (`SinkFollow.h`), so the sink keeps the grandmaster it had. When the sender
-  re-addresses another of its streams, the receiver refuses it, and a new stream
-  naming the new grandmaster is refused too.
-
 - **A new grandmaster is announced up to 30 seconds late.** `SAPAnnouncer` asks
   for the sessions once every 30 seconds. The Linux service starts a new
   announcer at the change, and so says it at once.

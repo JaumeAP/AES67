@@ -383,7 +383,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
         fresh.active.masterEnable = sender.enabled;
         fresh.active.transportFile = sender.sdp;
         fresh.staged = fresh.active;
-        api_.addSender(fresh);
+        api_.describeSender(fresh);
     }
 
     for (const ConnectionReceiver& receiver : receiverList) {
