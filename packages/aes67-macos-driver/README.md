@@ -84,6 +84,7 @@ look for it.
 - RTP threads are deferred to Core Audio IO lifecycle (zero idle CPU when no client is running)
 - PTP slave-only implementation written (IEEE 1588 message exchange, offset/delay calculation, lock detection)
 - Discovery both ways: SAP in and out, RTSP DESCRIBE as client and server, DNS-SD browsing
+- What this Mac sends names the grandmaster it follows (`a=ts-refclk`, RFC 7273), and a new one when that changes. While the Mac is the grandmaster itself it names none
 - NMOS IS-04 registration and IS-05 connection management, against loopback registries and controllers
 
 ### What macOS asks of a plug-in, and where this stands

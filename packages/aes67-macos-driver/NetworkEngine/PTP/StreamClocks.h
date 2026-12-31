@@ -8,12 +8,18 @@
 
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include "Profiles/CompatibilityProfile.h"
+#include "NetworkEngine/PTP/RefclkIdentity.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <string>
 
 namespace AES67 {
 
@@ -33,6 +39,14 @@ public:
     /// The time of a locked clock, in nanoseconds. Asked by the threads that
     /// send: it may not block.
     virtual std::optional<uint64_t> lockedTime(int) const { return std::nullopt; }
+};
+
+/// The grandmaster that the senders of a domain are timed by.
+struct FollowedGrandmaster {
+    std::string identity;   ///< as a=ts-refclk writes it, or empty for none
+    /// When that last changed, in seconds since 1970, and 0 when it never did.
+    /// Always more than the time before.
+    uint64_t since{0};
 };
 
 /// The rules, with no clock, socket or thread of its own. The questions can be
@@ -62,6 +76,22 @@ public:
 
     PTPDiagnostics diagnostics(int domain) const { return clocks_.diagnostics(domain); }
 
+    /// The grandmaster of the lock there is. When the lock is lost it stays the
+    /// one last followed, since the timestamps still count by it. None while
+    /// this host is the grandmaster itself: it follows nobody then.
+    FollowedGrandmaster followed(int domain) const {
+        if (domain < 0 || !enabled()) return {};
+        const PTPDiagnostics now = clocks_.diagnostics(domain);
+        const std::lock_guard<std::mutex> lock(followedMutex_);
+        FollowedGrandmaster& known = followed_[domain];
+        if (now.role == PTPDiagnostics::Role::Master) {
+            change(known, {});
+        } else if (now.isLocked && !now.masterClockID.empty()) {
+            change(known, asRefclkIdentity(now.masterClockID));
+        }
+        return known;
+    }
+
     /// What a sender of this domain asks for the time.
     std::function<std::optional<uint64_t>()> referenceFor(int domain) const {
         return [&clocks = clocks_, domain] { return clocks.lockedTime(domain); };
@@ -82,13 +112,25 @@ public:
     void stopAll() {
         for (const int domain : running_) clocks_.stop(domain);
         running_.clear();
+        const std::lock_guard<std::mutex> lock(followedMutex_);
+        for (auto& [domain, known] : followed_) change(known, {});
     }
 
 private:
+    static void change(FollowedGrandmaster& known, const std::string& identity) {
+        if (known.identity == identity) return;
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        known.identity = identity;
+        known.since = std::max(static_cast<uint64_t>(seconds), known.since + 1);
+    }
+
     DomainClocks& clocks_;
     std::atomic<bool> enabled_{false};
     std::atomic<bool> requireLock_{false};
     std::set<int> running_;
+    mutable std::mutex followedMutex_;
+    mutable std::map<int, FollowedGrandmaster> followed_;
 };
 
 } // namespace AES67

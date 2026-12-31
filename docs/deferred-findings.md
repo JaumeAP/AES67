@@ -24,6 +24,17 @@ fixes it.
   packets have to be paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
   never the phase, so what has already been lost would stay lost.
 
+- **A Mac that is the grandmaster does not name itself.** What it sends has no
+  `a=ts-refclk` then (`StreamClocks::followed`), and a receiver cannot tell
+  which clock the stream is on. The diagnostics carry a text in place of its
+  identity (`PTPArbitrator::updateDiagnostics`). It may name itself only while
+  its senders count by the time it serves, which is not so with an audio device
+  as the clock source: a sender without a lock counts by the Mac's own clock.
+
+- **A new grandmaster is announced up to 30 seconds late.** `SAPAnnouncer` asks
+  for the sessions once every 30 seconds. The Linux service starts a new
+  announcer at the change, and so says it at once.
+
 - **The PTP clock may listen on another interface than the streams.** With no
   interface configured, `NetworkInterfaceDetection::preferredPTPInterface`
   chooses by name, and a link-local address counts only when there is no other.

@@ -8,6 +8,8 @@
 //
 #pragma once
 
+#include "NetworkEngine/PTP/RefclkIdentity.h"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -51,10 +53,6 @@ public:
     /// Good for as long as the clock lives.
     virtual Reference reference() = 0;
 };
-
-/// "00-1D-C1-FF-FE-12-34-56", the way RFC 7273 writes an EUI-64, from the way
-/// PTPSlave does, "00:1d:c1:ff:fe:12:34:56".
-std::string asRefclkIdentity(std::string identity);
 
 /// The CLOCK_REALTIME of this host in nanoseconds since 1970, UTC.
 int64_t systemNanoseconds();

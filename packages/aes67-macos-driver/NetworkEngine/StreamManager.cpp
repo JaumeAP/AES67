@@ -751,7 +751,17 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
     // sends. RX streams are not announced: they are things this driver
     // receives, not sources it offers.
     std::vector<SDPSession> sessions;
-    for (auto& stream : getTransmitStreams()) sessions.push_back(std::move(stream.second));
+    for (auto& stream : getTransmitStreams()) {
+        // Which clock the timestamps count by (RFC 7273 sec 4), and with it a
+        // later version of the session (RFC 4566 sec 5.2). Said here and not
+        // kept in the stream, which would be saved with a grandmaster that may
+        // be gone, and compared by it with the streams that are received.
+        SDPSession& session = stream.second;
+        const FollowedGrandmaster followed = clocks_.followed(session.ptpDomain);
+        if (!followed.identity.empty()) session.ptpMasterMAC = followed.identity;
+        session.sessionVersion += followed.since;
+        sessions.push_back(std::move(session));
+    }
     return sessions;
 }
 

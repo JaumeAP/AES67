@@ -299,7 +299,8 @@ public:
     std::vector<StreamInfo> getActiveStreams() const;
 
     // Full SDP of every TX stream - the sources this driver offers, for SAP
-    // announcement so other AES67/Dante gear can discover and subscribe.
+    // announcement so other AES67/Dante gear can discover and subscribe. Each
+    // names the grandmaster that is followed.
     std::vector<SDPSession> getTransmitSessions() const;
 
     /// The same with the id of each, for whoever acts on one of them.

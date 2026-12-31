@@ -23,6 +23,8 @@ namespace {
 struct Noted : DomainClocks {
     std::vector<std::string> calls;
     std::set<int> locked;
+    std::string master;
+    PTPDiagnostics::Role role{PTPDiagnostics::Role::Slave};
 
     std::vector<PTPRoleConstraint> roles;   // the role each start was given
 
@@ -34,6 +36,8 @@ struct Noted : DomainClocks {
     PTPDiagnostics diagnostics(int domain) const override {
         PTPDiagnostics of;
         of.isLocked = locked.count(domain) != 0;
+        of.masterClockID = master;
+        of.role = role;
         return of;
     }
     void setEnabled(bool enabled) override { calls.push_back(enabled ? "on" : "off"); }
@@ -112,4 +116,55 @@ TEST_CASE("What Is Asked Of A Clock Is Asked Of That Of Its Domain") {
     const auto none = clocks.referenceFor(0);
     CHECK(five() == 105);
     CHECK(none() == 100);
+}
+
+TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
+    Noted noted;
+    noted.master = "00:1d:c1:ff:fe:12:34:56";
+    StreamClocks clocks(noted);
+    noted.locked = {0};
+    CHECK(clocks.followed(0).identity.empty());   // PTP is off
+    clocks.setEnabled(true);
+    CHECK(clocks.followed(-1).identity.empty());
+    CHECK(clocks.followed(5).identity.empty());   // heard, and not locked to
+    CHECK(clocks.followed(5).since == 0);
+
+    const FollowedGrandmaster first = clocks.followed(0);
+    CHECK(first.identity == "00-1D-C1-FF-FE-12-34-56");
+    CHECK(first.since > 0);
+    CHECK(clocks.followed(0).since == first.since);
+
+    // The lock goes, and another one is heard: the timestamps still count by
+    // the first until there is a lock to the second.
+    noted.locked = {};
+    noted.master = "00:1d:c1:ff:fe:00:00:02";
+    CHECK(clocks.followed(0).identity == first.identity);
+    CHECK(clocks.followed(0).since == first.since);
+    noted.locked = {0};
+    const FollowedGrandmaster second = clocks.followed(0);
+    CHECK(second.identity == "00-1D-C1-FF-FE-00-00-02");
+    CHECK(second.since > first.since);
+
+    // This host takes over, and what it says of itself is no identity.
+    noted.role = PTPDiagnostics::Role::Master;
+    noted.master = "SELF (acting as grandmaster)";
+    const FollowedGrandmaster none = clocks.followed(0);
+    CHECK(none.identity.empty());
+    CHECK(none.since > second.since);
+}
+
+TEST_CASE("Turning PTP Off Forgets The Grandmaster") {
+    Noted noted;
+    noted.master = "00:1d:c1:ff:fe:12:34:56";
+    noted.locked = {0};
+    StreamClocks clocks(noted);
+    clocks.setEnabled(true);
+    const FollowedGrandmaster first = clocks.followed(0);
+    REQUIRE_FALSE(first.identity.empty());
+
+    clocks.setEnabled(false);
+    noted.locked = {};
+    clocks.setEnabled(true);
+    CHECK(clocks.followed(0).identity.empty());
+    CHECK(clocks.followed(0).since > first.since);
 }
