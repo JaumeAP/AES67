@@ -23,7 +23,9 @@ namespace {
 
 class HostClocks : public DomainClocks {
 public:
-    void start(int domain) override { clocks_.getClockForDomain(domain); }   // creates it as well
+    void start(int domain, PTPRoleConstraint role) override {
+        clocks_.getClockForDomain(domain, role);   // creates it as well
+    }
     void stop(int domain) override { clocks_.removeClock(domain); }
     PTPDiagnostics diagnostics(int domain) const override { return clocks_.getDiagnostics(domain); }
     void setEnabled(bool enabled) override { clocks_.setPTPEnabled(enabled); }
@@ -90,7 +92,8 @@ void StreamManager::settleClocks() {
             waiting = waiting || managed.info.state == StreamState::WaitingForLock;
         }
     }
-    clocks_.need(domains);
+    const auto role = CompatibilityProfile::forKind(profileKind_.load(std::memory_order_relaxed)).ptpRole;
+    clocks_.need(domains, role);
     if (waiting) lockWatch_.wake();
 }
 

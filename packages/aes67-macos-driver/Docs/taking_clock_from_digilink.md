@@ -205,7 +205,7 @@ Concretely:
   this Mac over the real one.
 - If the profile in use forces PTP slave (CP850, and CP950/CP950A), that
   is already the correct posture and nothing needs changing.
-- Enable **"Run a PTP clock"** so the driver actually disciplines to the
+- Leave **"Run a PTP clock"** on, its default, so the driver actually disciplines to the
   network grandmaster instead of free-running.
 
 The thing to avoid is the inverse: selecting the Avid CoreAudio device as

@@ -20,11 +20,18 @@ struct PTPMasterSettings {
     bool masterCapable{false}; // false: PTPDInterface stays slave-only, unchanged from before this feature existed
 
     /// Whether the driver runs a PTP clock at all — see
-    /// StreamManager::setPTPEnabled(). False keeps the behaviour every
-    /// build before this had: the PTP subsystem compiled and never
-    /// started. Opt-in because starting it opens sockets and threads on a
-    /// path verified against hardware without them.
-    bool ptpEnabled{false};
+    /// StreamManager::setPTPEnabled(). On by default, as a slave unless the
+    /// active profile fixes the role as master (ForcedMaster): without it
+    /// the RTP timestamps of what this Mac sends follow its own clock and
+    /// not the network's. While there is no lock they do that anyway, and
+    /// audio does not wait (requireLock). Never tested against a hardware
+    /// grandmaster.
+    bool ptpEnabled{true};
+
+    /// Whether the file names ptpEnabled. Set by load(), never written. A
+    /// profile that fixes this Mac as master turns the default off while
+    /// nothing is named; see withPTPEnabledDefault().
+    bool ptpEnabledSaved{false};
 
     /// Whether to refuse audio until the clock has locked. Only meaningful
     /// alongside ptpEnabled. False by default for the blunt reason that on
@@ -97,6 +104,10 @@ struct PTPMasterSettings {
     /// set.
     int dscp{-1};
 };
+
+/// The settings with the PTP default of the profile: off for a forced master
+/// that the file does not name ptpEnabled for, otherwise unchanged.
+PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedMaster);
 
 class PTPMasterSettingsManager {
 public:

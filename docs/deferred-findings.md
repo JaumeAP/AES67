@@ -19,9 +19,18 @@ fixes it.
   on the host's steady clock and only its timestamp follows PTP. With the host
   50 ppm off the master and packets of 1 ms, the two are three packets apart
   after a minute, and `SenderTimestamp` then moves the timestamp in one step:
-  about once a minute, for as long as the stream lasts. The packets have to be
-  paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
+  about once a minute, for as long as the stream lasts. The PTP clock runs by
+  default, so every sender with a grandmaster on its network does this. The
+  packets have to be paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
   never the phase, so what has already been lost would stay lost.
+
+- **The PTP clock may listen on another interface than the streams.** With no
+  interface configured, `NetworkInterfaceDetection::preferredPTPInterface`
+  chooses by name, and a link-local address counts only when there is no other.
+  A Mac with its office network on `en0` and the audio on `en7` can so listen on
+  `en0`: that start succeeds, nothing tries `en7`, and there is no lock, or one
+  to another network's clock. The clock of a domain has to use the interface of
+  that domain's streams.
 
 - **A sender and a reader on different clocks end in a gap or a cut.** Nothing
   resamples, so what the two differ by collects in the device's ring until it
@@ -280,6 +289,22 @@ fixes it.
 
 ## PTP
 
+### PTP is on by default without a hardware check of the network path
+
+**Where:** `PTPMasterSettings` (`packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.h`)
+and `PTPClockManager` in `packages/aes67-macos-driver`.
+
+**What happens:** `ptpEnabled` defaults to true, so every installation starts the
+PTP slave on ports 319 and 320 and follows a grandmaster on its network. The
+slave has locked to `ptp4l` but never to a hardware grandmaster, so this path is
+unverified on real gear. An unreadable settings file turns PTP off. A sender
+that starts in doubt can start on the system clock (see below).
+
+**Pending:** a run against a hardware grandmaster on a real AES67 network, with
+the lock and the RTP timestamps checked, before this default is called verified.
+
+**Suggested fix:** none in code; the hardware check decides whether the default stays.
+
 ### The table of foreign masters is handed its timing at every Announce
 
 **Where:** `PTPForeignMasterTable::record`
@@ -366,6 +391,52 @@ daemon waits.
 **Suggested fix:** let the transmitter tell a doubt from no lock, and wait for
 the doubt to end before its first packet.
 
+### Review of the PTP-on-by-default branch, left for later
+
+- `PTPClockManager::recordMediaClockReference` (`PTPClock.h`, `PTPClock.cpp`)
+  has no caller in `packages/`. It was dead before the role went into it; the
+  role parameter is the only thing the branch added. Delete it with the dead
+  path it serves, or give it a caller.
+- A profile switched to ForcedSlave in a running driver does not re-apply the
+  role to a clock that already runs, so the clock stays master-capable until
+  Core Audio restarts. The Manager discloses this. Stop or re-apply the clocks
+  whose role changed, or keep the disclosure as accepted.
+- `NMOSRegistrationClient.cpp` reports the IS-04 clock as "internal", though PTP
+  is on by default and sender RTP follows the PTP clock. Report "ptp" when the
+  domain's clock runs and is locked, or correct the comment.
+- `DriverManager+PTP.swift` (`ptpEnabledWhenUnparsed`) scans the settings file
+  with a regex, a second reader of the driver's JSON format. One explicit load
+  result (missing, unreadable, parsed) at the parse site would replace it.
+- `withPTPRoleConstraint` is a pure function over `PTPMasterSettings`, but lives
+  in `PTPClock.cpp`; it belongs beside `PTPMasterSettings`.
+- `PTPClock.h` and `StreamClocks.h` include all of `CompatibilityProfile.h` for
+  the `PTPRoleConstraint` enum; a small header would do.
+- `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
+  in three places; one private accessor would hold it.
+- The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
+  `withPTPEnabledDefault` changes the first after the load. One
+  `std::optional<bool>` for the saved value and one role-aware accessor would
+  hold it in one place.
+- The Manager does not apply the forced-master default. On a new installation
+  with a profile that forces master, the driver starts with PTP off
+  (`withPTPEnabledDefault`), but `DriverManager+PTP.swift` still shows
+  `ptpEnabled` on. The Manager needs the profile's role before it reads the
+  settings, and `loadPTPMasterSettings` runs before `loadCompatibilityProfile`.
+- A directory or a dangling symlink at the settings path is read as PTP on
+  (`PTPMasterSettings.cpp`, `load()`): `is_open` succeeds on a directory and
+  reads nothing, and `exists()` is false for a dangling link. Any existing entry
+  that is not a readable regular file should count as off. The driver's lookup
+  (`ConfigPaths.cpp`, stat and `S_ISREG`) can also pick another file than the
+  Manager reads (`DriverManager+PTP.swift`, `/Library/Application Support/...`).
+- The Manager keeps the saved `ptpMasterCapable` and the derived
+  `effectiveMasterCapable` for one concept (`DriverManager.swift`), and the rule
+  that picks between them lives in a doc comment. Publish only the effective
+  value, keep the saved one private as `savedMasterCapable`, and bind the toggle
+  to the saved one.
+- `CLAUDE.md` carries a GLOSSARY.md wording change in commit `61bb14a5`, unrelated
+  to the PTP default. It was not split out: splitting needs a history rewrite on a
+  branch that is already pushed.
+
 ### The rules for who measures can only be tested with sockets and waits
 
 **Where:** `PTPDInterface::serviceLoop`
@@ -432,6 +503,11 @@ changes, and a reference that does nothing in place of a null pointer.
   second, and comparing the text (`StatusFile::update`). What counts as state is
   where one string ends. A struct for the state with a defaulted `operator==`,
   and one for what is measured, would be compared without text.
+- The rule from a forced PTP role to the master capability is written twice:
+  `withPTPRoleConstraint` (`PTPClock.cpp`) and `effectiveMasterCapable`
+  (`DriverManager.swift`). The two cannot share code, since the Manager does not
+  link the core; one shared table in `aes67-profiles` read by both sides, as the
+  fixtures already are, would hold it.
 - The slave says once why it cannot start, and `PTPDInterface` once that it could
   not: another reason later, or a second outage after a daemon that worked, leaves
   no line in the log. Keep the reason as text and log it when it changes or a
@@ -491,3 +567,7 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp`: each `senderActiveState()` and `receiverActiveState()` call syncs every resource, so listing N of them builds every SDP N times. One sync per listing would do.
 - `packages/aes67-macos-driver/NetworkEngine/StreamManager.h`: the comment of `removeStream()` does not say that a driver restart releases the reserved channels too.
 - `packages/aes67-macos-driver/Tests/TestAES67DeviceOffline.cpp`: "A Stopped Sender Whose Restart Is Refused Can Still Be Started Later" checks that the restart and the intruder are refused, not why.
+- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the default `ptpEnabled` is written in four places (`PTPMasterSettings.h`, `DriverManager.swift`, and two branches of `loadPTPMasterSettings()`); one source of defaults would hold it.
+- `packages/aes67-macos-manager/Views/PTPDiagnosticView.swift`: 1025 lines, already over 1000 before the PTP-on-by-default branch; the PTP section could move to its own file.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/CoreAudioClockSource.h`: a rewrapped comment line runs past the usual width.
+- `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `FileManager.fileExists` is false when the stat fails, so an existing but unreadable settings file counts as missing and shows PTP on; the driver reads it as off. A failed stat should count as existing.

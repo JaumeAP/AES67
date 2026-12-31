@@ -60,7 +60,16 @@ uint64_t LocalClock::getTimeMicroseconds() const {
 // PTPClock Implementation
 //
 
-PTPClock::PTPClock(int domain)
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role) {
+    switch (role) {
+        case PTPRoleConstraint::ForcedMaster: settings.masterCapable = true; break;
+        case PTPRoleConstraint::ForcedSlave: settings.masterCapable = false; break;
+        case PTPRoleConstraint::Any: break;
+    }
+    return settings;
+}
+
+PTPClock::PTPClock(int domain, PTPRoleConstraint role)
     : domain_(domain)
     , running_(false)
     , localClock_(std::make_unique<LocalClock>())
@@ -77,7 +86,7 @@ PTPClock::PTPClock(int domain)
     // to false and this is a no-op: identical to the driver's behavior
     // before this feature existed.
     PTPMasterSettingsManager settingsManager;
-    PTPMasterSettings masterSettings = settingsManager.load();
+    PTPMasterSettings masterSettings = withPTPRoleConstraint(settingsManager.load(), role);
     // What the installation set: priorities, rates, delay mechanism and
     // the DSCP. Read when the engines are built, just below.
     ptpdInterface_->setSettings(masterSettings);
@@ -458,7 +467,7 @@ void PTPClockManager::setPTPEnabled(bool enabled) {
     globalEnabled_ = enabled;
 }
 
-std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
+std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain, PTPRoleConstraint role) {
     std::lock_guard<std::mutex> lock(clocksMutex_);
 
     auto it = clocks_.find(domain);
@@ -467,7 +476,7 @@ std::shared_ptr<PTPClock> PTPClockManager::getClockForDomain(int domain) {
     }
 
     // Create new clock for this domain
-    auto clock = std::make_shared<PTPClock>(domain);
+    auto clock = std::make_shared<PTPClock>(domain, role);
     clock->start();
     clocks_[domain] = clock;
 
@@ -545,12 +554,13 @@ uint64_t PTPClockManager::getLocalTime() const {
 //
 
 void PTPClockManager::recordMediaClockReference(int domain, uint32_t rtpTimestamp,
-                                                 uint64_t ptpArrivalTimeNs, uint32_t sampleRate) {
+                                                 uint64_t ptpArrivalTimeNs, uint32_t sampleRate,
+                                                 PTPRoleConstraint role) {
     if (!globalEnabled_) {
         return;
     }
 
-    auto clock = getClockForDomain(domain);
+    auto clock = getClockForDomain(domain, role);
     if (clock) {
         clock->recordMediaClockReference(rtpTimestamp, ptpArrivalTimeNs, sampleRate);
     }

@@ -42,7 +42,7 @@ namespace {
 /// Clocks that run when they are started and lock when they are told to.
 class FakeClocks : public DomainClocks {
 public:
-    void start(int domain) override {
+    void start(int domain, PTPRoleConstraint) override {
         const std::lock_guard<std::mutex> lock(mutex_);
         running_.insert(domain);
         ++starts_;

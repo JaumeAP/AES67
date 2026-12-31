@@ -182,7 +182,7 @@ struct ProfileParametersView: View {
             ptpDomainRow
             parameterRow(
                 "Clock source",
-                value: driverManager.ptpMasterCapable
+                value: driverManager.effectiveMasterCapable
                     ? (driverManager.ptpClockSourceKind == "internal"
                        ? "Internal (this Mac)" : "Locked to another audio device")
                     : "External (slave only)",
@@ -453,7 +453,7 @@ struct ProfileParametersView: View {
             switch profile.ptpRole {
             case .forcedMaster: return "Master (grandmaster)"
             case .forcedSlave:  return "Slave"
-            case .any:          return driverManager.ptpMasterCapable
+            case .any:          return driverManager.effectiveMasterCapable
                                     ? "Master when BMCA elects us" : "Slave only"
             }
         }()
@@ -462,7 +462,7 @@ struct ProfileParametersView: View {
             value: value,
             locked: forced,
             note: forced
-                ? "\(profile.name) fixes this — the \"Act as PTP master\" toggle is locked to match."
+                ? "\(profile.name) fixes this — the \"Act as PTP master\" toggle is locked to match. The driver reads it when Core Audio starts, so a change shows after a restart."
                 : "BMCA decides. Toggle it in the PTP Diagnostics window."
         )
     }

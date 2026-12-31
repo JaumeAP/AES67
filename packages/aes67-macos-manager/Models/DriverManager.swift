@@ -64,11 +64,22 @@ class DriverManager: ObservableObject {
     @Published var discoveryRunsEveryRoute: Bool = false
 
     @Published var ptpMasterCapable: Bool = false
-    /// Whether the driver runs a PTP clock at all. Off by default — the
-    /// PTP subsystem was compiled and never started in every build before
-    /// this, and starting it opens sockets and threads on a path verified
-    /// against hardware without them.
-    @Published var ptpEnabled: Bool = false
+
+    /// Whether the driver is master capable. The active profile's fixed role
+    /// decides when it has one (ForcedMaster true, ForcedSlave false, as the
+    /// driver applies it); the saved setting decides otherwise. Read this, not
+    /// ptpMasterCapable, wherever the screen or the simulation depends on the role.
+    var effectiveMasterCapable: Bool {
+        switch activeCompatibilityProfile.ptpRole {
+        case .forcedMaster: return true
+        case .forcedSlave: return false
+        case .any: return ptpMasterCapable
+        }
+    }
+    /// Whether the driver runs a PTP clock at all. On by default, as in
+    /// PTPMasterSettings, which says why.
+    static let ptpEnabledDefault = true
+    @Published var ptpEnabled: Bool = DriverManager.ptpEnabledDefault
     /// Whether to refuse audio until the clock locks. Only meaningful with
     /// ptpEnabled; off by default because on a system carrying audio
     /// today it can only take audio away.

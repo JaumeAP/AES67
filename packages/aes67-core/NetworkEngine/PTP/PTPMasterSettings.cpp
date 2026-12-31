@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -103,18 +104,38 @@ int8_t migrateLogInterval(const std::string& json, const char* msKey, const char
 
 } // namespace
 
+PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedMaster) {
+    // A grandmaster that starts by itself on a new installation is a choice
+    // the installation has not made, so a forced master starts with PTP off
+    // until the file names it.
+    if (forcedMaster && !settings.ptpEnabledSaved) settings.ptpEnabled = false;
+    return settings;
+}
+
 PTPMasterSettings PTPMasterSettingsManager::load() {
     PTPMasterSettings settings; // defaults: masterCapable=false, i.e. old slave-only behavior
 
     std::ifstream file(configPath_);
-    if (!file.is_open()) return settings;
+    if (!file.is_open()) {
+        // Only a missing file gets the defaults, PTP on. A file that exists
+        // but cannot be read keeps a saved "ptpEnabled": false out of reach,
+        // so the clock stays off rather than starting over a choice the file
+        // still holds.
+        std::error_code ec;
+        const bool missing = !std::filesystem::exists(configPath_, ec) && !ec;
+        if (!missing) settings.ptpEnabled = false;
+        return settings;
+    }
 
     std::stringstream buffer;
     buffer << file.rdbuf();
     const std::string json = buffer.str();
 
     if (auto v = extractBoolField(json, "masterCapable")) settings.masterCapable = *v;
-    if (auto v = extractBoolField(json, "ptpEnabled")) settings.ptpEnabled = *v;
+    if (auto v = extractBoolField(json, "ptpEnabled")) {
+        settings.ptpEnabled = *v;
+        settings.ptpEnabledSaved = true;
+    }
     if (auto v = extractBoolField(json, "requireLock")) settings.requireLock = *v;
     if (auto v = extractStringField(json, "clockSourceKind")) settings.clockSourceKind = *v;
     if (auto v = extractStringField(json, "lockToDeviceUID")) settings.lockToDeviceUID = *v;

@@ -11,6 +11,8 @@
 #include "NetworkEngine/PTP/PTPDiagnostics.h"
 #include <thread>
 #include <atomic>
+#include "NetworkEngine/PTP/PTPMasterSettings.h"
+#include "Profiles/CompatibilityProfile.h"
 #include <memory>
 #include <map>
 #include <mutex>
@@ -20,6 +22,11 @@
 // Forward declarations (in AES67 namespace, defined later)
 
 namespace AES67 {
+
+/// The settings with masterCapable set by the PTP role the active compatibility
+/// profile fixes: true for ForcedMaster, false for ForcedSlave, the file's
+/// value for Any.
+PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role);
 
 // Forward declarations
 struct SDPSession;
@@ -68,7 +75,9 @@ public:
 //
 class PTPClock {
 public:
-    explicit PTPClock(int domain);
+    /// A clock that finds the network interface itself. The role is the PTP
+    /// role of the active profile; it sets master capability over the file.
+    PTPClock(int domain, PTPRoleConstraint role);
     /// A clock over an interface that is set up already, with no network
     /// interface to look for.
     PTPClock(int domain, std::unique_ptr<PTPDInterface> ptpdInterface);
@@ -237,8 +246,9 @@ public:
     // Clock Management
     //
 
-    // Get or create PTP clock for domain
-    std::shared_ptr<PTPClock> getClockForDomain(int domain);
+    // Get or create PTP clock for domain. The role is used only when the clock
+    // is created; a clock that runs keeps the role it was started with.
+    std::shared_ptr<PTPClock> getClockForDomain(int domain, PTPRoleConstraint role);
 
     // Remove clock for domain
     void removeClock(int domain);
@@ -275,9 +285,11 @@ public:
      * @param rtpTimestamp RTP timestamp from packet
      * @param ptpArrivalTimeNs PTP arrival time
      * @param sampleRate Stream sample rate
+     * @param role PTP role the clock is created with, if it does not run yet
      */
     void recordMediaClockReference(int domain, uint32_t rtpTimestamp,
-                                   uint64_t ptpArrivalTimeNs, uint32_t sampleRate);
+                                   uint64_t ptpArrivalTimeNs, uint32_t sampleRate,
+                                   PTPRoleConstraint role);
 
     /**
      * Convert RTP timestamp to presentation time for a domain

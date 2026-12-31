@@ -180,20 +180,37 @@ extension DriverManager {
         }
     }
 
-    /// Loads the persisted choice, defaulting to master capability off
-    /// (exactly the driver's original slave-only behavior) if the file
-    /// doesn't exist yet.
+    /// The ptpEnabled of a settings file that does not parse as JSON, read the
+    /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
+    /// means on; a file that cannot be read means off; otherwise the first
+    /// "ptpEnabled": true or false in its text, and on when there is none.
+    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool) -> Bool {
+        guard fileExists else { return Self.ptpEnabledDefault }
+        guard let data else { return false }
+        let text = String(decoding: data, as: UTF8.self)
+        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return Self.ptpEnabledDefault }
+        return text[range] == "true"
+    }
+
+    /// Loads the persisted choice, defaulting to a PTP clock that only
+    /// follows (master capability off) if the file doesn't exist yet.
     func loadPTPMasterSettings() {
-        guard let data = FileManager.default.contents(atPath: Self.ptpMasterConfigPath),
+        let path = Self.ptpMasterConfigPath
+        let fileExists = FileManager.default.fileExists(atPath: path)
+        let data = FileManager.default.contents(atPath: path)
+        guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
+            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists)
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
-        ptpEnabled = obj["ptpEnabled"] as? Bool ?? false
+        ptpEnabled = obj["ptpEnabled"] as? Bool ?? Self.ptpEnabledDefault
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
 

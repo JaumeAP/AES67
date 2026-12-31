@@ -549,7 +549,7 @@ struct PTPDiagnosticView: View {
                             get: { driverManager.ptpEnabled },
                             set: { driverManager.ptpEnabled = $0; driverManager.savePTPMasterSettings() }
                         ))
-                        Text("Off by default: earlier builds compiled the PTP subsystem without ever starting it, so turning this on is a real change to a driver that has been carrying audio without it. Takes effect the next time Core Audio starts the driver.")
+                        Text("On by default: the driver follows the network's clock, and the timestamps of what it sends come from it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -580,12 +580,6 @@ struct PTPDiagnosticView: View {
                                      + driverManager.activeCompatibilityProfile.name + ")")
                                     .foregroundColor(.secondary)
                             }
-                            .onAppear {
-                                if driverManager.ptpMasterCapable != forcedMaster {
-                                    driverManager.ptpMasterCapable = forcedMaster
-                                    driverManager.savePTPMasterSettings()
-                                }
-                            }
                         } else {
                             Toggle("Act as PTP master when eligible (BMCA decides)", isOn: Binding(
                                 get: { driverManager.ptpMasterCapable },
@@ -593,7 +587,7 @@ struct PTPDiagnosticView: View {
                             ))
                         }
 
-                        if driverManager.ptpMasterCapable {
+                        if driverManager.effectiveMasterCapable {
                             Picker("Clock source:", selection: selectedClockSourceID) {
                                 ForEach(clockSources) { option in
                                     Text(option.name).tag(option.id)
@@ -914,7 +908,7 @@ struct PTPDiagnosticView: View {
         // init above (added after it) — set separately, still mock, but at
         // least tracking the one real setting on this screen: if master
         // capability is off, there's nothing to simulate winning BMCA with.
-        if driverManager.ptpMasterCapable {
+        if driverManager.effectiveMasterCapable {
             ptpDiagnostics?.role = .master
             ptpDiagnostics?.everWasMaster = true
             ptpDiagnostics?.masterClockID = "SELF (acting as grandmaster)"

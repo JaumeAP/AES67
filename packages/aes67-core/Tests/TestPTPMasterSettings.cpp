@@ -17,9 +17,10 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 
 using AES67::PTPMasterSettings;
 using AES67::PTPMasterSettingsManager;
@@ -51,11 +52,22 @@ struct TempConfig {
 
 }  // namespace
 
-TEST_CASE("The defaults are the behaviour from before the feature existed") {
+TEST_CASE("A forced master starts with PTP off until the file names ptpEnabled") {
+    PTPMasterSettings fresh;   // no file: load() gives the defaults, not named
+    CHECK(AES67::withPTPEnabledDefault(fresh, true).ptpEnabled == false);
+    CHECK(AES67::withPTPEnabledDefault(fresh, false).ptpEnabled == true);
+
+    PTPMasterSettings named;
+    named.ptpEnabled = true;
+    named.ptpEnabledSaved = true;   // the file says on
+    CHECK(AES67::withPTPEnabledDefault(named, true).ptpEnabled == true);
+}
+
+TEST_CASE("The defaults turn the PTP clock on and master capability off") {
     const PTPMasterSettings defaults;
 
     CHECK(defaults.masterCapable == false);
-    CHECK(defaults.ptpEnabled == false);
+    CHECK(defaults.ptpEnabled);
     CHECK(defaults.requireLock == false);
     CHECK(defaults.clockSourceKind == "internal");
     CHECK(defaults.lockToDeviceUID.empty());
@@ -131,8 +143,30 @@ TEST_CASE("Fields absent from the file keep their defaults") {
 
     CHECK(settings.clockSourceKind == "device");
     CHECK(settings.masterCapable == false);
-    CHECK(settings.ptpEnabled == false);
+    CHECK(settings.ptpEnabled);
     CHECK(settings.requireLock == false);
+}
+
+TEST_CASE("A file that turns the PTP clock off keeps it off") {
+    TempConfig cfg(R"({ "ptpEnabled": false })");
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
+}
+
+TEST_CASE("An existing file that cannot be read turns the PTP clock off") {
+    // A file that is there but unreadable may hold "ptpEnabled": false, so
+    // it must not fall back to the on-by-default. Permission bits do not stop
+    // root, so the case is skipped when the suite runs as root.
+    if (geteuid() == 0) {
+        MESSAGE("skipped: running as root, which reads a mode-000 file");
+        return;
+    }
+    TempConfig cfg(R"({ "ptpEnabled": false })");
+    std::filesystem::permissions(cfg.path, std::filesystem::perms::none);
+
+    PTPMasterSettingsManager manager;
+    CHECK(manager.load().ptpEnabled == false);
 }
 
 TEST_CASE("Saving and loading round-trips every field") {
@@ -140,7 +174,7 @@ TEST_CASE("Saving and loading round-trips every field") {
 
     PTPMasterSettings written;
     written.masterCapable = true;
-    written.ptpEnabled = true;
+    written.ptpEnabled = false;   // not the default, or the trip proves nothing
     written.requireLock = false;
     written.clockSourceKind = "device";
     written.lockToDeviceUID = "SomeDevice:1234";

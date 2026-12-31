@@ -109,7 +109,7 @@ std::string NMOSRegistrationClient::buildNodeData(const NMOSNodeInfo& node,
          << "    },\n"
          << "    \"services\": [],\n"
          // The clock this node offers. "internal" is the honest answer
-         // while the PTP subsystem is opt-in and off by default: a node
+         // while nothing here reads whether the PTP clock is locked: a node
          // that claims a PTP clock it is not running is a node a
          // controller will try to slave things to.
          << "    \"clocks\": [{ \"name\": \"clk0\", \"ref_type\": \"internal\" }],\n"
