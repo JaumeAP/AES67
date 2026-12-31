@@ -178,24 +178,6 @@ public:
     uint8_t getClockClass() const;
     uint8_t getClockAccuracy() const;
 
-    //
-    // Network Interface Management
-    //
-
-    /**
-     * Set network interface for PTP operation
-     * Allows runtime override of auto-detected interface
-     * @param interfaceName Name of the network interface (e.g., "en0", "en1")
-     * @return true if interface was successfully changed, false otherwise
-     */
-    bool setNetworkInterface(const std::string& interfaceName);
-
-    /**
-     * Get current network interface being used for PTP
-     * @return Interface name
-     */
-    std::string getNetworkInterface() const;
-
 private:
     // PTP management thread - not needed anymore with PTPDInterface
     void ptpThread();
@@ -231,10 +213,6 @@ private:
     // History of reference points for drift calculation
     static constexpr size_t kMaxReferenceHistory = 16;
     std::deque<MediaClockReference> referenceHistory_;
-
-    // Network interface name
-    std::string networkInterface_;
-    mutable std::mutex interfaceMutex_;
 };
 
 //

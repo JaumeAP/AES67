@@ -12,7 +12,6 @@
 #include "PTPDInterface.h"
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
 #include "NetworkEngine/PTP/PhaseLockedLoop.h"
-#include "NetworkEngine/NetworkInterfaceDetection.h"
 #include "Driver/SDPParser.h"
 #include <chrono>
 #include <cstring>
@@ -66,9 +65,6 @@ PTPClock::PTPClock(int domain)
     , running_(false)
     , localClock_(std::make_unique<LocalClock>())
 {
-    // networkInterface_ stays empty until setNetworkInterface() names one: the
-    // PTP ports detect it at each start, so one that has its address later is
-    // still found.
     // Initialize the PTPD interface for this domain.
     // Pass useStub=false to enable real IEEE 1588 PTP synchronization.
     // While the sockets of ports 319 and 320 cannot be opened there is no lock,
@@ -110,7 +106,9 @@ PTPClock::PTPClock(int domain)
     // Initialize the Phase-Locked Loop for audio clock recovery
     pll_ = std::make_unique<PhaseLockedLoop>(1.0, 0.707); // 1Hz bandwidth, critical damping
 
-    if (!ptpdInterface_->init(networkInterface_)) {
+    // Empty: the PTP ports detect the interface at each start, so one that has
+    // its address later is still found.
+    if (!ptpdInterface_->init("")) {
         std::cerr << "[PTPClock] Failed to initialize PTPD interface for domain "
                   << domain << '\n';
         // Handle initialization failure
@@ -440,57 +438,6 @@ int64_t PTPClock::rtpTimestampDifference(uint32_t ts1, uint32_t ts2) const {
 
 void PTPClock::ptpThread() {
     // This method is no longer needed since PTPDInterface handles its own threading
-}
-
-bool PTPClock::setNetworkInterface(const std::string& interfaceName) {
-    std::lock_guard<std::mutex> lock(interfaceMutex_);
-
-    // Validate interface exists and is active
-    if (!NetworkInterfaceDetection::isInterfaceActive(interfaceName)) {
-        std::cerr << "[PTPClock] Cannot set interface to '" << interfaceName
-                  << "' - interface not found or not active" << '\n';
-        return false;
-    }
-
-    // Check if interface supports multicast
-    if (!NetworkInterfaceDetection::supportsMulticast(interfaceName)) {
-        std::cerr << "[PTPClock] Warning: Interface '" << interfaceName
-                  << "' may not support multicast, PTP may not work correctly" << '\n';
-    }
-
-    // Stop current PTP operation
-    bool wasRunning = running_;
-    if (wasRunning) {
-        stop();
-    }
-
-    // Update interface
-    networkInterface_ = interfaceName;
-
-    // Reinitialize PTPD interface with new network interface
-    if (ptpdInterface_) {
-        if (!ptpdInterface_->init(networkInterface_)) {
-            std::cerr << "[PTPClock] Failed to reinitialize PTPD interface on "
-                      << networkInterface_ << '\n';
-            return false;
-        }
-    }
-
-    // Restart if it was running
-    if (wasRunning) {
-        start();
-    }
-
-    std::cout << "[PTPClock] Successfully switched to interface " << networkInterface_
-              << " (IP: " << NetworkInterfaceDetection::getInterfaceIPAddress(networkInterface_)
-              << ")" << '\n';
-
-    return true;
-}
-
-std::string PTPClock::getNetworkInterface() const {
-    std::lock_guard<std::mutex> lock(interfaceMutex_);
-    return networkInterface_;
 }
 
 //
