@@ -20,6 +20,25 @@
 #include <algorithm>
 #include "doctest.h"
 
+#include "NetworkEngine/MulticastRoutes.h"
+
+TEST_CASE("The Route macOS Has For Multicast Is One") {
+    const std::string table =
+        "Destination        Gateway            Flags               Netif Expire\n"
+        "default            192.168.1.1        UGScg                 en0\n"
+        "224.0.0/4          link#8             UmCS                  en0      !\n"
+        "224.0.0/4          link#21            UmCSI                 en1      !\n";
+    CHECK(AES67::routesMulticast(table, "en0"));
+    CHECK(AES67::routesMulticast(table, "en1"));
+    CHECK(AES67::routesMulticast(table, ""));
+    CHECK_FALSE(AES67::routesMulticast(table, "en2"));
+    // A name that another one begins with.
+    CHECK_FALSE(AES67::routesMulticast("224.0.0/4 link#9 UmCS en10 !\n", "en1"));
+    CHECK(AES67::routesMulticast("239.0.0.0/8 192.168.1.1 UGSc en0\n", "en0"));
+    CHECK_FALSE(AES67::routesMulticast("default 192.168.1.1 UGScg en0\n", "en0"));
+    CHECK_FALSE(AES67::routesMulticast("", ""));
+}
+
 #include "NetworkEngine/NetworkUtils.h"
 
 #include <arpa/inet.h>

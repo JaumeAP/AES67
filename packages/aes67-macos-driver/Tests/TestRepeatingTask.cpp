@@ -65,6 +65,31 @@ TEST_CASE("Woken For Later It Waits Its Interval, And A Wake Ends That") {
     CHECK(waitFor([&] { return runs == 2; }, 5s));
 }
 
+TEST_CASE("Woken For Later While It Runs It Waits Its Interval Once") {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int> runs{0};
+    RepeatingTask* self = nullptr;
+    Clock::time_point first;
+    Clock::time_point second;
+    RepeatingTask task(
+        [&] {
+            if (++runs == 1) {
+                self->wakeLater();
+                first = Clock::now();
+            } else {
+                second = Clock::now();
+            }
+            return false;
+        },
+        500ms);
+    self = &task;
+    task.wake();
+    REQUIRE(waitFor([&] { return runs == 2; }, 5s));
+    task.stop();
+    CHECK(second - first >= 500ms);
+    CHECK(second - first < 900ms);
+}
+
 TEST_CASE("A Task That Throws Is Done Again") {
     std::atomic<int> runs{0};
     RepeatingTask task(

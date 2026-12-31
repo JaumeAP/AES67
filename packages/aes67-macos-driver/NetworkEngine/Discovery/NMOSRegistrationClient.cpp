@@ -463,7 +463,10 @@ bool NMOSRegistrationClient::postNode() {
         registry = registry_;
         node = node_;
     }
-    if (!registry.valid()) return false;
+    if (!registry.valid()) {
+        noteRefusal(registry, "there is no registry to register with");
+        return false;
+    }
 
     int64_t seconds = 0;
     int32_t nanos = 0;
@@ -489,11 +492,21 @@ bool NMOSRegistrationClient::postNode() {
     // A status of 0 is an exchange that failed.
     const bool accepted = response.status == 201;
     registered_.store(accepted, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> lock(mutex_);
-    refusal_ = accepted                    ? std::string{}
-               : !response.error.empty() ? response.error
-                                         : "HTTP " + std::to_string(response.status);
+    noteRefusal(registry, accepted                    ? std::string{}
+                          : !response.error.empty() ? response.error
+                                                    : "HTTP " + std::to_string(response.status));
     return accepted;
+}
+
+void NMOSRegistrationClient::noteRefusal(const NMOSRegistry& registry, const std::string& reason) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (refusal_ == reason) return;
+        refusal_ = reason;
+    }
+    if (reason.empty()) return;
+    AES67_LOGF("NMOS: the registry at %s:%u did not take the node: %s", registry.host.c_str(),
+               registry.port, reason.c_str());
 }
 
 std::string NMOSRegistrationClient::lastRefusal() const {
@@ -743,7 +756,7 @@ bool NMOSRegistrationClient::syncResources(const std::vector<NMOSSenderResource>
         senderIds.push_back(deriveId(nodeId, "sender:" + sender.name));
     }
     for (const NMOSReceiverResource& receiver : receivers) {
-        receiverIds.push_back(deriveId(nodeId, "receiver:" + receiver.name));
+        receiverIds.push_back(deriveId(nodeId, receiver.idSeed()));
     }
 
     // The device names what is under it, so it goes first and the

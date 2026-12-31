@@ -415,9 +415,6 @@ private:
     // Statistics
     std::atomic<uint64_t> inputUnderruns_{0};
     std::atomic<uint64_t> outputUnderruns_{0};
-
-    // Resize ring buffers to accommodate new sample rate
-    void ResizeRingBuffers(Float64 sampleRate);
 };
 
 } // namespace AES67

@@ -274,6 +274,9 @@ std::optional<std::string> RTSPClient::readResponse() {
         }
     }
 
+    // What came after that is not the answer's: one that states no length has no
+    // body (RFC 2326 sec 12.14), whatever arrived with its head.
+    response.resize(wholeSize);
     return response;
 }
 

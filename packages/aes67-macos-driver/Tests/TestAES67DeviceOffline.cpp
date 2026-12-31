@@ -34,7 +34,9 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <atomic>
 #include <cstdlib>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -331,6 +333,117 @@ TEST_CASE("Test Streams Never Go Over A File That Is There") {
         std::ifstream file(home.streamsPath());
         CHECK(std::string{std::istreambuf_iterator<char>(file), {}} == text);
     }
+}
+
+namespace {
+
+/// A device that serves the saved streams to a controller. The registry is how
+/// a test learns the port of the Connection and Node APIs.
+struct ServingDevice {
+    explicit ServingDevice(const OwnHome& home, const std::vector<PersistedStreamConfig>& saved)
+        : registry(Testing::answer("201 Created", "{}")) {
+        std::ofstream(home.settings() / "compatibility_profile.json")
+            << "{\"profile\": \"ravenna\"}";
+        std::ofstream(home.streamsPath()) << StreamConfigManager::toJSON(saved);
+        registry.onRequest = [this](const std::string& request) {
+            std::smatch href;
+            if (port == 0 && std::regex_search(
+                    request, href, std::regex("\"href\": *\"http://[^\"]*:([0-9]+)/\""))) {
+                port = static_cast<uint16_t>(std::stoi(href[1]));
+            }
+        };
+        REQUIRE(registry.start());
+        std::ofstream(home.settings() / "nmos.json")
+            << "{\"enabled\": true, \"registryOverride\": \"127.0.0.1:" << registry.port() << "\"}";
+        device = makeDevice();
+        device->Initialize();
+        registry.stop();
+        REQUIRE(port != 0);
+    }
+
+    std::string get(const std::string& path) const {
+        return TestSupport::askOnce(port,
+                                    "GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    }
+
+    std::string disconnect(const std::string& kind, const std::string& id) const {
+        const std::string body =
+            R"({"master_enable":false,"activation":{"mode":"activate_immediate"}})";
+        return TestSupport::askOnce(
+            port, "PATCH /x-nmos/connection/v1.1/single/" + kind + "/" + id +
+                      "/staged HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" +
+                      "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    }
+
+    /// The ids of the connection resources of one kind.
+    std::vector<std::string> ids(const std::string& kind) const {
+        const std::string answer = get("/x-nmos/connection/v1.1/single/" + kind + "/");
+        const std::regex id("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+        std::vector<std::string> found;
+        for (std::sregex_iterator it(answer.begin(), answer.end(), id), end; it != end; ++it) {
+            found.push_back(it->str());
+        }
+        return found;
+    }
+
+    Testing::FakeRegistry registry;
+    std::atomic<uint16_t> port{0};
+    std::shared_ptr<AES67Device> device;
+};
+
+PersistedStreamConfig savedMix(uint16_t channel, const std::string& id, bool isTransmit = false) {
+    ChannelMapping mapping = TestSupport::createTestMapping(2, channel);
+    mapping.streamID = StreamID(id);
+    SDPSession sdp = TestSupport::createTestSDP("Mix", 5004, 2, 48000);
+    if (isTransmit) sdp.connectionAddress = "239.69.7.2";
+    PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, mapping);
+    config.isTransmit = isTransmit;
+    return config;
+}
+
+const char* const kFirstId = "00000000-0000-4000-8000-000000000001";
+const char* const kLastId = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
+} // namespace
+
+TEST_CASE("Two Sinks Of One Name Are Two Receivers") {
+    const OwnHome home("twins");
+    const ServingDevice served(home, {savedMix(0, kFirstId), savedMix(2, kLastId)});
+    REQUIRE(served.device->GetStreamManager()->getStreamCount() == 2);
+
+    const std::vector<std::string> ids = served.ids("receivers");
+    const std::set<std::string> distinct(ids.begin(), ids.end());
+    // The two streams and the four free receivers.
+    CHECK(distinct.size() == 6);
+
+    // The Node API names the same ones.
+    const std::string node = served.get("/x-nmos/node/v1.3/receivers/");
+    for (const std::string& id : distinct) {
+        CAPTURE(id);
+        CHECK(node.find(id) != std::string::npos);
+    }
+
+    // Each of them reaches its own stream: the free ones are taking nothing
+    // already, and say so.
+    for (const std::string& id : distinct) {
+        CHECK(served.disconnect("receivers", id).find("200 OK") != std::string::npos);
+    }
+    CHECK(served.device->GetStreamManager()->getStreamCount() == 0);
+}
+
+TEST_CASE("A Sender With A Receiver Of Its Name Is The One Patched") {
+    const OwnHome home("namesake");
+    // The receiver comes first where the streams are kept by id.
+    const ServingDevice served(home, {savedMix(0, kFirstId), savedMix(2, kLastId, true)});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 2);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    CHECK(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+
+    CHECK(manager.hasStream(StreamID(kFirstId)));
+    CHECK_FALSE(manager.hasStream(StreamID(kLastId)));
 }
 
 TEST_CASE("The Saved Streams Are There Before A Controller Can Reach The Device") {

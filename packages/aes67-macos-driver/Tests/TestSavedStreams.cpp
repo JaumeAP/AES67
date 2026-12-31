@@ -120,6 +120,65 @@ TEST_CASE("One Refused At A Start And Taken At The Next Is There Once") {
     CHECK(entriesOf(file).size() == 1);
 }
 
+TEST_CASE("One Not Loaded Is Tried Again When What Was In Its Way Changes") {
+    const ConfigFile file("retried");
+    const PersistedStreamConfig first = saved("First", 0);
+    const PersistedStreamConfig overlapping = saved("Overlapping", 0);
+    const PersistedStreamConfig fast = saved("Fast", 4, 96000);
+    PersistedStreamConfig disabled = saved("Disabled", 6);
+    disabled.enabled = false;
+    file.write(StreamConfigManager::toJSON({first, overlapping, fast, disabled}));
+
+    ManagerFixture mac;
+    std::vector<std::string> added;
+    mac.manager.setStreamAddedCallback(
+        [&added](const StreamInfo& info) { added.push_back(info.name); });
+    REQUIRE(mac.manager.loadSavedStreams() == SavedStatus::Read);
+    REQUIRE(mac.manager.getStreamCount() == 1);
+    REQUIRE(mac.manager.getUnloadedStreams().size() == 3);
+
+    // Its channels are free.
+    REQUIRE(mac.manager.removeStream(first.mapping.streamID));
+    CHECK(mac.manager.hasStream(overlapping.mapping.streamID));
+    CHECK(added == std::vector<std::string>{"First", "Overlapping"});
+    CHECK(mac.manager.getUnloadedStreams().size() == 2);
+
+    // A rate that is refused changes nothing; the one it was saved at does.
+    CHECK_FALSE(mac.manager.setDeviceSampleRate(96000));
+    CHECK_FALSE(mac.manager.hasStream(fast.mapping.streamID));
+    REQUIRE(mac.manager.removeStream(overlapping.mapping.streamID));
+    REQUIRE(mac.manager.setDeviceSampleRate(96000));
+    CHECK(mac.manager.hasStream(fast.mapping.streamID));
+
+    // A disabled one stays where it is.
+    const std::vector<UnloadedStream> left = mac.manager.getUnloadedStreams();
+    REQUIRE(left.size() == 1);
+    CHECK(left.front().name == "Disabled");
+    CHECK(left.front().reason == "it is disabled");
+    CHECK(entriesOf(file).size() == 2);
+}
+
+TEST_CASE("Starting And Stopping The Audio Says Which Streams Changed") {
+    const ConfigFile file("states");
+    file.write(StreamConfigManager::toJSON({}));
+    ManagerFixture mac;
+    const StreamID id = mac.manager.addStream(createTestSDP("Heard", 5004, 2, 48000));
+    REQUIRE_FALSE(id.isNull());
+
+    std::vector<StreamState> told;
+    mac.manager.setStreamStatusCallback(
+        [&told](const StreamInfo& info) { told.push_back(info.state); });
+
+    mac.manager.setIOActive(true);
+    REQUIRE(told.size() == 1);
+    CHECK(told.back() == mac.manager.getStreamInfo(id)->state);
+    CHECK(told.back() != StreamState::Idle);
+    mac.manager.setIOActive(true);
+    CHECK(told.size() == 1);
+    mac.manager.setIOActive(false);
+    CHECK(told.back() == StreamState::Idle);
+}
+
 TEST_CASE("A Channel That A Kept Stream Had Can Be Used, And It Goes On Being Kept") {
     const ConfigFile file("taken");
     const PersistedStreamConfig fast = saved("Fast", 0, 96000);
@@ -154,9 +213,12 @@ TEST_CASE("Two Entries With One Id Are Two, And Are Removed One By One") {
     CHECK(entriesOf(file).size() == 2);
 
     CHECK(mac.manager.removeStream(first.mapping.streamID));
-    CHECK(mac.manager.getStreamCount() == 0);
+    // The id is free, so the second is loaded now.
+    REQUIRE(mac.manager.getStreamCount() == 1);
+    CHECK(mac.manager.getActiveStreams().front().name == "Second");
     CHECK(entriesOf(file).size() == 1);
     CHECK(mac.manager.removeStream(first.mapping.streamID));
+    CHECK(mac.manager.getStreamCount() == 0);
     CHECK(entriesOf(file).empty());
 }
 

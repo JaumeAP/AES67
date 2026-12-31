@@ -111,7 +111,12 @@ struct NMOSSenderResource {
 /// what they are taking, so this carries the capability and the state of
 /// the subscription separately.
 struct NMOSReceiverResource {
+    /// What the receiver's id is made from, when the name is not enough: two
+    /// streams can have one. Empty makes it from the name.
+    std::string key;
     std::string name;
+
+    std::string idSeed() const { return "receiver:" + (key.empty() ? name : key); }
     std::string description;
     /// The sender this receiver is currently pulling, when it is pulling
     /// one. Empty is a receiver that is configured and idle, which is a
@@ -323,6 +328,9 @@ public:
 
 private:
     bool postNode();
+    /// Keeps why the node was not taken, empty when it was, and logs it when it
+    /// changes: the heartbeat thread registers again too, and nobody asks it.
+    void noteRefusal(const NMOSRegistry& registry, const std::string& reason);
 
     /// The version to stamp: the source above when one was given, the clock
     /// otherwise.

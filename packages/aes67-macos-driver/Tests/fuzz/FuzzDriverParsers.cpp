@@ -4,8 +4,8 @@
 //
 // Everything in this driver that reads bytes it did not write, fed what
 // nobody wrote a test for: a SAP announcement off the multicast group, an
-// RTSP response and URL from a device it asked, an SDP fetcher's URL, and
-// an RTP frame off the wire. Each of them runs inside coreaudiod, where a
+// RTSP response and URL from a device it asked, an SDP fetcher's URL, an
+// RTP frame off the wire and the body of an IS-05 PATCH. Each of them runs inside coreaudiod, where a
 // crash is the audio of every app on the machine.
 //
 // Two entry points over one function. LLVMFuzzerTestOneInput is for
@@ -26,6 +26,7 @@
 #include "NetworkEngine/Discovery/RTSPClient.h"
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "NetworkEngine/RTP/SimpleRTP.h"
+#include "Ravenna/ConnectionApi.h"
 #include "Ravenna/RtspCodec.h"
 #include "Testing/FuzzDriver.h"
 
@@ -56,7 +57,25 @@ std::vector<std::vector<uint8_t>> seedCorpus() {
         bytes("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Type: application/sdp\r\nContent-Length: 4\r\n\r\nv=0\n"),
         bytes("rtsp://192.168.0.10:8554/by-name/Seed"),
         bytes("http://192.168.0.10:80/sdp/Seed.sdp"),
+        // An IS-05 PATCH from a controller.
+        bytes(R"({"sender_id":null,"master_enable":true,"transport_file":{"type":"application/sdp",)"
+              R"("data":"v=0\r\nc=IN IP4 239.1.2.4/32\r\nm=audio 5004 RTP/AVP 96\r\n"},)"
+              R"("transport_params":[{"multicast_ip":"239.1.2.5","destination_port":5006,)"
+              R"("source_ip":"auto"}],"activation":{"mode":"activate_immediate"}})"),
     };
+}
+
+/// The body of a PATCH, as ConnectionApi reads it for the connection server.
+void feedConnectionApi(const std::string& body) {
+    Ravenna::ConnectionApi api;
+    Ravenna::ConnectionReceiver receiver;
+    receiver.id = "r";
+    api.addReceiver(receiver);
+    Ravenna::ConnectionSender sender;
+    sender.id = "s";
+    api.addSender(sender);
+    (void)api.handle("PATCH", "/x-nmos/connection/v1.1/single/receivers/r/staged", body);
+    (void)api.handle("PATCH", "/x-nmos/connection/v1.1/single/senders/s/staged", body);
 }
 
 } // namespace
@@ -70,6 +89,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     { std::string host, path; uint16_t port = 0; (void)RTSPClient::parseURL(text, host, port, path); }
     { SDPFetcher::URLParts parts; (void)SDPFetcher::parseURL(text, parts); }
     { RTP::RTPPacket packet{}; (void)RTP::RTPSocket::parseFrame(data, size, packet); }
+    feedConnectionApi(text);
     return 0;
 }
 

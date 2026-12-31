@@ -92,8 +92,7 @@ std::string NodeAPIRouter::deviceData() const {
     }
     std::vector<std::string> receiverIds;
     for (const NMOSReceiverResource& receiver : receivers_()) {
-        receiverIds.push_back(
-            NMOSRegistrationClient::deriveId(node_.id, "receiver:" + receiver.name));
+        receiverIds.push_back(NMOSRegistrationClient::deriveId(node_.id, receiver.idSeed()));
     }
     return NMOSRegistrationClient::buildDeviceData(deviceId(), node_.id, node_.label, senderIds,
                                                    receiverIds, controlHref_, versionSeconds_,
@@ -168,7 +167,7 @@ ConnectionAPIServer::Reply NodeAPIRouter::route(const std::string& method,
     } else if (collection == "receivers") {
         for (const NMOSReceiverResource& receiver : receivers_()) {
             const std::string receiverId =
-                NMOSRegistrationClient::deriveId(node_.id, "receiver:" + receiver.name);
+                NMOSRegistrationClient::deriveId(node_.id, receiver.idSeed());
             objects.emplace_back(receiverId, NMOSRegistrationClient::buildReceiverData(
                                                  receiverId, deviceId(), receiver,
                                                  versionSeconds_, versionNanos_,

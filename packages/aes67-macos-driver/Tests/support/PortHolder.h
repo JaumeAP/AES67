@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <cstdint>
+#include <random>
 
 namespace AES67::TestSupport {
 
@@ -43,5 +44,19 @@ private:
     int socket_;
     uint16_t port_{0};
 };
+
+/// A port nobody has just now, for a test that lets go of it and expects to get
+/// it again. Taken from below the range the system assigns ports from (49152 and
+/// up on macOS): one of those can go to any other socket in between, and the
+/// test then fails with "Address already in use". 0 when none was found.
+inline uint16_t freePort() {
+    static std::mt19937 random{std::random_device{}()};
+    std::uniform_int_distribution<int> ports(20000, 45000);
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        const auto port = static_cast<uint16_t>(ports(random));
+        if (PortHolder(port).holds()) return port;
+    }
+    return 0;
+}
 
 } // namespace AES67::TestSupport

@@ -11,6 +11,7 @@
 #include "NetworkEngine/ProfileAdapter.h"
 #include "NetworkEngine/StreamChannelMapper.h"
 #include "NetworkEngine/RepeatingTask.h"
+#include "NetworkEngine/StreamAdmission.h"
 #include "NetworkEngine/StreamConfig.h"
 #include "NetworkEngine/UnloadedStreams.h"
 #include "RTP/RTPReceiver.h"
@@ -296,6 +297,9 @@ public:
     // announcement so other AES67/Dante gear can discover and subscribe.
     std::vector<SDPSession> getTransmitSessions() const;
 
+    /// The same with the id of each, for whoever acts on one of them.
+    std::vector<std::pair<StreamID, SDPSession>> getTransmitStreams() const;
+
     /// The receive streams, the counterpart of the above: what this driver
     /// takes off the network rather than what it offers. Both are needed
     /// to describe this device to a registry, and the two collections have
@@ -454,6 +458,9 @@ private:
     /// Calls it with no lock held, if there is one.
     void notify(const StreamCallback& which, const StreamInfo& info);
 
+    /// The streams of one direction.
+    std::vector<std::pair<StreamID, SDPSession>> streamsThat(bool transmit) const;
+
     // Internal stream state
     struct ManagedStream {
         SDPSession sdp;
@@ -483,9 +490,10 @@ private:
     };
 
     /// Points `managed` at what `sdp` describes, as repointReceiveStream()
-    /// says. False with the stream as it was. Called with streamsMutex_ held;
-    /// who calls it reports the change and saves once it is let go.
-    bool moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
+    /// says. Why not, with the stream as it was, or nothing; who calls it logs
+    /// that. Called with streamsMutex_ held; who calls it reports the change and
+    /// saves once it is let go.
+    std::string moveReceiver(const StreamID& id, ManagedStream& managed, SDPSession sdp);
 
     /// Gives `managed` a receiver or transmitter for `sdp` in place of the one
     /// it has. What it says went wrong, with the old one running again if that
@@ -504,29 +512,34 @@ private:
     /// streamsMutex_ held; who calls it settles the clocks and reports it.
     std::string insertStream(ManagedStream managed);
 
-    /// Loads one entry of the settings file. Why not, or nothing. With
-    /// streamsMutex_ held.
-    std::string loadSavedStream(const SavedStream& entry);
+    /// Loads one entry of the settings file. Why not, or nothing, with what was
+    /// loaded appended to `loaded`. With streamsMutex_ held.
+    std::string loadSavedStream(const SavedStream& entry, std::vector<StreamInfo>& loaded);
+
+    /// canAddStream() and then insertStream(), for a stream that is new here or
+    /// was saved. Why not, or nothing, with the stream appended to `admitted`.
+    /// With streamsMutex_ held.
+    std::string admit(ManagedStream managed, std::vector<StreamInfo>& admitted);
+
+    /// Lets `lock`, on streamsMutex_, go, settles the clocks and says that the
+    /// streams are there.
+    void announceAdded(std::unique_lock<std::mutex>& lock, const std::vector<StreamInfo>& added);
+
+    /// Loads the saved streams that were not loaded and can be now. After what
+    /// was in their way may have changed: the sample rate, the profile, or a
+    /// stream that had channels or a clock. NOT with streamsMutex_ held.
+    void retryUnloaded();
 
     /// Logs why a stream was not added and hands it on.
     static StreamID refused(const SDPSession& sdp, const std::string& why, std::string* errorOut);
 
     // Validation helpers
-    /// canAddStream(), or with `inPlaceOf` whether that stream could be
-    /// this one instead: with the same channels, so nothing that counts
-    /// channels is asked again, and next to the clocks of the others only.
-    /// With `inPlaceOf`, called with streamsMutex_ held.
-    bool canCarry(const SDPSession& sdp, bool isTransmit, std::string* errorOut,
-                  const StreamID* inPlaceOf) const;
-    bool validateSampleRate(const SDPSession& sdp, std::string* errorOut) const;
-    bool validateChannelAvailability(uint16_t numChannels, std::string* errorOut) const;
-    /// The channel count and the packet time have to fit in one Ethernet
-    /// frame together (NetworkEngine/RTP/PacketBudget.h). Checked before any
-    /// socket opens, in both directions: RTPReceiver drops a packet over
-    /// the frame size, so a stream that cannot be sent whole is one nobody
-    /// could receive either.
-    bool validatePacketBudget(const SDPSession& sdp, std::string* errorOut) const;
-    bool validateNetworkConfig(const SDPSession& sdp, std::string* errorOut) const;
+    /// Whether the stream `id` could be `sdp` instead: with the same channels,
+    /// so nothing that counts channels is asked again, and next to the clocks
+    /// of the others only. Called with streamsMutex_ held.
+    bool canTakePlaceOf(const StreamID& id, const SDPSession& sdp, bool isTransmit,
+                        std::string* errorOut) const;
+    AdmissionSettings admissionSettings() const;
 
     /// The name a stream goes by here: its session's, or where it listens when
     /// the session has none ("s= ", RFC 4566 sec 5.3). Streams are looked up,
