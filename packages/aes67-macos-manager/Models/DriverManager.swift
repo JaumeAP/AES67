@@ -78,7 +78,8 @@ class DriverManager: ObservableObject {
     }
     /// Whether the driver runs a PTP clock at all. On by default, as in
     /// PTPMasterSettings, which says why.
-    @Published var ptpEnabled: Bool = true
+    static let ptpEnabledDefault = true
+    @Published var ptpEnabled: Bool = DriverManager.ptpEnabledDefault
     /// Whether to refuse audio until the clock locks. Only meaningful with
     /// ptpEnabled; off by default because on a system carrying audio
     /// today it can only take audio away.
