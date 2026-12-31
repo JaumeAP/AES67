@@ -360,6 +360,22 @@ TEST_CASE("A body larger than this will read is refused, not truncated") {
     CHECK_FALSE(response.ok());
 }
 
+TEST_CASE("Chunks whose lines alone go over the limit are not called a large body") {
+    // Chunks of one byte with an extension of 4 kB: 300 bytes of body, and more
+    // than kMaxBodyBytes and the 8192 of the headers to read.
+    std::string answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for (int i = 0; i < 300; ++i) answer += "1;" + std::string(4096, 'x') + "\r\na\r\n";
+    FakeServer server(answer);
+    REQUIRE(server.start());
+
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    const HTTPResponse response = client.get("/");
+
+    CHECK(response.status == 0);
+    CHECK(response.error == "the answer from 127.0.0.1 is longer than " +
+                                std::to_string(HTTPClient::kMaxBodyBytes + 8192) + " bytes");
+}
+
 TEST_CASE("Nonsense where a status line goes is an error") {
     SUBCASE("not a status line at all") {
         FakeServer server("GARBAGE\r\n\r\nbody");
