@@ -489,3 +489,5 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-driver/Driver/AES67Device.cpp`: `nmosSenderResources()` lists only transmitting senders, so IS-04 omits a stopped sender that IS-05 lists.
 - `packages/aes67-macos-driver/Driver/AES67Device.cpp`: the stopped-sender registry is spread over `connectionSenders()`, `applySenderConnectionPatch()` and the header; a `StoppedSenders` class would hold it. The file is over 1000 lines.
 - `packages/aes67-macos-driver/NetworkEngine/Discovery/ConnectionAPIServer.cpp`: each `senderActiveState()` and `receiverActiveState()` call syncs every resource, so listing N of them builds every SDP N times. One sync per listing would do.
+- `packages/aes67-macos-driver/NetworkEngine/StreamManager.h`: the comment of `removeStream()` does not say that a driver restart releases the reserved channels too.
+- `packages/aes67-macos-driver/Tests/TestAES67DeviceOffline.cpp`: "A Stopped Sender Whose Restart Is Refused Can Still Be Started Later" checks that the restart and the intruder are refused, not why.
