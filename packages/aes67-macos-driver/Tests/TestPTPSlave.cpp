@@ -14,6 +14,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
+#include "support/Loopback.h"
 #include "support/PtpMessages.h"
 
 #include "NetworkEngine/NetworkInterfaceDetection.h"
@@ -42,7 +43,7 @@ constexpr uint8_t kClockClassFree = 248;
 PTPSlaveConfig slaveConfig() {
     PTPSlaveConfig config;
     config.domain = 0;
-    config.interfaceName = "lo0";   // never opened: nothing here calls start()
+    config.interfaceName = TestSupport::kLoopbackInterface;
     return config;
 }
 
@@ -156,7 +157,7 @@ TEST_CASE("A named interface with no address is not one to start on") {
     PTPSlave slave(config);
     CHECK_FALSE(slave.start());
 
-    config.interfaceName = "lo0";
+    config.interfaceName = TestSupport::kLoopbackInterface;
     PTPSlave onLoopback(config);
     CHECK(onLoopback.start());
 }
