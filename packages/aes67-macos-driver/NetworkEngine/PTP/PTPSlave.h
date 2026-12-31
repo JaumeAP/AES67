@@ -84,14 +84,12 @@ public:
     uint8_t getClockAccuracy() const;
 
     // What the master says it is doing, in milliseconds, or 0 when it has
-    // not said anything usable yet. The sync interval is reporting only --
-    // it is what the grandmaster claims to send at, not a timeout here.
+    // not said anything usable yet. The sync interval is what the lock is
+    // timed out by: see expireStaleLock().
     int getAdvertisedSyncIntervalMs() const {
         return advertisedSyncIntervalMs_.load(std::memory_order_relaxed);
     }
-    int getAdvertisedAnnounceIntervalMs() const {
-        return advertisedAnnounceIntervalMs_.load(std::memory_order_relaxed);
-    }
+    int getAdvertisedAnnounceIntervalMs() const;
     int getAdvertisedDelayReqIntervalMs() const {
         return advertisedDelayReqIntervalMs_.load(std::memory_order_relaxed);
     }
@@ -156,6 +154,11 @@ public:
     /// sockets and no Announce may time out while this runs.
     void deliverMessage(const uint8_t* data, size_t len, uint64_t receiveTimeNs,
                         bool onEventSocket);
+
+    /// Gives up the lock when no measurement has come for too long by `now`.
+    /// The receive thread calls it; the same rule about who may as for
+    /// deliverMessage().
+    void expireStaleLock(std::chrono::steady_clock::time_point now);
 
     /// 34 octets of header and 10 of originTimestamp.
     using DelayReqMessage = std::array<uint8_t, 44>;
@@ -284,7 +287,8 @@ private:
     std::atomic<double> frequencyDriftPpb_{0.0};
 
     // The filter of t2 - t1 and the lock, the receive thread's own.
-    PTPOffsetTracker offsets_;
+    PTPOffsetTracker tracker_;
+    std::chrono::steady_clock::time_point lastMeasurement_{};
 
     PTPPathDelayFilter delayFilter_;
 
@@ -300,7 +304,6 @@ private:
     // Intervals as advertised by the master, in milliseconds; 0 until one
     // has been heard, in which case the configured value stands.
     std::atomic<int> advertisedDelayReqIntervalMs_{0};
-    std::atomic<int> advertisedAnnounceIntervalMs_{0};
     std::atomic<int> advertisedSyncIntervalMs_{0};
 };
 

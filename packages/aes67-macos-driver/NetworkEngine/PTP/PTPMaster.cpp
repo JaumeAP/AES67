@@ -283,49 +283,35 @@ void PTPMaster::evaluateBMCA() {
 
     // A tie goes to us: isBetterMaster is strict, so a competitor that is not
     // strictly better leaves this port announcing, exactly as before.
+    // One lock and one time for both questions of the table: an Announce
+    // between two could make a port master for one tick, with a better one
+    // already there.
     const PTPAnnounceData ours = ourAnnounceData();
-    const std::optional<PTPAnnounceData> competitor = currentCompetitor();
+    const auto now = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(competitorMutex_);
+    const std::optional<PTPAnnounceData> competitor = foreignMasters_.best(now);
     if (competitor.has_value() && isBetterMaster(competitor->dataset, ours.dataset)) {
         role_.store(PTPMasterRole::Passive, std::memory_order_release);
         return;
     }
 
     if (role_.load(std::memory_order_acquire) == PTPMasterRole::Listening) {
-        const auto now = std::chrono::steady_clock::now();
         const auto listenWindow =
             announcePeriod_ * config_.announceReceiptTimeoutMultiplier;
         // Nobody else heard yet: wait the initial listen window out.
         if (!competitor.has_value() && now - startTime_ < listenWindow) return;
         // Somebody better heard once: going Master now would mean taking it
         // back at its second Announce, with every slave made to follow twice.
-        if (now - startTime_ < listenWindow + kMaxExtraListening && expectsBetter(ours, now)) {
+        if (now - startTime_ < listenWindow + kMaxExtraListening &&
+            foreignMasters_.expectsBetterThan(ours.dataset, now)) {
             return;
         }
     }
     role_.store(PTPMasterRole::Master, std::memory_order_release);
 }
 
-bool PTPMaster::expectsBetter(const PTPAnnounceData& ours,
-                              std::chrono::steady_clock::time_point now) const {
-    std::lock_guard<std::mutex> lock(competitorMutex_);
-    return foreignMasters_.expectsBetterThan(ours.dataset, now);
-}
-
 void PTPMaster::handleForeignAnnounce(const PTPHeader& header, const uint8_t* data) {
-    PTPAnnounceData announce{};
-    announce.setSourcePort(header.sourcePortIdentity);
-    announce.dataset.priority1 = data[kAnnounceGMPriority1Offset];
-    announce.dataset.clockClass = data[kAnnounceGMClassOffset];
-    announce.dataset.clockAccuracy = data[kAnnounceGMAccuracyOffset];
-    announce.dataset.offsetScaledLogVariance =
-        static_cast<uint16_t>((data[kAnnounceGMVarianceOffset] << 8) | data[kAnnounceGMVarianceOffset + 1]);
-    announce.dataset.priority2 = data[kAnnounceGMPriority2Offset];
-    for (size_t i = 0; i < 8; ++i)
-        announce.dataset.grandmasterIdentity[i] = data[kAnnounceGMIdentityOffset + i];
-    announce.dataset.stepsRemoved =
-        static_cast<uint16_t>((data[kAnnounceStepsRemovedOffset] << 8) | data[kAnnounceStepsRemovedOffset + 1]);
-    announce.timeSource = data[kAnnounceTimeSourceOffset];
-    announce.logAnnounceInterval = header.logMessageInterval;
+    PTPAnnounceData announce = ptpParseAnnounce(header, data);
     announce.lastReceived = std::chrono::steady_clock::now();
 
     // Hearing our own Announce looped back (multicast on the same host, or

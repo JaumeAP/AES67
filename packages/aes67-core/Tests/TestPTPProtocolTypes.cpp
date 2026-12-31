@@ -83,6 +83,27 @@ TEST_CASE("A master hears its own profile, and a Delay_Req of version 1 hardware
     }
 }
 
+TEST_CASE("Every field of an Announce is read from its own octets") {
+    std::array<uint8_t, 64> message{};
+    for (size_t i = 34; i < message.size(); ++i) message[i] = static_cast<uint8_t>(i);
+    PTPHeader header{};
+    header.sourcePortIdentity.clockIdentity.id = {1, 2, 3, 4, 5, 6, 7, 8};
+    header.sourcePortIdentity.portNumber = 0x0901;
+    header.logMessageInterval = -2;
+
+    const PTPAnnounceData read = ptpParseAnnounce(header, message.data());
+    CHECK(read.dataset.priority1 == 47);
+    CHECK(read.dataset.clockClass == 48);
+    CHECK(read.dataset.clockAccuracy == 49);
+    CHECK(read.dataset.offsetScaledLogVariance == 0x3233);
+    CHECK(read.dataset.priority2 == 52);
+    CHECK(read.grandmasterId().id == std::array<uint8_t, 8>{53, 54, 55, 56, 57, 58, 59, 60});
+    CHECK(read.dataset.stepsRemoved == 0x3D3E);
+    CHECK(read.timeSource == 63);
+    CHECK(read.logAnnounceInterval == -2);
+    CHECK(read.sourcePort() == header.sourcePortIdentity);
+}
+
 TEST_CASE("Corrections add up without overflowing and keep their sign") {
     CHECK(ptpCorrectionToNanoseconds(65536) == 1);
     CHECK(ptpCorrectionToNanoseconds(-65536) == -1);
