@@ -328,9 +328,9 @@ has, on a different OS:
 Ranked by value-for-effort, given how much is already written here:
 
 1. ~~**Start the PTP subsystem** in the real driver path, and gate audio
-   on lock the way they do~~ — **done**, both behind opt-in switches; see
-   above. Still unverified against real hardware, which is exactly why
-   the defaults are off.
+   on lock the way they do~~ — **done**, each behind a switch; see
+   above. The clock runs by default and the gate on its lock does not.
+   Still unverified against real hardware.
 2. ~~**Turn on `SAPListener`**, with their expiry rule~~ — **done**, see
    above. And its natural second half, ~~**announce our own sources over
    SAP**~~ — **done**, `SAPAnnouncer`, see above.
@@ -353,5 +353,6 @@ wiring, not missing subsystems.
 Every item above is now done. The two that touch the path verified
 against real hardware — PTP and playout delay — are the two a build and a
 test run cannot check. PTP follows a clock by default but never offers
-one, and audio does not wait for its lock; playout delay defaults to the cushion this receiver
-has always used, so leaving it alone changes nothing.
+one, and audio does not wait for its lock. Playout delay defaults to the
+cushion this receiver has always used, so leaving it alone changes
+nothing.

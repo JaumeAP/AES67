@@ -19,9 +19,18 @@ fixes it.
   on the host's steady clock and only its timestamp follows PTP. With the host
   50 ppm off the master and packets of 1 ms, the two are three packets apart
   after a minute, and `SenderTimestamp` then moves the timestamp in one step:
-  about once a minute, for as long as the stream lasts. The packets have to be
-  paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
+  about once a minute, for as long as the stream lasts. The PTP clock runs by
+  default, so every sender with a grandmaster on its network does this. The
+  packets have to be paced from PTP. `PacketPacer` looks made for it, but it corrects the rate and
   never the phase, so what has already been lost would stay lost.
+
+- **The PTP clock may listen on another interface than the streams.** With no
+  interface configured, `NetworkInterfaceDetection::preferredPTPInterface`
+  chooses by name, and a link-local address counts only when there is no other.
+  A Mac with its office network on `en0` and the audio on `en7` can so listen on
+  `en0`: that start succeeds, nothing tries `en7`, and there is no lock, or one
+  to another network's clock. The clock of a domain has to use the interface of
+  that domain's streams.
 
 - **A sender and a reader on different clocks end in a gap or a cut.** Nothing
   resamples, so what the two differ by collects in the device's ring until it
