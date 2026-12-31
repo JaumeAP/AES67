@@ -289,6 +289,22 @@ fixes it.
 
 ## PTP
 
+### PTP is on by default without a hardware check of the network path
+
+**Where:** `PTPMasterSettings` (`packages/aes67-core/NetworkEngine/PTP/PTPMasterSettings.h`)
+and `PTPClockManager` in `packages/aes67-macos-driver`.
+
+**What happens:** `ptpEnabled` defaults to true, so every installation starts the
+PTP slave on ports 319 and 320 and follows a grandmaster on its network. The
+slave has locked to `ptp4l` but never to a hardware grandmaster, so this path is
+unverified on real gear. An unreadable settings file turns PTP off. A sender
+that starts in doubt can start on the system clock (see below).
+
+**Pending:** a run against a hardware grandmaster on a real AES67 network, with
+the lock and the RTP timestamps checked, before this default is called verified.
+
+**Suggested fix:** none in code; the hardware check decides whether the default stays.
+
 ### The table of foreign masters is handed its timing at every Announce
 
 **Where:** `PTPForeignMasterTable::record`

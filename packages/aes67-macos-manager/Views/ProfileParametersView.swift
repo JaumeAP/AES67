@@ -462,7 +462,7 @@ struct ProfileParametersView: View {
             value: value,
             locked: forced,
             note: forced
-                ? "\(profile.name) fixes this — the \"Act as PTP master\" toggle is locked to match."
+                ? "\(profile.name) fixes this — the \"Act as PTP master\" toggle is locked to match. The driver reads it when Core Audio starts, so a change shows after a restart."
                 : "BMCA decides. Toggle it in the PTP Diagnostics window."
         )
     }
