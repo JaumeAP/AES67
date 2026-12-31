@@ -51,7 +51,7 @@ public:
 
         if (existing != sessions_.end()) {
             const bool isNews = existing->sessionDescription != heard.sessionDescription ||
-                                isBackAgain(*existing);
+                                isBackAgain(*existing, heard.lastSeen);
             const bool isOvertaken = !isNews && existing->isOvertaken;
             const bool isReplaced = !isNews && existing->isReplaced;
             if (isNews) overtakeOthers(heard);
@@ -182,12 +182,21 @@ private:
 
     /// Whether the host, announcing this one again, has gone back to it. With a
     /// session id of 0 the one that came after may be a second session: while
-    /// that one is listed, the two are taken for two that are both there, or
-    /// they would each be news in turns. Once it is gone, the first of the
-    /// others to be heard has its place.
-    bool isBackAgain(const SAPAnnouncement& known) const {
+    /// that one is announced, the two are taken for two that are both there, or
+    /// they would each be news in turns. Once it is gone, or silent, the first
+    /// of the others to be heard has its place. Silent is: not heard between
+    /// the last two times this one was, so that two sessions announced at any
+    /// one period never are, and not for kHostTimeout.
+    bool isBackAgain(const SAPAnnouncement& known,
+                     std::chrono::steady_clock::time_point now) const {
         const auto isOver = [&](auto isThatOne) {
-            return std::none_of(sessions_.begin(), sessions_.end(), isThatOne);
+            return std::none_of(sessions_.begin(), sessions_.end(),
+                                [&](const SAPAnnouncement& other) {
+                                    const bool isSilent =
+                                        other.lastSeen < known.lastSeen &&
+                                        now - other.lastSeen > SessionDirectory::kHostTimeout;
+                                    return !isSilent && isThatOne(other);
+                                });
         };
         return (known.isOvertaken &&
                 (known.origin.hasSessionId() || isOver([&](const SAPAnnouncement& other) {
