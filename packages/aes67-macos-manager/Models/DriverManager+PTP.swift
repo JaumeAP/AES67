@@ -256,6 +256,7 @@ extension DriverManager {
         ]
         writeConfigWithPrivileges(obj, to: Self.ptpMasterConfigPath,
                                   failureTitle: "Save Failed",
-                                  failureVerb: "save the PTP clock source setting")
+                                  failureVerb: "save the PTP clock source setting",
+                                  driverWritesDirectory: true)
     }
 }
