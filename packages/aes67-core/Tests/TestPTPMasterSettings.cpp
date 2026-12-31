@@ -209,6 +209,24 @@ TEST_CASE("What is no file at the settings path turns the PTP clock off, and is 
     }
 }
 
+TEST_CASE("A link to a settings file is read and saved through") {
+    TempConfig cfg("");
+    const std::string target = cfg.path + ".target";
+    std::filesystem::rename(cfg.path, target);
+    std::ofstream(target) << R"({ "masterCapable": true })";
+    std::filesystem::create_symlink(target, cfg.path);
+
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings settings = manager.load();
+    CHECK(settings.masterCapable);
+    CHECK(settings.ptpEnabled);
+
+    settings.ptpEnabled = false;
+    CHECK(manager.save(settings));
+    CHECK(std::filesystem::is_symlink(cfg.path));
+    CHECK_FALSE(manager.load().ptpEnabled);
+}
+
 TEST_CASE("The first entry on the search path decides, though a later one is a file") {
     TempConfig cfg("");
     const AES67::TestSupport::OwnHome home("ptp-master");
@@ -219,8 +237,11 @@ TEST_CASE("The first entry on the search path decides, though a later one is a f
     CHECK(PTPMasterSettingsManager().getConfigPath() == inHome.string());   // the override is missing
     CHECK(PTPMasterSettingsManager().load().ptpEnabled);
 
-    std::filesystem::create_directory(cfg.path);
-    CHECK_FALSE(PTPMasterSettingsManager().load().ptpEnabled);
+    for (const Entry kind : {Entry::Directory, Entry::DanglingLink}) {
+        CAPTURE(static_cast<int>(kind));
+        makeEntry(cfg.path, kind);
+        CHECK_FALSE(PTPMasterSettingsManager().load().ptpEnabled);
+    }
 
     // The same one step further on: under HOME, before the system's.
     std::filesystem::remove(cfg.path);
