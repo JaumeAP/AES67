@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -20,6 +21,7 @@ namespace {
 using Ravenna::JsonValue;
 
 constexpr long kMostChannels = Settings::kMostChannels;
+constexpr size_t kChannelsEveryReceiverTakes = 8;
 constexpr std::array<long, 3> kRates{44100, 48000, 96000};
 
 /// The packet times of AES67-2018 sec 7.2: 1 ms, and the four recommended
@@ -204,6 +206,12 @@ SenderSettings senderFrom(const JsonValue& json, const std::string& path,
                                 "; send several streams or a shorter ptime_ms");
     }
     keys.refuseOthers();
+    // Allowed, but a receiver only has to take 1 to 8 (AES67-2018 sec 7).
+    if (sender.channels.size() > kChannelsEveryReceiverTakes) {
+        std::cerr << "warning: " << keys.pathOf("channels") << ": " << sender.channels.size()
+                  << " channels in one stream; an AES67 receiver only has to take up to "
+                  << kChannelsEveryReceiverTakes << '\n';
+    }
     return sender;
 }
 

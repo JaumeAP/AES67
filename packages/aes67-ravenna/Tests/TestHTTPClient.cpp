@@ -124,6 +124,20 @@ TEST_CASE("A GET reaches the server and its body comes back") {
     CHECK(request.find("Host: 127.0.0.1:") != std::string::npos);
 }
 
+TEST_CASE("A path does not end the request line nor add to it") {
+    // RFC 9112 sec 3: the request line is three words and one CRLF.
+    FakeServer server(okAnswer("v=0\r\n"));
+    REQUIRE(server.start());
+
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    CHECK(client.get("/a b\r\nX-Injected: 1\t\x7f\xc3\xa9/%20?q=1&r=+").ok());
+
+    const std::string request = server.request();
+    CHECK(request.find("GET /a%20b%0D%0AX-Injected:%201%09%7F%C3%A9/%20?q=1&r=+ HTTP/1.1\r\n") ==
+          0);
+    CHECK(request.find("\r\nX-Injected") == std::string::npos);
+}
+
 TEST_CASE("Accept belongs to the request that asked for it") {
     // get() sets Accept for one call and clears it again; a later request
     // that did not ask for one must not inherit it.
@@ -344,6 +358,22 @@ TEST_CASE("A body larger than this will read is refused, not truncated") {
     CHECK(response.status == 0);
     CHECK_FALSE(response.error.empty());
     CHECK_FALSE(response.ok());
+}
+
+TEST_CASE("Chunks whose lines alone go over the limit are not called a large body") {
+    // Chunks of one byte with an extension of 4 kB: 300 bytes of body, and more
+    // than kMaxBodyBytes and the 8192 of the headers to read.
+    std::string answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for (int i = 0; i < 300; ++i) answer += "1;" + std::string(4096, 'x') + "\r\na\r\n";
+    FakeServer server(answer);
+    REQUIRE(server.start());
+
+    HTTPClient client("127.0.0.1", server.port(), 2000);
+    const HTTPResponse response = client.get("/");
+
+    CHECK(response.status == 0);
+    CHECK(response.error == "the answer from 127.0.0.1 is longer than " +
+                                std::to_string(HTTPClient::kMaxBodyBytes + 8192) + " bytes");
 }
 
 TEST_CASE("Nonsense where a status line goes is an error") {

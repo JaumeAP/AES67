@@ -125,7 +125,7 @@ private:
     void reject(uint64_t edgeNs, TimePoint now);
     void accept(uint64_t edgeNs, int64_t wholeSeconds, int64_t errorNs, TimePoint now);
     void countInWindow(int64_t offsetNs, TimePoint now);
-    void setGains(double proportional, double integral);
+    void retune();
     void allowForGaps(int64_t wholeSeconds);
     void learn(double nsps);
     void comeNearer(int64_t offsetNs, int64_t wholeSeconds);
@@ -175,6 +175,7 @@ private:
     TimePoint lastEdgeAt_{};
     TimePoint lastInWindowAt_{};
     int64_t stepShortfallNs_ = 0;
+    double lockedNsps_ = 0;  ///< the frequency at the last edge of a lock
 
     ReferenceStatus status_{};
 };

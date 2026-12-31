@@ -34,13 +34,14 @@ constexpr std::chrono::seconds kMaxExtraListening{3};
 /// Syncs in a row that did not go out, or whose transmit timestamp did not
 /// come, at which a master stops being one. Slaves cannot follow it, and while
 /// it announces no other master takes its place. Some lost ones say nothing;
-/// ten are two seconds, of --tx-timeout-ms each, or about nine with one Sync a
-/// second.
+/// ten without a stamp are two seconds, of --tx-timeout-ms each, ten that do
+/// not go out about one, and either about nine with one Sync a second.
 constexpr int kLostSyncsToStop = 10;
 
 /// How long it then gives way to a worse master before it tries again: whether
 /// its Syncs are of use again it can only see by sending. Every try that fails costs
-/// the slaves a change of master and back, so the wait doubles each time.
+/// the slaves a change of master and back, so the wait doubles each time it had
+/// another one to give way to.
 constexpr std::chrono::minutes kFirstRetryWait{1};
 constexpr std::chrono::minutes kLongestRetryWait{60};
 
@@ -169,6 +170,9 @@ void Grandmaster::giveWayTo(const PTPAnnounceData& better) {
     better_ = better;
     // Its Follow_Up would be a message of a master that no longer is one.
     pendingSync_.reset();
+    // Syncs lost before are no part of a later run of them.
+    lostSyncs_.inARow = 0;
+    lostSyncs_.gaveWay = true;
     if (!news) return;
     std::printf("[ptpd] passive: %s is in charge, priority1 %u, clockClass %u\n",
                 better.grandmasterId().toString().c_str(),
@@ -281,15 +285,15 @@ bool Grandmaster::followUpPendingSync(TimePoint now, std::string& error) {
     // No stamp came back. Sending a Follow_Up carrying a time we did not
     // measure would be worse than sending none: the slave would correct
     // itself against a number that is not when the Sync left.
+    const uint16_t unstamped = pendingSync_->sequenceId;
+    pendingSync_.reset();
+    syncLost(now);
     if (config_.verbose) {
         std::fprintf(stderr,
                      "[ptpd] sync %u went out with no transmit timestamp; "
                      "no Follow_Up sent (%llu so far)\n",
-                     static_cast<unsigned>(pendingSync_->sequenceId),
-                     printable(counters_.syncsWithoutFollowUp + 1));
+                     static_cast<unsigned>(unstamped), printable(counters_.syncsWithoutFollowUp));
     }
-    pendingSync_.reset();
-    syncLost(now);
     return true;
 }
 
@@ -308,9 +312,12 @@ void Grandmaster::stopForLostSyncs(TimePoint now) {
     if (!lost.failing || now >= lost.retryAt) {
         // One that worked for longer than the wait before it was no failure.
         const TimePoint since = lost.failing ? lost.retryAt : lost.worksSince;
-        lost.retryWait = now < since + lost.retryWait
-                             ? std::min(2 * lost.retryWait, kLongestRetryWait)
-                             : kFirstRetryWait;
+        if (now >= since + lost.retryWait) {
+            lost.retryWait = kFirstRetryWait;
+        } else if (lost.gaveWay) {
+            lost.retryWait = std::min(2 * lost.retryWait, kLongestRetryWait);
+        }
+        lost.gaveWay = false;
         lost.retryAt = now + lost.retryWait;
         std::fprintf(stderr,
                      "[ptpd] %d Syncs in a row not sent or not stamped: no longer the master, "

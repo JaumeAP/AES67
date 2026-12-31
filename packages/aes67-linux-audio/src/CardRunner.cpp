@@ -14,9 +14,11 @@ constexpr int kStuckWaits = 10;
 
 void CardRunner::tick(Clock::time_point now) {
     if (thread_.joinable()) {
-        if (!lost_.load()) return;
+        const State state = state_.load();
+        if (state == State::Running) return;
         thread_.join();
-        error_ = stuck_.load() ? "the card stopped: nothing moved for a second" : card_.lastError();
+        error_ = state == State::Stuck ? "the card stopped: nothing moved for a second"
+                                       : card_.lastError();
         card_.close();
         nextTry_ = now + kRetryEvery;
         return;
@@ -32,8 +34,7 @@ void CardRunner::tick(Clock::time_point now) {
     format_ = card_.format();
     prepare(format_);
     stopping_.store(false);
-    lost_.store(false);
-    stuck_.store(false);
+    state_.store(State::Running);
     thread_ = std::thread([this] { run(); });
 }
 
@@ -45,7 +46,7 @@ void CardRunner::stop() {
 }
 
 CardStatus CardRunner::status() const {
-    return {running() && !lost_.load(), format_, xruns_.load(), error_};
+    return {running() && state_.load() == State::Running, format_, xruns_.load(), error_};
 }
 
 void CardRunner::run() {
@@ -71,12 +72,11 @@ void CardRunner::run() {
                 ++idleWaits;
                 break;
             case CardWait::Lost:
-                lost_.store(true);
+                state_.store(State::Failed);
                 return;
         }
         if (idleWaits >= kStuckWaits) {
-            stuck_.store(true);
-            lost_.store(true);
+            state_.store(State::Stuck);
             return;
         }
     }

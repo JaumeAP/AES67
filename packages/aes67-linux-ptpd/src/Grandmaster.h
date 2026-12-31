@@ -74,9 +74,10 @@ private:
         int inARow = 0;
         /// There were too many in a row, and none has got its stamp since.
         bool failing = false;
-        TimePoint worksSince{};  ///< when one last did, after failing
+        TimePoint worksSince{};  ///< when the first one after failing got its stamp
         TimePoint retryAt{};     ///< until then any other master is given way to
         std::chrono::minutes retryWait{0};
+        bool gaveWay = false;    ///< to another master, since the last stop
     };
 
     const PtpProfileSettings& profile() const { return config_.preset.profile->settings; }

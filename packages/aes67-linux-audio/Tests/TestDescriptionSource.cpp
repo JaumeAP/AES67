@@ -94,6 +94,28 @@ TEST_CASE("A session is waited for by its name, and followed where it goes") {
     CHECK(again->connectionAddress == "239.1.1.4");
 }
 
+TEST_CASE("A description repeated while the newer one is silent is the one that counts") {
+    // 90 s of silence: three announcements at the usual 30 s.
+    SDPSession old = announcedAs("Studio A", "239.1.1.2");
+    SDPSession newer = announcedAs("Studio A", "239.1.1.3");
+    newer.sessionVersion = 900;
+    std::vector<SAPAnnouncement> list = heard({old, newer});
+    SessionBook book("127.0.0.1");
+    const auto listedAt = [&](int oldSeen, int newerSeen) {
+        list[0].lastSeen = kNow + std::chrono::seconds(oldSeen);
+        list[1].lastSeen = kNow + std::chrono::seconds(newerSeen);
+        book.read(list);
+        REQUIRE(book.sessions().size() == 1);
+        return book.sessions()[0].connectionAddress;
+    };
+    CHECK(listedAt(0, 30) == "239.1.1.3");
+    // Not yet silent for long enough.
+    CHECK(listedAt(120, 30) == "239.1.1.3");
+    CHECK(listedAt(121, 30) == "239.1.1.2");
+    // And back, when the newer one is announced again.
+    CHECK(listedAt(121, 150) == "239.1.1.3");
+}
+
 TEST_CASE("Of one session the newest version is listed, and all of two") {
     SDPSession first = announcedAs("Studio A", "239.1.1.2");
     SDPSession second = announcedAs("Studio A", "239.1.1.3");

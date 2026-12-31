@@ -60,11 +60,13 @@ protected:
 private:
     void run();
 
+    /// Why the audio thread ended, or that it has not.
+    enum class State { Running, Failed, Stuck };
+
     AudioCard& card_;
     std::thread thread_;
     std::atomic<bool> stopping_{false};
-    std::atomic<bool> lost_{false};
-    std::atomic<bool> stuck_{false};
+    std::atomic<State> state_{State::Running};
     std::atomic<uint64_t> xruns_{0};
     Clock::time_point nextTry_{};
     CardFormat format_;

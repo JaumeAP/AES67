@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace AES67::Ravenna {
 
@@ -20,12 +21,6 @@ namespace AES67::Ravenna {
 /// npos when it has not come yet. Any line may end in a bare line feed (RFC
 /// 9112 sec 2.2).
 size_t endOfHeaders(const std::string& text);
-
-/// The value of a header, without the spaces around it, or nothing when there
-/// is no such line. `name` may be written in any case (RFC 9110 sec 5.1). The
-/// first line, which is no header, and whatever follows the headers are not
-/// looked at.
-std::optional<std::string> headerValue(const std::string& text, const std::string& name);
 
 /// A number that is written with digits and nothing else, as a length is (RFC
 /// 9110 sec 8.6). One too large for the type is the largest there is, which is
@@ -43,7 +38,7 @@ struct BodyFraming {
     };
     Kind kind{Kind::NotStated};
     size_t length{0};
-    std::string coding;  ///< Its name. `identity` is none.
+    std::string coding;  ///< The names, all of them, in their order. `identity` is none.
 };
 BodyFraming bodyFraming(const std::string& text);
 
@@ -52,7 +47,17 @@ struct ChunkedBody {
     enum class State { NotWhole, Whole, Malformed };
     State state{State::NotWhole};
     std::string body;  ///< When it is whole.
+
+    /// How far continueChunked() has come.
+    size_t at{0};                  ///< The first byte not taken.
+    std::optional<size_t> chunk;   ///< The size of the one at `at`, once read.
+    bool inTrailers{false};
 };
+
+/// Goes on where it was, with all that has come since the first byte after the
+/// headers, so that what was read is not read again. `body` holds the chunks
+/// taken so far.
+void continueChunked(std::string_view coded, size_t most, ChunkedBody& chunks);
 
 /// Reads the chunked transfer coding (RFC 9112 sec 7.1) from the first byte
 /// after the headers. The trailers are skipped, and what follows them is not
