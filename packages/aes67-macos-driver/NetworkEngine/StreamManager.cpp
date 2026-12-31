@@ -12,8 +12,6 @@
 #include "NetworkEngine/Discovery/SDPFetcher.h"
 #include "Driver/DebugLog.h"
 #include <algorithm>
-#include <fstream>
-#include <sstream>
 #include <cctype>
 #include <cstdlib>
 #include <ctime>
@@ -361,27 +359,6 @@ StreamID StreamManager::addNew(ManagedStream managed, const ChannelMapping& mapp
     return id;
 }
 
-StreamID StreamManager::importSDPFile(const std::string& filepath) {
-    // Read SDP file
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
-        return StreamID::null();
-    }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    std::string sdpContent = buffer.str();
-
-    // Parse SDP
-    auto sdpSession = SDPParser::parseString(sdpContent);
-    if (!sdpSession) {
-        return StreamID::null();
-    }
-
-    // Add stream with auto-mapping
-    return addStream(*sdpSession);
-}
-
 StreamID StreamManager::importSDPURL(const std::string& url, std::string* errorOut) {
     const SDPFetchResult fetched = SDPFetcher::fetch(url);
     if (!fetched.ok()) {
@@ -647,32 +624,6 @@ std::vector<StreamID> StreamManager::createTxStreamFlows(
     AES67_LOGF("StreamManager::createTxStreamFlows: '%s' created as %u flow(s) of up to %u channels",
                baseName.c_str(), flowCount, kPerFlow);
     return created;
-}
-
-bool StreamManager::exportSDPFile(const StreamID& id, const std::string& filepath) {
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-
-    auto it = streams_.find(id);
-    if (it == streams_.end()) {
-        return false;
-    }
-
-    // Generate SDP content
-    const std::string sdpContent = it->second.isTransmit
-        ? SDPParser::generate(it->second.sdp)
-        : SDPParser::generateReceived(it->second.sdp);
-    if (sdpContent.empty()) {
-        return false;
-    }
-
-    // Write to file
-    std::ofstream file(filepath);
-    if (!file.is_open()) {
-        return false;
-    }
-
-    file << sdpContent;
-    return true;
 }
 
 //
@@ -997,7 +948,7 @@ size_t StreamManager::getStreamCount() const {
 void StreamManager::setCompatibilityProfile(CompatibilityProfileKind kind) {
     // Atomic rather than mutex-guarded: canAddStream() reads this, and it
     // is already called with streamsMutex_ held (from addStream) as well as
-    // without it (from getAddStreamError) — so it can neither take the lock
+    // without it (when called directly) — so it can neither take the lock
     // itself nor rely on callers having taken it.
     profileKind_.store(kind, std::memory_order_relaxed);
     AES67_LOGF("StreamManager: compatibility profile set to '%s'",
@@ -1005,10 +956,6 @@ void StreamManager::setCompatibilityProfile(CompatibilityProfileKind kind) {
     // Deliberately does NOT re-validate streams already added: tightening
     // the profile shouldn't silently tear down running audio. It applies to
     // everything added from here on.
-}
-
-CompatibilityProfileKind StreamManager::getCompatibilityProfileKind() const {
-    return profileKind_.load(std::memory_order_relaxed);
 }
 
 void StreamManager::adoptGrandmaster(const std::string& grandmaster) {
@@ -1147,12 +1094,6 @@ bool StreamManager::canCarry(const SDPSession& sdp, bool isTransmit, std::string
     }
 
     return true;
-}
-
-std::string StreamManager::getAddStreamError(const SDPSession& sdp, bool isTransmit) const {
-    std::string error;
-    canAddStream(sdp, isTransmit, &error);
-    return error;
 }
 
 //
