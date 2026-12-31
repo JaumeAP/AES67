@@ -49,13 +49,6 @@ struct Noted : DomainClocks {
 
 using Calls = std::vector<std::string>;
 
-/// The grandmaster of a domain as the listing of the senders sees it: refreshed
-/// from the clock first, then read.
-FollowedGrandmaster followedOf(StreamClocks& clocks, int domain) {
-    clocks.refresh(domain);
-    return clocks.followed(domain);
-}
-
 } // namespace
 
 TEST_CASE("Only A Lock That Is Required Is Waited For") {
@@ -131,20 +124,12 @@ TEST_CASE("Switching PTP Off Keeps The Date Of The Last Grandmaster Change") {
     StreamClocks clocks(noted, [] { return uint64_t{1000}; });
     clocks.setEnabled(true);
     noted.locked = {0};
-    const uint64_t before = followedOf(clocks, 0).since;
+    const uint64_t before = clocks.followed(0).since;
 
     clocks.setEnabled(false);
-    const FollowedGrandmaster off = followedOf(clocks, 0);
+    const FollowedGrandmaster off = clocks.followed(0);
     CHECK(off.identity.empty());
     CHECK(off.since == before + 1);   // stopping drops the grandmaster: that is a change, one second on
-}
-
-TEST_CASE("A Domain Never Refreshed Has No Date Yet") {
-    Noted noted;
-    StreamClocks clocks(noted, [] { return uint64_t{1000}; });
-    clocks.setEnabled(true);
-    CHECK(clocks.followed(5).since == 0);   // read alone changes nothing
-    CHECK(followedOf(clocks, 5).since == 1000);
 }
 
 TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
@@ -152,32 +137,32 @@ TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
     noted.master = "00:1d:c1:ff:fe:12:34:56";
     StreamClocks clocks(noted, [] { return uint64_t{1000}; });
     noted.locked = {0};
-    CHECK(followedOf(clocks, 0).identity.empty());   // PTP is off
+    CHECK(clocks.followed(0).identity.empty());   // PTP is off
     clocks.setEnabled(true);
-    CHECK(followedOf(clocks, -1).identity.empty());
-    CHECK(followedOf(clocks, 5).identity.empty());   // heard, and not locked to
-    CHECK(followedOf(clocks, 5).since == 1000);      // this run's start, never changed
+    CHECK(clocks.followed(-1).identity.empty());
+    CHECK(clocks.followed(5).identity.empty());   // heard, and not locked to
+    CHECK(clocks.followed(5).since == 1000);      // this run's start, never changed
 
-    const FollowedGrandmaster first = followedOf(clocks, 0);
+    const FollowedGrandmaster first = clocks.followed(0);
     CHECK(first.identity == "00-1D-C1-FF-FE-12-34-56");
     CHECK(first.since > 0);
-    CHECK(followedOf(clocks, 0).since == first.since);
+    CHECK(clocks.followed(0).since == first.since);
 
     // The lock goes, and another one is heard: the timestamps still count by
     // the first until there is a lock to the second.
     noted.locked = {};
     noted.master = "00:1d:c1:ff:fe:00:00:02";
-    CHECK(followedOf(clocks, 0).identity == first.identity);
-    CHECK(followedOf(clocks, 0).since == first.since);
+    CHECK(clocks.followed(0).identity == first.identity);
+    CHECK(clocks.followed(0).since == first.since);
     noted.locked = {0};
-    const FollowedGrandmaster second = followedOf(clocks, 0);
+    const FollowedGrandmaster second = clocks.followed(0);
     CHECK(second.identity == "00-1D-C1-FF-FE-00-00-02");
     CHECK(second.since > first.since);
 
     // This host takes over, and what it says of itself is no identity.
     noted.role = PTPDiagnostics::Role::Master;
     noted.master = "SELF (acting as grandmaster)";
-    const FollowedGrandmaster none = followedOf(clocks, 0);
+    const FollowedGrandmaster none = clocks.followed(0);
     CHECK(none.identity.empty());
     CHECK(none.since > second.since);
 }
@@ -188,12 +173,12 @@ TEST_CASE("Turning PTP Off Forgets The Grandmaster") {
     noted.locked = {0};
     StreamClocks clocks(noted);
     clocks.setEnabled(true);
-    const FollowedGrandmaster first = followedOf(clocks, 0);
+    const FollowedGrandmaster first = clocks.followed(0);
     REQUIRE_FALSE(first.identity.empty());
 
     clocks.setEnabled(false);
     noted.locked = {};
     clocks.setEnabled(true);
-    CHECK(followedOf(clocks, 0).identity.empty());
-    CHECK(followedOf(clocks, 0).since > first.since);
+    CHECK(clocks.followed(0).identity.empty());
+    CHECK(clocks.followed(0).since > first.since);
 }

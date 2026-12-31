@@ -765,7 +765,6 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() {
         // kept in the stream, which would be saved with a grandmaster that may
         // be gone, and compared by it with the streams that are received.
         SDPSession& session = stream.second;
-        clocks_.refresh(session.ptpDomain);
         const FollowedGrandmaster followed = clocks_.followed(session.ptpDomain);
         if (!followed.identity.empty()) session.ptpMasterMAC = followed.identity;
         session.sessionVersion = announcedSessionVersion(session.sessionVersion, followed.since);
