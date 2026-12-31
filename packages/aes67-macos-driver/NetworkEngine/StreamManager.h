@@ -296,6 +296,9 @@ public:
     // announcement so other AES67/Dante gear can discover and subscribe.
     std::vector<SDPSession> getTransmitSessions() const;
 
+    /// The same with the id of each, for whoever acts on one of them.
+    std::vector<std::pair<StreamID, SDPSession>> getTransmitStreams() const;
+
     /// The receive streams, the counterpart of the above: what this driver
     /// takes off the network rather than what it offers. Both are needed
     /// to describe this device to a registry, and the two collections have
@@ -453,6 +456,9 @@ private:
     }
     /// Calls it with no lock held, if there is one.
     void notify(const StreamCallback& which, const StreamInfo& info);
+
+    /// The streams of one direction.
+    std::vector<std::pair<StreamID, SDPSession>> streamsThat(bool transmit) const;
 
     // Internal stream state
     struct ManagedStream {

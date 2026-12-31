@@ -695,15 +695,13 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
     // other AES67 gear can discover and subscribe to what this driver
     // sends. RX streams are not announced: they are things this driver
     // receives, not sources it offers.
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-
     std::vector<SDPSession> sessions;
-    for (const auto& pair : streams_) {
-        if (pair.second.isTransmit) {
-            sessions.push_back(pair.second.sdp);
-        }
-    }
+    for (auto& stream : getTransmitStreams()) sessions.push_back(std::move(stream.second));
     return sessions;
+}
+
+std::vector<std::pair<StreamID, SDPSession>> StreamManager::getTransmitStreams() const {
+    return streamsThat(/*transmit=*/true);
 }
 
 std::vector<SDPSession> StreamManager::getReceiveSessions() const {
@@ -713,13 +711,17 @@ std::vector<SDPSession> StreamManager::getReceiveSessions() const {
 }
 
 std::vector<std::pair<StreamID, SDPSession>> StreamManager::getReceiveStreams() const {
+    return streamsThat(/*transmit=*/false);
+}
+
+std::vector<std::pair<StreamID, SDPSession>> StreamManager::streamsThat(bool transmit) const {
     std::lock_guard<std::mutex> lock(streamsMutex_);
 
-    std::vector<std::pair<StreamID, SDPSession>> receiving;
+    std::vector<std::pair<StreamID, SDPSession>> found;
     for (const auto& pair : streams_) {
-        if (!pair.second.isTransmit) receiving.emplace_back(pair.first, pair.second.sdp);
+        if (pair.second.isTransmit == transmit) found.emplace_back(pair.first, pair.second.sdp);
     }
-    return receiving;
+    return found;
 }
 
 void StreamManager::setAutoSinkFollow(bool enabled) {

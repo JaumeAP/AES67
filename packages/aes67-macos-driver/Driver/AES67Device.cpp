@@ -815,19 +815,19 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
                                              const ConnectionPatch& patch) {
     if (!streamManager_) return false;
 
-    // Which transmit stream this id names.
-    const std::vector<SDPSession> sessions = streamManager_->getTransmitSessions();
-    const auto match = std::find_if(sessions.begin(), sessions.end(),
-                                    [&](const SDPSession& sdp) {
-                                        return nmosIdFor("sender", sdp.sessionName) == senderId;
-                                    });
+    // Which transmit stream this id names. It is acted on by its own id from
+    // here: a receiver may have its name.
+    const auto sending = streamManager_->getTransmitStreams();
+    const auto match = std::find_if(sending.begin(), sending.end(), [&](const auto& stream) {
+        return nmosIdFor("sender", stream.second.sessionName) == senderId;
+    });
 
     SDPSession current;
     ChannelMapping stoppedMapping;
     uint16_t stoppedSourcePort = 0;
     bool wasStopped = false;
-    if (match != sessions.end()) {
-        current = *match;
+    if (match != sending.end()) {
+        current = match->second;
     } else {
         // A sender this driver stopped when a controller asked it to. It is
         // still a sender -- it is simply not transmitting -- and starting it
@@ -843,13 +843,8 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
 
     // master_enable false stops the sender. A stream that is not there is
     // what the controller asked for, so saying yes to that is honest.
-    const std::vector<StreamInfo> active = streamManager_->getActiveStreams();
-    const auto running = std::find_if(active.begin(), active.end(),
-                                      [&](const StreamInfo& info) {
-                                          return info.name == current.sessionName;
-                                      });
     if (!patch.masterEnable) {
-        if (running == active.end()) return true;   // already stopped
+        if (wasStopped) return true;   // already stopped
         // Remembered before it goes, so the same sender can be started again
         // at the same place: removing the stream takes it out of
         // getTransmitSessions(), and a sender the API can no longer see is a
@@ -858,13 +853,13 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
             std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
             StoppedSender stopped;
             stopped.sdp = current;
-            if (const auto mapping = streamManager_->getMapping(running->id)) {
+            if (const auto mapping = streamManager_->getMapping(match->first)) {
                 stopped.mapping = *mapping;
             }
-            stopped.sourcePort = streamManager_->getSourcePort(running->id).value_or(0);
+            stopped.sourcePort = streamManager_->getSourcePort(match->first).value_or(0);
             stoppedSenders_[senderId] = stopped;
         }
-        return streamManager_->removeStream(running->id);
+        return streamManager_->removeStream(match->first);
     }
 
     // Where it should transmit now. A transport file is a description of the
@@ -894,8 +889,7 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
     // that device; the only end a controller can configure is this one.
     if (!wasStopped) {
         // It may have gone since it was looked up.
-        return running != active.end() &&
-               streamManager_->repointTransmitStream(running->id, address, port);
+        return streamManager_->repointTransmitStream(match->first, address, port);
     }
 
     // createTxStream, not createTxStreamFlows: this is ONE flow, and the flow
@@ -937,13 +931,12 @@ bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,
     const StreamID id = streamManager_->addStream(wanted);
     if (id.isNull()) return false;
 
-    // What the stream is called, which its receiver id is made from: not
-    // always what its session said.
+    // What the stream is called: not always what its session said.
     if (const auto added = streamManager_->getStreamInfo(id)) wanted.sessionName = added->name;
 
     if (patch.senderId.has_value()) {
         std::lock_guard<std::mutex> lock(receiverSenderIdsMutex_);
-        receiverSenderIds_[nmosIdFor("receiver", wanted.sessionName)] = *patch.senderId;
+        receiverSenderIds_[nmosIdFor("receiver", id.toString())] = *patch.senderId;
         // The free receiver's own id stops meaning anything the moment it is
         // taking something: what the controller sees next is the stream.
         receiverSenderIds_.erase(receiverId);
@@ -962,9 +955,9 @@ std::vector<ConnectionReceiver> AES67Device::connectionReceivers() {
     std::vector<ConnectionReceiver> receivers;
     if (!streamManager_) return receivers;
 
-    for (const SDPSession& sdp : streamManager_->getReceiveSessions()) {
+    for (const auto& [streamId, sdp] : streamManager_->getReceiveStreams()) {
         ConnectionReceiver receiver;
-        receiver.id = nmosIdFor("receiver", sdp.sessionName);
+        receiver.id = nmosIdFor("receiver", streamId.toString());
         receiver.label = sdp.sessionName;
         receiver.multicastAddress = sdp.connectionAddress;
         receiver.port = sdp.port;
@@ -1010,10 +1003,10 @@ bool AES67Device::applyConnectionPatch(const std::string& receiverId,
     if (!streamManager_) return false;
 
     // Which of our receive streams this id names. The ids are derived from
-    // the session name, so this is the same walk the listing does.
+    // the stream's own, which is saved with it: two streams can have one name.
     const auto streams = streamManager_->getReceiveStreams();
     const auto match = std::find_if(streams.begin(), streams.end(), [&](const auto& stream) {
-        return nmosIdFor("receiver", stream.second.sessionName) == receiverId;
+        return nmosIdFor("receiver", stream.first.toString()) == receiverId;
     });
     if (match == streams.end()) {
         // Not one of the streams that exist: it may be one of the free
@@ -1103,8 +1096,9 @@ std::vector<NMOSSenderResource> AES67Device::nmosSenderResources() {
 std::vector<NMOSReceiverResource> AES67Device::nmosReceiverResources() {
     std::vector<NMOSReceiverResource> receivers;
     if (!streamManager_) return receivers;
-    for (const SDPSession& sdp : streamManager_->getReceiveSessions()) {
+    for (const auto& [streamId, sdp] : streamManager_->getReceiveStreams()) {
         NMOSReceiverResource receiver;
+        receiver.key = streamId.toString();
         receiver.name = sdp.sessionName;
         receiver.description = sdp.sessionInfo;
         receiver.subscribedMulticastAddress = sdp.connectionAddress;
@@ -1123,7 +1117,7 @@ std::vector<NMOSReceiverResource> AES67Device::nmosReceiverResources() {
         // above cannot see that.
         if (connectionServer_) {
             const ConnectionActiveState state =
-                connectionServer_->receiverActiveState(nmosIdFor("receiver", sdp.sessionName));
+                connectionServer_->receiverActiveState(nmosIdFor("receiver", receiver.key));
             if (state.exists) {
                 receiver.masterEnable = state.masterEnable;
                 receiver.subscribedSenderId = state.peerId;

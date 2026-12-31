@@ -743,7 +743,7 @@ bool NMOSRegistrationClient::syncResources(const std::vector<NMOSSenderResource>
         senderIds.push_back(deriveId(nodeId, "sender:" + sender.name));
     }
     for (const NMOSReceiverResource& receiver : receivers) {
-        receiverIds.push_back(deriveId(nodeId, "receiver:" + receiver.name));
+        receiverIds.push_back(deriveId(nodeId, receiver.idSeed()));
     }
 
     // The device names what is under it, so it goes first and the
