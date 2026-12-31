@@ -205,6 +205,33 @@ TEST_CASE("Saving does not replace a directory that holds something") {
     std::filesystem::remove_all(cfg.path);
 }
 
+TEST_CASE("A directory on the home search path turns the PTP clock off when no file exists") {
+    // The system path is searched too: when a settings file is there, this case
+    // would read that one instead, so it is skipped.
+    const std::string systemFile = "/Library/Application Support/AES67Driver/ptp_master.json";
+    std::error_code ec;
+    if (std::filesystem::exists(systemFile, ec)) {
+        MESSAGE("skipped: a settings file exists at the system path");
+        return;
+    }
+    const std::string base = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp")
+                             + "/aes67-ptp-home-test";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(
+        base + "/Library/Application Support/AES67Driver/ptp_master.json");
+
+    const char* savedHome = std::getenv("HOME");
+    const std::string home = savedHome ? savedHome : "";
+    setenv("HOME", base.c_str(), 1);
+    setenv("AES67_PTP_MASTER_CONFIG_PATH", (base + "/missing/ptp_master.json").c_str(), 1);
+
+    CHECK(PTPMasterSettingsManager().load().ptpEnabled == false);
+
+    unsetenv("AES67_PTP_MASTER_CONFIG_PATH");
+    setenv("HOME", home.c_str(), 1);
+    std::filesystem::remove_all(base);
+}
+
 TEST_CASE("A dangling symlink at the settings path turns the PTP clock off") {
     TempConfig cfg("");
     std::filesystem::remove(cfg.path);

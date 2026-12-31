@@ -17,16 +17,27 @@
 
 namespace AES67 {
 
+namespace {
+
+/// Whether something is at `path` that is not a regular file: a directory, or a
+/// symlink whose target is missing. Such an entry holds no readable settings.
+bool isNonRegularEntry(const std::string& path) {
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(path, ec);
+    return !ec && status.type() != std::filesystem::file_type::not_found &&
+           !std::filesystem::is_regular_file(path, ec);
+}
+
+}  // namespace
+
 PTPMasterSettingsManager::PTPMasterSettingsManager() {
     std::string existing = findExistingConfig();
-    // A regular file is preferred. Failing that, the first entry that exists
-    // at all (a directory, a dangling link) is the file, so load() reads it as
-    // off instead of falling back to the defaults, PTP on.
+    // A regular file is preferred. Failing that, the first non-regular entry on
+    // the search path is the file, so load() reads it as off instead of falling
+    // back to the defaults, PTP on.
     if (existing.empty()) {
         for (const auto& path : getConfigSearchPaths()) {
-            std::error_code ec;
-            const auto status = std::filesystem::symlink_status(path, ec);
-            if (!ec && status.type() != std::filesystem::file_type::not_found) {
+            if (isNonRegularEntry(path)) {
                 existing = path;
                 break;
             }
@@ -128,13 +139,8 @@ PTPMasterSettings withPTPEnabledDefault(PTPMasterSettings settings, bool forcedM
 PTPMasterSettings PTPMasterSettingsManager::load() {
     PTPMasterSettings settings; // defaults: masterCapable=false, i.e. old slave-only behavior
 
-    // Anything at the path that is not a regular file (a directory, or a symlink
-    // whose target is missing) is an entry that exists but holds no readable
-    // settings, so it counts as off, as an unreadable file does below.
-    std::error_code statusError;
-    const auto status = std::filesystem::symlink_status(configPath_, statusError);
-    if (!statusError && status.type() != std::filesystem::file_type::not_found &&
-        !std::filesystem::is_regular_file(configPath_, statusError)) {
+    // A non-regular entry at the path counts as off, as an unreadable file does below.
+    if (isNonRegularEntry(configPath_)) {
         settings.ptpEnabled = false;
         return settings;
     }
@@ -217,10 +223,9 @@ bool PTPMasterSettingsManager::save(const PTPMasterSettings& settings) {
     // An entry at the path that load() reads as off (a dangling link, an empty
     // directory) is replaced by the file. A directory that holds something is
     // left alone: the save fails and says why.
-    std::error_code statusError;
-    const auto status = std::filesystem::symlink_status(configPath_, statusError);
-    if (!statusError && status.type() != std::filesystem::file_type::not_found &&
-        !std::filesystem::is_regular_file(configPath_, statusError)) {
+    if (isNonRegularEntry(configPath_)) {
+        std::error_code statusError;
+        const auto status = std::filesystem::symlink_status(configPath_, statusError);
         std::error_code removeError;
         const bool isLink = status.type() == std::filesystem::file_type::symlink;
         const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
