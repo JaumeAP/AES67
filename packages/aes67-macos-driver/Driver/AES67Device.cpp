@@ -657,11 +657,6 @@ void AES67Device::Initialize() {
                     });
                     requestNMOSSync();
                 } else {
-                    if (registry.has_value()) {
-                        AES67_LOGF("AES67Device: the NMOS registry at %s:%u did not take the node: %s",
-                                   registry->host.c_str(), registry->port,
-                                   nmosClient_->lastRefusal().c_str());
-                    }
                     AES67_LOG("AES67Device: no NMOS registry registered with - continuing without it");
                     nmosClient_.reset();
                 }

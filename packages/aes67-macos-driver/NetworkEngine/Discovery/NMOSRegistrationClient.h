@@ -328,6 +328,9 @@ public:
 
 private:
     bool postNode();
+    /// Keeps why the node was not taken, empty when it was, and logs it when it
+    /// changes: the heartbeat thread registers again too, and nobody asks it.
+    void noteRefusal(const NMOSRegistry& registry, const std::string& reason);
 
     /// The version to stamp: the source above when one was given, the clock
     /// otherwise.
