@@ -130,14 +130,10 @@ AES67Device::AES67Device(const std::shared_ptr<aspl::Context>& context)
                    kNumChannels);
     }
 
-    const Float64 initialSampleRate = currentSampleRate_.load();
-    const size_t ringBufferSize = CalculateRingBufferSize(384000.0);
-    AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", initialSampleRate);
-    AES67_LOGF("AES67Device: Ring buffer size = %zu samples (sized for max 384kHz)",
-               ringBufferSize);
-    AES67_LOGF("AES67Device: Buffer latency @ %.0f Hz = %.2f ms",
-               initialSampleRate,
-               (ringBufferSize * 1000.0) / initialSampleRate);
+    AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", currentSampleRate_.load());
+    // Sizes, not latency: how much waits in a ring depends on who reads it.
+    AES67_LOGF("AES67Device: rings of %zu frames in, %zu frames out", inputBuffers_[0].capacity(),
+               outputBuffers_[0].capacity());
 
     // NOTE: Cannot call InitializeStreams() here because shared_from_this()
     // won't work until the shared_ptr is fully constructed
@@ -1313,20 +1309,6 @@ OSStatus AES67Device::SetSampleRate(Float64 sampleRate) {
     AES67_LOGF("SetSampleRate: Changing from %.0f Hz to %.0f Hz",
                currentSampleRate_.load(), sampleRate);
 
-    const size_t ringBufferSize = outputBuffers_[0].capacity();
-    AES67_LOGF("SetSampleRate: Ring buffer size = %zu samples (%.2f ms @ %.0f Hz)",
-               ringBufferSize,
-               (ringBufferSize * 1000.0) / sampleRate,
-               sampleRate);
-
-    // Check if buffer size would need to change (for diagnostic purposes)
-    const size_t idealBufferSize = CalculateRingBufferSize(sampleRate);
-    if (idealBufferSize != ringBufferSize) {
-        AES67_LOGF("SetSampleRate: NOTE - Ideal buffer size for %.0f Hz would be %zu samples",
-                   sampleRate, idealBufferSize);
-        AES67_LOG("SetSampleRate: Using fixed buffer sized for maximum sample rate (384kHz)");
-    }
-
     // Update current sample rate
     currentSampleRate_.store(sampleRate);
 
@@ -1677,37 +1659,6 @@ size_t AES67Device::CalculateRingBufferSize(Float64 sampleRate, double latencyMs
     size = std::min(size, kMaxRingBufferSize);
 
     return size;
-}
-
-void AES67Device::ResizeRingBuffers(Float64 sampleRate) {
-    // IMPORTANT: Ring buffers cannot be resized after construction because
-    // SPSCRingBuffer has deleted copy/move assignment operators.
-    //
-    // The ring buffers are sized based on sample rate at construction time.
-    // If sample rate needs to change significantly (requiring different buffer size),
-    // the device must be torn down and recreated.
-    //
-    // Current approach: Ring buffers are sized for worst-case (highest sample rate)
-    // to avoid needing to resize. The buffer size calculation uses power-of-2 sizing,
-    // so adjacent sample rates often share the same buffer size:
-    //   - 44.1/48 kHz → 512 samples
-    //   - 88.2/96 kHz → 512 samples
-    //   - 176.4/192 kHz → 1024 samples
-    //   - 352.8/384 kHz → 2048 samples
-    //
-    // This function logs a warning if sample rate change requires buffer resize.
-
-    const size_t newSize = CalculateRingBufferSize(sampleRate);
-    const size_t currentSize = outputBuffers_[0].capacity();  // The input's is fixed
-
-    if (newSize != currentSize) {
-        AES67_LOGF("ResizeRingBuffers: WARNING - Sample rate change from %.0f Hz to %.0f Hz",
-                   currentSampleRate_.load(), sampleRate);
-        AES67_LOGF("ResizeRingBuffers: Would require buffer resize: %zu → %zu samples",
-                   currentSize, newSize);
-        AES67_LOG("ResizeRingBuffers: Ring buffers CANNOT be resized after construction");
-        AES67_LOG("ResizeRingBuffers: Continuing with existing buffer size - may cause underruns");
-    }
 }
 
 } // namespace AES67
