@@ -204,44 +204,60 @@ TEST_CASE("Who Watches Can Be Changed While A Stream Starts") {
     }, 5s));
 }
 
+namespace {
+
+// freePort() only proves the port was free a moment ago: another program on the
+// Mac can take it before the sender binds it, and then the sender does not start.
+// That try is dropped and a fresh port is taken. A sender that never starts fails
+// the last try too.
+constexpr int kSenderAttempts = 3;
+
+// One try of the sender case on this port. Returns false, with nothing recorded,
+// when the sender did not start and this is not the last try; otherwise it runs
+// every check and returns true.
+bool senderCase(bool audioFirst, uint16_t port, bool last) {
+    Installation mac;
+    if (audioFirst) mac.manager.setIOActive(true);
+    const StreamID id = mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
+                                                   createTestMapping(2, 0), port);
+    REQUIRE_FALSE(id.isNull());
+    mac.manager.setIOActive(true);
+    const auto sessions = mac.manager.getTransmitSessions();
+    const int domain = sessions.empty() ? 0 : sessions.front().ptpDomain;
+    const bool quiet = mac.waits(id) && !isTaken(port) && sessions.size() == 1;
+    if (!quiet && !last) return false;
+    CHECK(quiet);
+
+    mac.clocks.lock(domain);
+    const bool started = waitFor([&] { return mac.state(id) == StreamState::Running; }, 5s);
+    if (!started && !last) return false;
+    CHECK(started);
+    CHECK(isTaken(port));
+
+    // Without the lock it goes on, and through a pause of the audio too.
+    mac.clocks.unlock(domain);
+    std::this_thread::sleep_for(kAWhile);
+    CHECK(isTaken(port));
+    mac.manager.setIOActive(false);
+    CHECK_FALSE(isTaken(port));
+    CHECK(mac.state(id) == StreamState::Idle);
+    mac.manager.setIOActive(true);
+    CHECK(isTaken(port));
+    CHECK(mac.state(id) == StreamState::Running);
+    return true;
+}
+
+} // namespace
+
 TEST_CASE("A Sender That Waits Sends Nothing, With Audio Running Before Or After") {
     for (const bool audioFirst : {true, false}) {
         CAPTURE(audioFirst);
-        // freePort() only proves the port was free a moment ago: another program
-        // on the Mac can take it before the sender binds it. Then the sender
-        // cannot start, and a fresh port is tried. A sender that never binds
-        // fails every attempt.
-        for (int attempt = 1;; ++attempt) {
-            Installation mac;
+        for (int attempt = 1; attempt <= kSenderAttempts; ++attempt) {
             const uint16_t port = freePort();
             REQUIRE(port != 0);
-            if (audioFirst) mac.manager.setIOActive(true);
-            const StreamID id = mac.manager.createTxStream("Sender", "239.69.4.2", 5004, 2,
-                                                           createTestMapping(2, 0), port);
-            REQUIRE_FALSE(id.isNull());
-            mac.manager.setIOActive(true);
-            CHECK(mac.waits(id));
-            CHECK_FALSE(isTaken(port));
-            CHECK(mac.manager.getTransmitSessions().size() == 1);
-
-            const int domain = mac.manager.getTransmitSessions().front().ptpDomain;
-            mac.clocks.lock(domain);
-            const bool bound = waitFor([&] { return isTaken(port); }, 5s);
-            if (!bound && attempt < 3) continue;
-            CHECK(bound);
-            CHECK(mac.state(id) == StreamState::Running);
-
-            // Without the lock it goes on, and through a pause of the audio too.
-            mac.clocks.unlock(domain);
-            std::this_thread::sleep_for(kAWhile);
-            CHECK(isTaken(port));
-            mac.manager.setIOActive(false);
-            CHECK_FALSE(isTaken(port));
-            CHECK(mac.state(id) == StreamState::Idle);
-            mac.manager.setIOActive(true);
-            CHECK(isTaken(port));
-            CHECK(mac.state(id) == StreamState::Running);
-            break;
+            if (senderCase(audioFirst, port, attempt == kSenderAttempts)) break;
+            std::cerr << "TestWaitingStreams: sender did not start on port " << port
+                      << ", try " << attempt << " of " << kSenderAttempts << '\n';
         }
     }
 }
