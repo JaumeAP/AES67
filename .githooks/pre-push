@@ -1,12 +1,13 @@
 #!/bin/bash
-# Runs every package's own gate before any push, through scripts/gate.sh.
+# Runs, before a push, the gates of the packages it touches and of those built
+# from them, through scripts/gate.sh; scripts/gate-select.sh picks them.
 # The only check of the macOS half: GitHub Actions covers Linux only.
 #
 # Two speeds, on purpose. A push to a working branch gets the cheap half --
 # build and tests, seconds -- because that is where regressions show. A push to
-# the default branch is the result somebody else will pull, so it is worth the
-# full gate with static analysis, which costs minutes. The hook asks first
-# rather than deciding for you.
+# the default branch is the result somebody else will pull, so it is worth
+# static analysis too, on the same packages, which costs minutes. The hook asks
+# first rather than deciding for you.
 #
 # Answering is optional in every direction:
 #   AES67_ANALYSE=1   run the analysis without being asked
@@ -25,38 +26,41 @@ fi
 
 repo_root="$(git rev-parse --show-toplevel)"
 
-# Three things come off stdin: whether anything is being pushed at all, whether
-# it is only deletions, and whether the default branch is among the targets.
-# No lines means git found nothing to send -- "everything up-to-date" -- which
-# is not the same as a deletion, and saying so avoids a message that reads like
-# a bug report.
-saw_refs=0
-only_deletes=1
 to_default_branch=0
 default_branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
 default_branch="${default_branch:-main}"
 
-while read -r _local_ref local_sha remote_ref _remote_sha; do
-  [ -z "${local_sha:-}" ] && continue
-  saw_refs=1
-  [ "$local_sha" = "0000000000000000000000000000000000000000" ] || only_deletes=0
-  [ "${remote_ref:-}" = "refs/heads/$default_branch" ] && to_default_branch=1
-done
-
-if [ "$saw_refs" = "0" ]; then
+# No lines on stdin means git found nothing to send: "everything up-to-date".
+refs="$(cat)" || exit 1
+if [ -z "$refs" ]; then
   echo "pre-push: nothing to push"
   exit 0
 fi
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  [ "${remote_ref:-}" = "refs/heads/$default_branch" ] && to_default_branch=1
+done <<< "$refs"
 
-if [ "$only_deletes" = "1" ]; then
-  echo "pre-push: deletion only, nothing to build"
+# Only an explicit "none" skips the gate: an empty answer or a failed run is
+# every package.
+selection="$(printf '%s\n' "$refs" |
+  "$repo_root/scripts/gate-select.sh" "${1:-}" "${2:-}" "$default_branch")" || selection=all
+if [ "$selection" = "none" ]; then
+  echo "pre-push: nothing to build"
   exit 0
+fi
+[ "$selection" = "all" ] && selection=""
+
+# The choice rests on a dependency map written by hand; this takes seconds and
+# fails when the build files name a dependency the map misses.
+if ! "$repo_root/scripts/test-gate-select.sh"; then
+  echo "pre-push: the package selection is wrong -- push aborted. Fix scripts/gate-select.sh." >&2
+  exit 1
 fi
 
 analyse="${AES67_ANALYSE:-}"
 if [ -z "$analyse" ] && [ "$to_default_branch" = "1" ]; then
   if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    printf 'pre-push: pushing to %s. Run the full gate with static analysis? [Y/n] ' \
+    printf 'pre-push: pushing to %s. Run static analysis too? [Y/n]' \
       "$default_branch" > /dev/tty
     # Three outcomes, not two. A person pressing enter means yes, so an empty
     # line accepts. But read failing -- end of file, nothing on the other side
@@ -80,8 +84,9 @@ if [ -z "$analyse" ] && [ "$to_default_branch" = "1" ]; then
 fi
 analyse="${analyse:-0}"
 
-echo "pre-push: running scripts/gate.sh"
-if AES67_ANALYSE="$analyse" "$repo_root/scripts/gate.sh"; then
+echo "pre-push: running scripts/gate.sh ${selection:-(every package)}"
+# Unquoted on purpose: one argument per package, none for every package.
+if AES67_ANALYSE="$analyse" "$repo_root/scripts/gate.sh" $selection; then
   exit 0
 fi
 echo "pre-push: build or tests failed -- push aborted. Fix, or push with --no-verify." >&2

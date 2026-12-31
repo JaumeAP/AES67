@@ -28,7 +28,8 @@ platform-freedom contract, the driver has a CMake sanity check, `t41-ptp`
 compiles for the board. None of them depends on another package's gate to be
 covered.
 
-`scripts/gate.sh` runs the checks of every package in order and stops at the first failure. It
+`scripts/gate.sh` runs the checks of every package, or of the ones named as
+arguments, in order and stops at the first failure. It
 owns no checks of its own; it knows which packages there are and nothing about
 what any of them does.
 
@@ -50,18 +51,22 @@ packages/aes67-linux-audio/scripts/gate.sh
 packages/t41-ptp/scripts/gate.sh
 ```
 
-Verification is local. `.githooks/pre-push` runs `scripts/gate.sh` before every
-push and asks about the static analysis when the push is to the default branch;
-a fresh clone has to opt in once, because hook configuration is local and does
-not travel with a repository:
+Verification is local. Before a push, `.githooks/pre-push` runs the gates of the
+packages the pushed commits touch and of those built from them
+(`scripts/gate-select.sh` picks them, `scripts/test-gate-select.sh` checks the
+choice), and asks about the static analysis when the push is to the default
+branch. A change to the build outside `packages/`, or a push it cannot work out,
+runs every package, the Linux ones too; documentation alone runs nothing. When
+the push selects packages one by one, a Mac leaves the two Linux ones to GitHub
+Actions if GitHub confirms that the repository is public. A fresh clone has to opt in once, because hook configuration is local
+and does not travel with a repository:
 
 ```bash
 git config core.hooksPath .githooks
 ```
 
-The workflows are only for what this machine cannot check; what builds on a Mac
-is verified by the local gate alone, and no job runs while the repository is
-private.
+The workflows are for what a Mac push does not check, and no job runs while the
+repository is private.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that
 talks to the kernel does not build on a Mac at all, and packages it for the
 Pi. `.github/workflows/linux-audio.yml` does the same for the audio service,
@@ -70,7 +75,8 @@ whose ALSA half does not either, and packages it for arm64 and amd64.
 board build, which wants a PlatformIO toolchain. `.github/workflows/ravenna.yml`
 runs `aes67-profiles`, `aes67-core` and `aes67-ravenna` on Linux, because those
 three have no Apple in them and a portability nobody ever tests is a claim
-rather than a fact. None is a merge gate: what they cover, no local run can.
+rather than a fact. None is a merge gate, so read their result on the pull
+request: for the two Linux packages it is often the only check.
 
 ## Building
 

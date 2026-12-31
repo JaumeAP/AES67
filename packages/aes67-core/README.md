@@ -55,8 +55,9 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 ```
 
 `scripts/gate.sh` is this package's gate and runs all of that. The monorepo's
-`scripts/gate.sh` calls it along with every other package's, and
-`.githooks/pre-push` runs that one — opt in per clone with
+`scripts/gate.sh` calls it along with the other packages', and
+`.githooks/pre-push` runs that one for the packages a push touches
+(`scripts/gate-select.sh` picks them) — opt in per clone with
 `git config core.hooksPath .githooks`, since hook configuration is local and
 does not travel with a repository.
 

@@ -8,9 +8,10 @@
 #   scripts/gate.sh            incremental build in build/
 #   scripts/gate.sh --clean    wipe build/ first, like a fresh runner
 #
-# This package's gate. The monorepo's scripts/gate.sh runs it along with
-# every other package's, and .githooks/pre-push runs that. Set SKIP_LOCAL_CI=1, or push
-# with --no-verify, to skip it for one push.
+# This package's gate. The monorepo's scripts/gate.sh runs it along with the
+# other packages', and .githooks/pre-push runs that for the packages a push
+# touches (scripts/gate-select.sh). Set SKIP_LOCAL_CI=1, or push with
+# --no-verify, to skip it for one push.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
