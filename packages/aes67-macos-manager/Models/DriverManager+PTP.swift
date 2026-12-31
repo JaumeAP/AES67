@@ -211,6 +211,7 @@ extension DriverManager {
         guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
+            ptpEnabledNamed = false
             ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists,
                                                      unnamedDefault: ptpEnabledUnlessNamed)
             ptpClockSourceKind = "internal"
@@ -219,6 +220,7 @@ extension DriverManager {
         }
         ptpMasterCapable = obj["masterCapable"] as? Bool ?? false
         ptpClockSourceKind = obj["clockSourceKind"] as? String ?? "internal"
+        ptpEnabledNamed = obj["ptpEnabled"] is Bool
         ptpEnabled = obj["ptpEnabled"] as? Bool ?? ptpEnabledUnlessNamed
         ptpRequireLock = obj["requireLock"] as? Bool ?? false
         ptpLockToDeviceUID = obj["lockToDeviceUID"] as? String ?? ""
@@ -248,11 +250,10 @@ extension DriverManager {
     /// Written with administrator privileges, like the device-active flag:
     /// coreaudiod cannot see a copy under this user's home.
     func savePTPMasterSettings() {
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "version": "1.0",
             "masterCapable": ptpMasterCapable,
             "clockSourceKind": ptpClockSourceKind,
-            "ptpEnabled": ptpEnabled,
             "requireLock": ptpRequireLock,
             "lockToDeviceUID": ptpLockToDeviceUID,
             "priority1": ptpPriority1,
@@ -265,6 +266,9 @@ extension DriverManager {
             "delayMechanism": ptpDelayMechanism,
             "dscp": ptpDscp,
         ]
+        // Left out while the file does not name it, so the driver applies its
+        // profile default rather than a value this file would fix.
+        if ptpEnabledNamed { obj["ptpEnabled"] = ptpEnabled }
         writeConfigWithPrivileges(obj, to: Self.ptpMasterConfigPath,
                                   failureTitle: "Save Failed",
                                   failureVerb: "save the PTP clock source setting")

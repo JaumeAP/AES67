@@ -413,6 +413,9 @@ the doubt to end before its first packet.
   the `PTPRoleConstraint` enum; a small header would do.
 - `StreamManager.cpp` calls `CompatibilityProfile::forKind(profileKind_.load(...))`
   in three places; one private accessor would hold it.
+- `DriverManager.swift` needs the compatibility profile loaded before
+  `loadPTPMasterSettings()`, and only the order of `init` holds that. The role
+  should be passed to `loadPTPMasterSettings(role:)`, or a test should pin the order.
 - The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
