@@ -121,13 +121,13 @@ TEST_CASE("What Is Asked Of A Clock Is Asked Of That Of Its Domain") {
 TEST_CASE("The Grandmaster Is The One Of The Last Lock") {
     Noted noted;
     noted.master = "00:1d:c1:ff:fe:12:34:56";
-    StreamClocks clocks(noted);
+    StreamClocks clocks(noted, [] { return uint64_t{1000}; });
     noted.locked = {0};
     CHECK(clocks.followed(0).identity.empty());   // PTP is off
     clocks.setEnabled(true);
     CHECK(clocks.followed(-1).identity.empty());
     CHECK(clocks.followed(5).identity.empty());   // heard, and not locked to
-    CHECK(clocks.followed(5).since == 0);
+    CHECK(clocks.followed(5).since == 1000);      // this run's start, never changed
 
     const FollowedGrandmaster first = clocks.followed(0);
     CHECK(first.identity == "00-1D-C1-FF-FE-12-34-56");

@@ -42,6 +42,14 @@ DomainClocks& clocksOfThisHost() {
     return clocks;
 }
 
+/// The version a session is announced with: the count of its own changes plus
+/// the time its grandmaster last changed. Both only grow, so the sum does, and
+/// it moves whenever either changes (RFC 4566 sec 5.2). The count is kept
+/// apart: it is not a time, and the time is not a count.
+uint64_t announcedSessionVersion(uint64_t changes, uint64_t grandmasterSince) {
+    return changes + grandmasterSince;
+}
+
 } // namespace
 
 StreamManager::StreamManager(DeviceChannelBuffers& inputChannels, DeviceChannelBuffers& outputChannels)
@@ -759,7 +767,7 @@ std::vector<SDPSession> StreamManager::getTransmitSessions() const {
         SDPSession& session = stream.second;
         const FollowedGrandmaster followed = clocks_.followed(session.ptpDomain);
         if (!followed.identity.empty()) session.ptpMasterMAC = followed.identity;
-        session.sessionVersion += followed.since;
+        session.sessionVersion = announcedSessionVersion(session.sessionVersion, followed.since);
         sessions.push_back(std::move(session));
     }
     return sessions;

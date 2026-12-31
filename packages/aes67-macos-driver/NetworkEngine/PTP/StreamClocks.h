@@ -44,11 +44,18 @@ public:
 /// The grandmaster that the senders of a domain are timed by.
 struct FollowedGrandmaster {
     std::string identity;   ///< as a=ts-refclk writes it, or empty for none
-    /// When that last changed, in seconds since 1970, and 0 when it never did.
-    /// Always more than the time before. The date and not a count, which would
-    /// begin again with the driver: a session's version may not go back.
+    /// When that last changed, in seconds since 1970; when it never did, the
+    /// time this run first asked. Always more than the time before. The date and
+    /// not a count, which would begin again with the driver: a session's version
+    /// may not go back.
     uint64_t since{0};
 };
+
+/// The host's clock, in seconds since 1970: the default time of a grandmaster's change.
+inline uint64_t systemSeconds() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+}
 
 /// The rules, with no PTP clock, socket or thread of its own. The questions can be
 /// asked from any thread and setRequireLock() called from any; setEnabled(),
@@ -56,7 +63,11 @@ struct FollowedGrandmaster {
 class StreamClocks {
 public:
     /// `clocks` outlives this, and whoever has a referenceFor() of it.
-    explicit StreamClocks(DomainClocks& clocks) : clocks_(clocks) {}
+    /// `wallSeconds` is the time a grandmaster's change is dated by, in seconds
+    /// since 1970; the host's clock unless a test gives its own.
+    explicit StreamClocks(DomainClocks& clocks,
+                          std::function<uint64_t()> wallSeconds = systemSeconds)
+        : clocks_(clocks), wallSeconds_(std::move(wallSeconds)) {}
 
     /// Disabled, none runs, and need() starts none.
     void setEnabled(bool enabled) {
@@ -84,7 +95,11 @@ public:
         if (domain < 0 || !enabled()) return {};
         const PTPDiagnostics now = clocks_.diagnostics(domain);
         const std::lock_guard<std::mutex> lock(followedMutex_);
-        FollowedGrandmaster& known = followed_[domain];
+        // A domain that is asked for the first time starts at this run's time,
+        // so a version announced after a restart is above the one before it.
+        const auto [entry, fresh] = followed_.try_emplace(domain);
+        FollowedGrandmaster& known = entry->second;
+        if (fresh) known.since = wallSeconds_();
         if (now.role == PTPDiagnostics::Role::Master) {
             change(known, {});
         } else if (now.isLocked && !now.masterClockID.empty()) {
@@ -118,15 +133,14 @@ public:
     }
 
 private:
-    static void change(FollowedGrandmaster& known, const std::string& identity) {
+    void change(FollowedGrandmaster& known, const std::string& identity) const {
         if (known.identity == identity) return;
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
         known.identity = identity;
-        known.since = std::max(static_cast<uint64_t>(seconds), known.since + 1);
+        known.since = std::max(wallSeconds_(), known.since + 1);
     }
 
     DomainClocks& clocks_;
+    std::function<uint64_t()> wallSeconds_;
     std::atomic<bool> enabled_{false};
     std::atomic<bool> requireLock_{false};
     std::set<int> running_;

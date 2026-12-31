@@ -429,6 +429,7 @@ the doubt to end before its first packet.
   should be passed to `loadPTPMasterSettings(role:)`, or a test should pin the order.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the other keys of the settings file are read by JSON parsing while `ptpEnabled` is read from the text by regex, as the driver reads all of them; one explicit load result (missing, unreadable, parsed) read by every key would make the two agree.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: `ptpEnabledNamed` and `ptpEnabled` are set in two branches of `loadPTPMasterSettings`; computing them once before the guard would leave one assignment.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/StreamClocks.h`: `followed()` is a const getter that writes the grandmaster state under a mutable map, so the class carries state where its header says it has none. Moving the update to the PTP poll path needs `StreamManager::getTransmitSessions()` to be non-const, with its seven callers in `AES67Device.cpp`.
 - The PTP on-state is split across `ptpEnabled` and `ptpEnabledSaved`, and
   `withPTPEnabledDefault` changes the first after the load. One
   `std::optional<bool>` for the saved value and one role-aware accessor would
