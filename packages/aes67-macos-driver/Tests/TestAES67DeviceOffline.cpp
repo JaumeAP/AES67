@@ -461,6 +461,27 @@ TEST_CASE("A Sender A Controller Stopped Keeps Its Channels For Its Restart") {
     CHECK(manager.getUnloadedStreams().size() == 1);
 }
 
+TEST_CASE("A Stopped Sender's Channels Are Released When The API Drops It") {
+    const OwnHome home("stopped-dropped");
+    // The second saved sender wants the channels of the first, and waits.
+    const ServingDevice served(home, {savedMix(2, kFirstId, true), savedMix(2, kLastId, true)});
+    StreamManager& manager = *served.device->GetStreamManager();
+    REQUIRE(manager.getStreamCount() == 1);
+    REQUIRE(manager.getUnloadedStreams().size() == 1);
+
+    const std::vector<std::string> senders = served.ids("senders");
+    REQUIRE(senders.size() == 1);
+    REQUIRE(served.disconnect("senders", senders.front()).find("200 OK") != std::string::npos);
+    CHECK_FALSE(manager.hasStream(StreamID(kLastId)));
+    CHECK(manager.getUnloadedStreams().size() == 1);
+
+    // The next request finds the stopped sender gone from the API, which
+    // releases its channels for good: the saved sender takes them.
+    CHECK(served.ids("senders").empty());
+    CHECK(manager.hasStream(StreamID(kLastId)));
+    CHECK(manager.getUnloadedStreams().empty());
+}
+
 TEST_CASE("The Saved Streams Are There Before A Controller Can Reach The Device") {
     // The registry is told where the device is while it still starts, and a
     // controller that asks then has to find the streams. One that patched a

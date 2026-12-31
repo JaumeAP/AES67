@@ -181,26 +181,32 @@ public:
     // as designed because these are called from AES67Device's own NMOS sync
     // path, never nested inside a request this server is already serving.
     ConnectionActiveState senderActiveState(const std::string& id) const {
-        std::lock_guard<std::mutex> held(apiMutex_);
-        syncResources();
         ConnectionActiveState state;
-        if (const auto sender = api_.sender(id)) {
-            state.exists = true;
-            state.masterEnable = sender->active.masterEnable;
-            state.peerId = sender->active.receiverId;
+        {
+            std::lock_guard<std::mutex> held(apiMutex_);
+            syncResources();
+            if (const auto sender = api_.sender(id)) {
+                state.exists = true;
+                state.masterEnable = sender->active.masterEnable;
+                state.peerId = sender->active.receiverId;
+            }
         }
+        notifyRemovedSenders();
         return state;
     }
 
     ConnectionActiveState receiverActiveState(const std::string& id) const {
-        std::lock_guard<std::mutex> held(apiMutex_);
-        syncResources();
         ConnectionActiveState state;
-        if (const auto receiver = api_.receiver(id)) {
-            state.exists = true;
-            state.masterEnable = receiver->active.masterEnable;
-            state.peerId = receiver->active.senderId;
+        {
+            std::lock_guard<std::mutex> held(apiMutex_);
+            syncResources();
+            if (const auto receiver = api_.receiver(id)) {
+                state.exists = true;
+                state.masterEnable = receiver->active.masterEnable;
+                state.peerId = receiver->active.senderId;
+            }
         }
+        notifyRemovedSenders();
         return state;
     }
 
@@ -243,6 +249,10 @@ public:
     // thread only ever reads it from route(), so no lock guards it.
     ConnectionAPIServer::FallbackRouter fallback_;
 
+    // Set directly by ConnectionAPIServer::setSenderRemovedHandler(), before
+    // start(); read only after apiMutex_ is released.
+    ConnectionAPIServer::SenderRemovedHandler senderRemovedHandler_;
+
 private:
     /// Wires the two activation callbacks, once. What IS-05 activates is what
     /// this driver is told to do: the API decides whether a request is legal
@@ -255,6 +265,10 @@ private:
     /// go away while this is serving -- and the API holds what a controller
     /// staged, so one is copied into the other rather than merged.
     void syncResources() const;
+
+    /// Hands the ids syncResources() dropped to the handler. Called only with
+    /// apiMutex_ released, so the handler can take the driver's own locks.
+    void notifyRemovedSenders() const;
 
     ConnectionSenderLister senders_;
     ConnectionReceiverLister receivers_;
@@ -282,6 +296,9 @@ private:
     /// it did not is left with whatever a controller staged on it.
     mutable std::map<std::string, ConnectionSender> seededSenders_;
     mutable std::map<std::string, ConnectionReceiver> seededReceivers_;
+    /// Senders syncResources() dropped and notifyRemovedSenders() has not yet
+    /// handed on. Guarded by apiMutex_.
+    mutable std::vector<std::string> removedSenders_;
 };
 
 namespace {
@@ -419,6 +436,7 @@ void ConnectionAPIServer::Impl::syncResources() const {
     for (const auto& [id, sender] : seededSenders_) {
         if (presentSenders.count(id) != 0) continue;
         api_.removeSender(id);
+        removedSenders_.push_back(id);
     }
     for (const auto& [id, receiver] : seededReceivers_) {
         if (presentReceivers.count(id) != 0) continue;
@@ -468,10 +486,25 @@ ConnectionAPIServer::Reply ConnectionAPIServer::Impl::route(const std::string& m
         return {501, "application/json", "[]"};
     }
 
-    std::lock_guard<std::mutex> held(apiMutex_);
-    syncResources();
-    const Ravenna::ApiResponse answer = api_.handle(method, path, body);
-    return {answer.status, answer.contentType, answer.body};
+    ConnectionAPIServer::Reply reply;
+    {
+        std::lock_guard<std::mutex> held(apiMutex_);
+        syncResources();
+        const Ravenna::ApiResponse answer = api_.handle(method, path, body);
+        reply = {answer.status, answer.contentType, answer.body};
+    }
+    notifyRemovedSenders();
+    return reply;
+}
+
+void ConnectionAPIServer::Impl::notifyRemovedSenders() const {
+    std::vector<std::string> dropped;
+    {
+        std::lock_guard<std::mutex> held(apiMutex_);
+        dropped.swap(removedSenders_);
+    }
+    if (!senderRemovedHandler_) return;
+    for (const std::string& id : dropped) senderRemovedHandler_(id);
 }
 
 void ConnectionAPIServer::Impl::serve(int client) {
@@ -520,6 +553,10 @@ uint16_t ConnectionAPIServer::boundPort() const { return impl_->boundPort(); }
 
 void ConnectionAPIServer::setFallbackRouter(FallbackRouter router) {
     impl_->fallback_ = std::move(router);
+}
+
+void ConnectionAPIServer::setSenderRemovedHandler(SenderRemovedHandler handler) {
+    impl_->senderRemovedHandler_ = std::move(handler);
 }
 
 std::string ConnectionAPIServer::controlHref(const std::string& host) const {

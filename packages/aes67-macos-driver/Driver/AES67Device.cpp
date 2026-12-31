@@ -525,6 +525,9 @@ void AES67Device::Initialize() {
                 [this](const std::string& method, const std::string& path, const std::string&) {
                     return nodeRouter_->route(method, path);
                 });
+            connectionServer_->setSenderRemovedHandler([this](const std::string& id) {
+                releaseStoppedSender(id);
+            });
             const bool connectionStarted = connectionServer_->start(
                 [this] { return connectionSenders(); },
                 [this] { return connectionReceivers(); },
@@ -902,6 +905,24 @@ bool AES67Device::applySenderConnectionPatch(const std::string& senderId,
     AES67_LOGF("AES67Device: controller started sender '%s' again, to %s:%u (%u channels)",
                current.sessionName.c_str(), address.c_str(), port, current.numChannels);
     return true;
+}
+
+void AES67Device::releaseStoppedSender(const std::string& senderId) {
+    // A sender the driver stopped keeps its channels for its restart. The
+    // Connection API dropping it is the end of that: nothing can start it
+    // again, so its channels go back to the streams that wait for them.
+    StreamID reserved = StreamID::null();
+    {
+        std::lock_guard<std::mutex> lock(stoppedSendersMutex_);
+        const auto stopped = stoppedSenders_.find(senderId);
+        if (stopped == stoppedSenders_.end()) return;   // not one this driver stopped
+        reserved = stopped->second.mapping.streamID;
+        stoppedSenders_.erase(stopped);
+    }
+    if (!streamManager_) return;
+    streamManager_->removeStream(reserved, StreamManager::Removal::ForGood);
+    AES67_LOGF("AES67Device: stopped sender '%s' dropped from the API; its channels are released",
+               senderId.c_str());
 }
 
 bool AES67Device::subscribeSpareReceiver(const std::string& receiverId,

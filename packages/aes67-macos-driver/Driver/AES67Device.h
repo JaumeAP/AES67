@@ -334,6 +334,11 @@ private:
     mutable std::mutex stoppedSendersMutex_;
     std::map<std::string, StoppedSender> stoppedSenders_;
 
+    /// The Connection API dropped the sender with this id. A sender this
+    /// driver stopped loses its record and its reserved channels; any other
+    /// sender is left alone.
+    void releaseStoppedSender(const std::string& senderId);
+
     bool subscribeSpareReceiver(const std::string& receiverId,
                                 const ConnectionPatch& patch);
 

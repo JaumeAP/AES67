@@ -198,6 +198,12 @@ public:
     /// thread reads it without a lock.
     void setFallbackRouter(FallbackRouter router);
 
+    /// Told the id of a sender the API has dropped because the driver no
+    /// longer lists it. It is called after the API's lock is released, so the
+    /// handler may take the driver's own locks. Set before start().
+    using SenderRemovedHandler = std::function<void(const std::string& senderId)>;
+    void setSenderRemovedHandler(SenderRemovedHandler handler);
+
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
