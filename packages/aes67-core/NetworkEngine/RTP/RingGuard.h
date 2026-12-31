@@ -20,8 +20,9 @@
 // What waits in the ring is latency, so a ring is not filled just because it is
 // large: the room used is two reads, and 2048 frames at least. The ring has to
 // hold that much for a device that reads much at a time. Several reads between
-// two writes look like one, so it takes two in a row to make the room larger:
-// a reader that was held up once is not one that reads much.
+// two writes look like one, so it takes two of the last four to make the room
+// larger: a reader that was held up once is not one that reads much, and one
+// whose reads alternate between small and large is.
 //
 // A read that empties a full ring may have wanted more than there was, so the
 // sizes seen until then are forgotten. From there until two reads in a row have
@@ -33,6 +34,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 
 namespace AES67 {
@@ -61,15 +63,17 @@ public:
         beingRead_ = beingRead_ || wasRead;
         if (wasRead && level > 0) {
             // Something was left behind, so this was the size of a whole read.
-            const size_t before = block_;
             block_ = expected_ - level;
-            largest_ = std::max(largest_, std::min(before, block_));
+            learn(block_);
             wholeReads_ = std::min(wholeReads_ + 1, kConvinced);
         } else if (wasRead && dropping_) {
             // It was full and one read emptied it: that read may have wanted
             // more, and what is known is of a device that read less.
             block_ = 0;
             largest_ = 0;
+            reads_ = {};
+            seen_ = 0;
+            proven_ = true;
         }
 
         // All of it once somebody reads and nobody knows yet how much at a
@@ -104,17 +108,37 @@ public:
     }
 
 private:
+    /// Takes the size of a whole read. What two of the last kLooked reached is
+    /// how much the device reads at a time: one of them alone is a stall.
+    void learn(size_t read) {
+        reads_[seen_ % kLooked] = read;
+        ++seen_;
+        std::array<size_t, kLooked> sorted = reads_;
+        std::sort(sorted.begin(), sorted.end());
+        const size_t twice = sorted[kLooked - 2];
+        // Once a read has shown the room too small, two reads that differ are
+        // no answer: the larger may be every other one.
+        const size_t needed = proven_ && sorted[kLooked - 1] != twice ? kLooked : 2;
+        if (seen_ >= needed) largest_ = std::max(largest_, twice);
+    }
+
     /// Whole reads in a row that show a device reading in blocks. One can be
     /// a reader caught between two of its reads.
     static constexpr int kConvinced = 2;
 
     static constexpr size_t kLeastRoom = 2048;
 
+    /// Enough to see a size twice when every other read has it.
+    static constexpr size_t kLooked = 4;
+
     size_t capacity_;
     size_t expected_{0};  ///< the level if nobody has read since the last write
     bool beingRead_{false};
     size_t block_{0};     ///< the last whole read
-    size_t largest_{0};   ///< the largest two in a row, since it last forgot
+    size_t largest_{0};   ///< the largest two of the last kLooked, since it last forgot
+    std::array<size_t, kLooked> reads_{};  ///< the last whole reads
+    size_t seen_{0};      ///< how many whole reads since it last forgot
+    bool proven_{false};  ///< it has forgotten: a read may have wanted more
     int wholeReads_{0};
     bool dropping_{false};
     size_t dropped_{0};

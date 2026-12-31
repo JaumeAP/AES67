@@ -68,14 +68,21 @@ struct Outcome {
     double levelAfter{0};
 };
 
-/// A sender whose clock is `ppm` faster than the reader's. The playing thread
-/// is woken by the reader's clock, as both are the same machine's. `sign` is
-/// what the rate adjustment is multiplied by: 1, or -1 to turn it round. Not
-/// `guarded`, the ring takes what fits and nobody looks after it.
-///
-/// Everything is counted from kSettled on.
-Outcome play(int frames, double ppm, double seconds, double sign = 1.0, bool guarded = true,
-             size_t block = kBlock, size_t capacity = kRing) {
+/// What to play: a sender whose clock is `ppm` faster than the reader's.
+struct Run {
+    int frames{48};          ///< in each packet
+    double ppm{0.0};
+    double seconds{600.0};
+    double sign{1.0};        ///< the rate adjustment is multiplied by it: -1 turns it round
+    bool guarded{true};      ///< not: the ring takes what fits and nobody looks after it
+    size_t block{kBlock};    ///< frames the device reads at a time
+    size_t capacity{kRing};  ///< of the device's ring
+};
+
+/// The playing thread is woken by the reader's clock, as both are the same
+/// machine's. Everything is counted from kSettled on.
+Outcome play(const Run& run) {
+    const auto& [frames, ppm, seconds, sign, guarded, block, capacity] = run;
     const double packetTime = frames / kRate;
     const double sentEvery = packetTime / (1.0 + ppm * 1e-6);
     const double readEvery = static_cast<double>(block) / kRate;
@@ -321,6 +328,14 @@ TEST_CASE("A reader that stalls once does not enlarge the room") {
     CHECK(larger.level <= 3072);
 }
 
+TEST_CASE("Reads that alternate between small and large are given the room of the large") {
+    // Two clients of one device, or a device that reads so, with 1024 and 3072.
+    GuardedRing ring;
+    ring.play({512}, 100);
+    ring.play({1024, 3072}, 20);
+    CHECK(ring.play({1024, 3072}, 1000) == 0);
+}
+
 TEST_CASE("A device that comes back reading more at a time is given the room") {
     // The stream goes on while nobody reads: another client keeps it running.
     for (const size_t frames : {2048, 4096}) {
@@ -373,7 +388,7 @@ TEST_CASE("A ring nobody reads stays full, and that is one overrun") {
 TEST_CASE("With one clock there is not a fault in ten minutes") {
     for (const int frames : {6, 48, 192}) {     // 125 us, 1 ms and 4 ms
         CAPTURE(frames);
-        const Outcome outcome = play(frames, 0.0, 600.0);
+        const Outcome outcome = play({.frames = frames});
         CHECK(outcome.shortReads == 0);
         CHECK(outcome.skips == 0);
         CHECK(outcome.dry == 0);
@@ -383,7 +398,7 @@ TEST_CASE("With one clock there is not a fault in ten minutes") {
     }
     for (const size_t block : {1024, 2048, 4096}) {
         CAPTURE(block);
-        const Outcome outcome = play(48, 0.0, 600.0, 1.0, true, block);
+        const Outcome outcome = play({.block = block});
         CHECK(outcome.shortReads == 0);
         CHECK(outcome.dropped == 0);
         CHECK(outcome.recoveries.empty());
@@ -393,7 +408,7 @@ TEST_CASE("With one clock there is not a fault in ten minutes") {
 TEST_CASE("Turned round, the regulation runs away") {
     for (const int frames : {6, 48, 192}) {
         CAPTURE(frames);
-        const Outcome outcome = play(frames, 0.0, 600.0, /*sign=*/-1.0);
+        const Outcome outcome = play({.frames = frames, .sign = -1.0});
         CHECK(outcome.dry + outcome.skips > 100);
     }
 }
@@ -401,7 +416,7 @@ TEST_CASE("Turned round, the regulation runs away") {
 TEST_CASE("Nobody looking after the ring, a slow sender costs a gap every few seconds") {
     for (const int frames : {6, 48, 192}) {
         CAPTURE(frames);
-        CHECK(play(frames, -100.0, 600.0, 1.0, /*guarded=*/false).shortReads > 12);
+        CHECK(play({.frames = frames, .ppm = -100.0, .guarded = false}).shortReads > 12);
     }
 }
 
@@ -418,7 +433,7 @@ TEST_CASE("Two clocks cost one recovery each time the drift crosses the ring") {
             constexpr double kMargin = (kRoom - kBlock) / 2.0;
             const double least = (kMargin - 2.0 * frames) / kDrift;
 
-            const Outcome outcome = play(frames, ppm, kSeconds);
+            const Outcome outcome = play({.frames = frames, .ppm = ppm, .seconds = kSeconds});
             CHECK(outcome.skips == 0);
             CHECK(outcome.dry == 0);
             CHECK(outcome.fewest >= kCushion - 2);
@@ -442,8 +457,10 @@ TEST_CASE("A larger ring is not more latency") {
         for (const double ppm : {-100.0, 100.0}) {
             CAPTURE(block);
             CAPTURE(ppm);
-            const Outcome large = play(48, ppm, 1200.0, 1.0, true, block, 8192);
-            const Outcome small = play(48, ppm, 1200.0, 1.0, true, block, 2048);
+            const Outcome large =
+                play({.ppm = ppm, .seconds = 1200.0, .block = block, .capacity = 8192});
+            const Outcome small =
+                play({.ppm = ppm, .seconds = 1200.0, .block = block, .capacity = 2048});
             REQUIRE_FALSE(large.recoveries.empty());
 
             // What a recovery aims at: half of what the room has over a read,
@@ -470,7 +487,8 @@ TEST_CASE("A device that reads much at a time loses no more than one that reads 
                 CAPTURE(frames);
                 const size_t packet = static_cast<size_t>(frames);
                 const double least = static_cast<double>(margin - 2 * packet) / (kRate * 1e-4);
-                const Outcome outcome = play(frames, ppm, 1200.0, 1.0, true, block);
+                const Outcome outcome =
+                    play({.frames = frames, .ppm = ppm, .seconds = 1200.0, .block = block});
                 REQUIRE_FALSE(outcome.recoveries.empty());
                 CHECK(outcome.shortReads <= static_cast<int>(outcome.recoveries.size()));
                 CHECK(outcome.dropped <= outcome.recoveries.size() * (margin + packet));
