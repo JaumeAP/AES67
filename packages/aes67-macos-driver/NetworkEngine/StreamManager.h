@@ -300,8 +300,9 @@ public:
 
     // Full SDP of every TX stream - the sources this driver offers, for SAP
     // announcement so other AES67/Dante gear can discover and subscribe. Each
-    // names the grandmaster that is followed.
-    std::vector<SDPSession> getTransmitSessions() const;
+    // names the grandmaster that is followed. Not const: asking for that one
+    // notes its change (StreamClocks::followed).
+    std::vector<SDPSession> getTransmitSessions();
 
     /// The same with the id of each, for whoever acts on one of them.
     std::vector<std::pair<StreamID, SDPSession>> getTransmitStreams() const;

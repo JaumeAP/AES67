@@ -90,8 +90,9 @@ public:
 
     /// The grandmaster of the lock there is. When the lock is lost it stays the
     /// one last followed, since the timestamps still count by it. None while
-    /// this host is the grandmaster itself: it follows nobody then.
-    FollowedGrandmaster followed(int domain) const {
+    /// this host is the grandmaster itself: it follows nobody then. Not const:
+    /// asking is what notes a change, and dates it.
+    FollowedGrandmaster followed(int domain) {
         if (domain < 0) return {};
         const bool on = enabled();
         const PTPDiagnostics now = on ? clocks_.diagnostics(domain) : PTPDiagnostics{};
@@ -144,7 +145,7 @@ public:
     }
 
 private:
-    void change(FollowedGrandmaster& known, const std::string& identity) const {
+    void change(FollowedGrandmaster& known, const std::string& identity) {
         if (known.identity == identity) return;
         known.identity = identity;
         known.since = std::max(wallSeconds_(), known.since + 1);
@@ -155,8 +156,8 @@ private:
     std::atomic<bool> enabled_{false};
     std::atomic<bool> requireLock_{false};
     std::set<int> running_;
-    mutable std::mutex followedMutex_;
-    mutable std::map<int, FollowedGrandmaster> followed_;
+    std::mutex followedMutex_;
+    std::map<int, FollowedGrandmaster> followed_;
 };
 
 } // namespace AES67

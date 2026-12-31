@@ -53,7 +53,7 @@ struct Sending {
         return !PortHolder(port).holds() &&
                manager.getStreamInfo(id)->state == StreamState::Running;
     }
-    SDPSession session() const { return manager.getTransmitSessions().front(); }
+    SDPSession session() { return manager.getTransmitSessions().front(); }
 };
 
 } // namespace

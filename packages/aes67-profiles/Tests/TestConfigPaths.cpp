@@ -84,6 +84,20 @@ TEST_CASE("systemBeforeHome decides which of the two comes first") {
     for (const auto& path : homeFirst) CHECK(contains(systemFirst, path));
 }
 
+TEST_CASE("The first entry is found whatever it is, and the first file only if it is one") {
+    const TempDirectory folder;
+    const std::string path = folder.path() + "/streams.json";
+    ::setenv("AES67_TEST_CONFIG_PATH", path.c_str(), 1);
+
+    CHECK(findExistingEntry("AES67_TEST_CONFIG_PATH", "streams.json") != path);   // nothing there
+    std::filesystem::create_symlink(folder.path() + "/missing", path);
+    CHECK(isNonRegularEntry(path));
+    CHECK(findExistingEntry("AES67_TEST_CONFIG_PATH", "streams.json") == path);
+    CHECK(findExistingConfig("AES67_TEST_CONFIG_PATH", "streams.json") != path);
+
+    ::unsetenv("AES67_TEST_CONFIG_PATH");
+}
+
 TEST_CASE("An unwritable override is passed over for one that is writable") {
     const TempDirectory writable;
 

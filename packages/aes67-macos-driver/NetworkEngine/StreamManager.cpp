@@ -753,7 +753,7 @@ std::vector<StreamInfo> StreamManager::getActiveStreams() const {
     return streams;
 }
 
-std::vector<SDPSession> StreamManager::getTransmitSessions() const {
+std::vector<SDPSession> StreamManager::getTransmitSessions() {
     // The full SDP of every TX stream — what SAP announcement broadcasts so
     // other AES67 gear can discover and subscribe to what this driver
     // sends. RX streams are not announced: they are things this driver
