@@ -12,7 +12,7 @@
 #include <thread>
 #include <atomic>
 #include "NetworkEngine/PTP/PTPMasterSettings.h"
-#include "Profiles/CompatibilityProfile.h"
+#include "Profiles/PTPRoleConstraint.h"
 #include <memory>
 #include <map>
 #include <mutex>
@@ -22,11 +22,6 @@
 // Forward declarations (in AES67 namespace, defined later)
 
 namespace AES67 {
-
-/// The settings with masterCapable set by the PTP role the active compatibility
-/// profile fixes: true for ForcedMaster, false for ForcedSlave, the file's
-/// value for Any.
-PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConstraint role);
 
 // Forward declarations
 struct SDPSession;
@@ -246,12 +241,9 @@ public:
     // Clock Management
     //
 
-    // The PTP role clocks created from now on are started with. Set by the
-    // driver's Initialize, before any stream loads.
-    void setRoleConstraint(PTPRoleConstraint role);
-
-    // Get or create PTP clock for domain
-    std::shared_ptr<PTPClock> getClockForDomain(int domain);
+    // Get or create PTP clock for domain. A clock created here takes the PTP
+    // role it is given, whatever the settings file says.
+    std::shared_ptr<PTPClock> getClockForDomain(int domain, PTPRoleConstraint role);
 
     // Remove clock for domain
     void removeClock(int domain);
@@ -289,7 +281,7 @@ public:
      * @param ptpArrivalTimeNs PTP arrival time
      * @param sampleRate Stream sample rate
      */
-    void recordMediaClockReference(int domain, uint32_t rtpTimestamp,
+    void recordMediaClockReference(int domain, PTPRoleConstraint role, uint32_t rtpTimestamp,
                                    uint64_t ptpArrivalTimeNs, uint32_t sampleRate);
 
     /**
@@ -322,7 +314,6 @@ private:
 
     // Clock instances
     std::map<int, std::shared_ptr<PTPClock>> clocks_;
-    PTPRoleConstraint roleConstraint_ = PTPRoleConstraint::Any;  // guarded by clocksMutex_
     mutable std::mutex clocksMutex_;
 
     // Global enable/disable

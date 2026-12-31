@@ -94,6 +94,27 @@ TEST_CASE("The environment override wins over the installed locations") {
     CHECK(manager.load().masterCapable);
 }
 
+TEST_CASE("The applied state names the role and the master capability it gives") {
+    // Written beside the settings file, and read back as text: ManagerApp reads
+    // these three values and nothing else from it.
+    TempConfig cfg(R"({ "masterCapable": false })");
+    PTPMasterSettingsManager manager;
+    PTPMasterSettings applied;
+    applied.masterCapable = true;
+    applied.ptpEnabled = false;
+
+    REQUIRE(manager.saveApplied(AES67::PTPRoleConstraint::ForcedMaster, applied));
+    std::ifstream in(manager.appliedPath());
+    std::stringstream text;
+    text << in.rdbuf();
+    const std::string json = text.str();
+    std::remove(manager.appliedPath().c_str());
+
+    CHECK(json.find("\"role\": \"ForcedMaster\"") != std::string::npos);
+    CHECK(json.find("\"masterCapable\": true") != std::string::npos);
+    CHECK(json.find("\"ptpEnabled\": false") != std::string::npos);
+}
+
 TEST_CASE("A missing file leaves the defaults untouched") {
     setenv("AES67_PTP_MASTER_CONFIG_PATH", "/nonexistent/aes67/ptp_master.json", 1);
     PTPMasterSettingsManager manager;
