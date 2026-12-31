@@ -101,7 +101,10 @@ public:
         const auto [entry, fresh] = followed_.try_emplace(domain);
         FollowedGrandmaster& known = entry->second;
         if (fresh) known.since = wallSeconds_();
-        if (!on) {
+        // Read again under the lock: setEnabled(false) stops the clocks and
+        // clears the identity under the same lock, so this either sees the
+        // stop or runs before it.
+        if (!on || !enabled()) {
             // Nothing is followed while PTP is off, but the date of the last
             // change still counts: a version announced with it may not go back.
             FollowedGrandmaster quiet;
