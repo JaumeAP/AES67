@@ -1,4 +1,5 @@
 #include "NetworkEngine/NetworkUtils.h"
+#include "NetworkEngine/MulticastRoutes.h"
 #include "NetworkEngine/OwnMulticastOnly.h"
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -195,41 +196,20 @@ bool NetworkUtils::isValidMulticastAddress(const std::string& addr) {
 }
 
 bool NetworkUtils::hasMulticastRoute(const std::string& interfaceName) {
-    // On macOS, check routing table for 239.0.0.0/8
-    // Use netstat -rn to list routes, grep for 239 range
     // A constant command, nothing from outside in it: the concern behind the
     // cert-env33-c check is an argument someone else controls, and there is
     // no argument. NOLINTNEXTLINE(cert-env33-c)
-    FILE* fp = popen("netstat -rn 2>/dev/null | grep -E '^239'", "r");
+    FILE* fp = popen("netstat -rn -f inet 2>/dev/null", "r");
     if (!fp) {
         return false;
     }
 
+    std::string table;
     char buffer[256];
-    bool hasRoute = false;
-
-    // Read output line by line
-    while (fgets(buffer, sizeof(buffer), fp) != nullptr) {
-        // If interfaceName is specified, check if it matches
-        if (!interfaceName.empty()) {
-            // netstat output format: destination gateway flags refs use if
-            // Example: 239.0.0.0/8     192.168.1.1    UGSc  0  0  en0
-            std::string line(buffer);
-
-            // Simple check: does the line contain the interface name?
-            if (line.find(interfaceName) != std::string::npos) {
-                hasRoute = true;
-                break;
-            }
-        } else {
-            // Any route to 239.x.x.x is acceptable
-            hasRoute = true;
-            break;
-        }
-    }
+    while (fgets(buffer, sizeof(buffer), fp) != nullptr) table += buffer;
 
     pclose(fp);
-    return hasRoute;
+    return routesMulticast(table, interfaceName);
 }
 
 std::string NetworkUtils::getMulticastRouteCommand(const std::string& interfaceName) {
