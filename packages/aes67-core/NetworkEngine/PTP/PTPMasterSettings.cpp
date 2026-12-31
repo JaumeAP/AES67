@@ -220,26 +220,44 @@ bool PTPMasterSettingsManager::save(const PTPMasterSettings& settings) {
     json << "  \"dscp\": " << settings.dscp << "\n";
     json << "}\n";
 
-    // An entry at the path that load() reads as off (a dangling link, an empty
-    // directory) is replaced by the file. A directory that holds something is
-    // left alone: the save fails and says why.
+    // An entry load() reads as off is replaced by the file only when it is a
+    // dangling link or an empty directory. The file is written beside it first,
+    // so a failed write leaves the entry where it was. Anything else is refused.
     if (isNonRegularEntry(configPath_)) {
+        const std::string temp = configPath_ + ".tmp";
+        {
+            std::ofstream out(temp);
+            if (!out.is_open()) {
+                AES67_LOGF("PTPMasterSettingsManager: Failed to open %s for writing", temp.c_str());
+                return false;
+            }
+            out << json.str();
+        }
         std::error_code statusError;
         const auto status = std::filesystem::symlink_status(configPath_, statusError);
-        std::error_code removeError;
-        const bool isLink = status.type() == std::filesystem::file_type::symlink;
+        const bool danglingLink = status.type() == std::filesystem::file_type::symlink &&
+                                  !std::filesystem::exists(configPath_, statusError);
+        std::error_code emptyError;
         const bool emptyDirectory = status.type() == std::filesystem::file_type::directory &&
-                                    std::filesystem::is_empty(configPath_, removeError) && !removeError;
-        if (!isLink && !emptyDirectory) {
+                                    std::filesystem::is_empty(configPath_, emptyError) && !emptyError;
+        std::error_code cleanupError;
+        if (!danglingLink && !emptyDirectory) {
+            std::filesystem::remove(temp, cleanupError);
             AES67_LOGF("PTPMasterSettingsManager: %s is not a file and is not empty; not saving over it",
                        configPath_.c_str());
             return false;
         }
-        std::filesystem::remove(configPath_, removeError);
-        if (removeError) {
-            AES67_LOGF("PTPMasterSettingsManager: Failed to remove %s before saving", configPath_.c_str());
+        // remove() on a directory is rmdir: it fails if the directory has filled up since.
+        std::error_code replaceError;
+        if (emptyDirectory) std::filesystem::remove(configPath_, replaceError);
+        if (!replaceError) std::filesystem::rename(temp, configPath_, replaceError);
+        if (replaceError) {
+            std::filesystem::remove(temp, cleanupError);
+            AES67_LOGF("PTPMasterSettingsManager: Failed to replace %s", configPath_.c_str());
             return false;
         }
+        AES67_LOGF("PTPMasterSettingsManager: Saved to %s", configPath_.c_str());
+        return true;
     }
 
     std::ofstream file(configPath_);
