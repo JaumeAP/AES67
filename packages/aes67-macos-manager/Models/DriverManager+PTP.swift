@@ -184,13 +184,15 @@ extension DriverManager {
     /// way the driver reads it (PTPMasterSettings.cpp, JsonFields.cpp): no file
     /// means on; a file that cannot be read means off; otherwise the first
     /// "ptpEnabled": true or false in its text, and on when there is none.
-    static func ptpEnabledWhenUnparsed(data: Data?, fileExists: Bool, unnamedDefault: Bool) -> Bool {
-        guard fileExists else { return unnamedDefault }
+    /// nil when the text does not name it; a file that cannot be read names it
+    /// off, as the driver does.
+    static func ptpEnabledNamedWhenUnparsed(data: Data?, fileExists: Bool) -> Bool? {
+        guard fileExists else { return nil }
         guard let data else { return false }
         let text = String(decoding: data, as: UTF8.self)
         guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"\s*:\s*(true|false)"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return unnamedDefault }
+              let range = Range(match.range(at: 1), in: text) else { return nil }
         return text[range] == "true"
     }
 
@@ -199,6 +201,18 @@ extension DriverManager {
     /// withPTPEnabledDefault (PTPMasterSettings.h).
     var ptpEnabledUnlessNamed: Bool {
         Self.ptpEnabledDefault && activeCompatibilityProfile.ptpRole != .forcedMaster
+    }
+
+    /// The user sets PTP on or off: the value is named from now on and saved.
+    func setPTPEnabledByUser(_ on: Bool) {
+        ptpEnabled = on
+        ptpEnabledNamed = true
+        savePTPMasterSettings()
+    }
+
+    /// The profile changed: an unnamed PTP default follows it.
+    func profileDidChange() {
+        if !ptpEnabledNamed { ptpEnabled = ptpEnabledUnlessNamed }
     }
 
     /// Loads the persisted choice, defaulting to a PTP clock that only
@@ -211,9 +225,9 @@ extension DriverManager {
         guard let data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             ptpMasterCapable = false
-            ptpEnabledNamed = false
-            ptpEnabled = Self.ptpEnabledWhenUnparsed(data: data, fileExists: fileExists,
-                                                     unnamedDefault: ptpEnabledUnlessNamed)
+            let named = Self.ptpEnabledNamedWhenUnparsed(data: data, fileExists: fileExists)
+            ptpEnabledNamed = named != nil
+            ptpEnabled = named ?? ptpEnabledUnlessNamed
             ptpClockSourceKind = "internal"
             ptpLockToDeviceUID = ""
             return

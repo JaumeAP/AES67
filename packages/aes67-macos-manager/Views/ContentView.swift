@@ -257,10 +257,7 @@ struct ContentView: View {
     private func selectProfile(_ id: String) {
         driverManager.compatibilityProfileID = id
         driverManager.saveCompatibilityProfile()
-        // An unnamed PTP default follows the profile that was just chosen.
-        if !driverManager.ptpEnabledNamed {
-            driverManager.ptpEnabled = driverManager.ptpEnabledUnlessNamed
-        }
+        driverManager.profileDidChange()
     }
 
     var body: some View {

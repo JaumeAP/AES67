@@ -547,11 +547,7 @@ struct PTPDiagnosticView: View {
                         // screen) is inert.
                         Toggle("Run a PTP clock", isOn: Binding(
                             get: { driverManager.ptpEnabled },
-                            set: {
-                                driverManager.ptpEnabled = $0
-                                driverManager.ptpEnabledNamed = true
-                                driverManager.savePTPMasterSettings()
-                            }
+                            set: { driverManager.setPTPEnabledByUser($0) }
                         ))
                         Text("On by default: the driver follows the network's clock, and the timestamps of what it sends come from it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver.")
                             .font(.caption)
