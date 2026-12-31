@@ -124,6 +124,7 @@ struct SDPSession {
 
     // PTP timing (a=ts-refclk, a=mediaclk)
     int ptpDomain{0};               // -1 = no PTP
+    bool ptpDomainByRefclk{false};  // while parsing: a=ts-refclk stated the domain
     std::string ptpMasterMAC;       // PTP grandmaster MAC address
     bool ptpTraceable{false};        // a=ts-refclk:ptp=IEEE1588-2008:traceable
                                     // (grandmaster locked to a traceable primary

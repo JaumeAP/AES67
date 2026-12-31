@@ -35,6 +35,7 @@ void replaceSessionClock(const std::string& attribute, bool& mediaNamedClock,
     session.ptpDomain = unset.ptpDomain;
     session.ptpMasterMAC = unset.ptpMasterMAC;
     session.ptpTraceable = unset.ptpTraceable;
+    session.ptpDomainByRefclk = unset.ptpDomainByRefclk;
     mediaNamedClock = true;
 }
 
@@ -197,6 +198,17 @@ SDPSession SDPParser::readSections(const Sections& sections, std::string& malfor
         const std::string ofMedia =
             readLines(sections.audio[chooseMedia(session, sections)], session);
         if (malformed.empty()) malformed = ofMedia;
+    }
+
+    // a=clock-domain:PTPv2 <n> says the domain where no a=ts-refclk does.
+    const auto clockDomain = session.customAttributes.find("clock-domain");
+    if (!session.ptpDomainByRefclk && clockDomain != session.customAttributes.end()) {
+        const auto fields = fieldsOf(clockDomain->second);
+        if (fields.size() == 2 && fields[0] == "PTPv2") {
+            if (const auto domain = parseDecimal(fields[1], 255)) {
+                session.ptpDomain = static_cast<int>(*domain);
+            }
+        }
     }
 
     // Only incl names a source; excl lists who is not to be heard. Asked here,
@@ -625,6 +637,7 @@ void SDPSession::hearOnly(const std::string& source) {
     sourceFilters.clear();
     if (source.empty()) return;
     SDPSourceFilter filter;
+    filter.addressTypes = connectionNetwork;
     filter.destination = connectionAddress;
     filter.sources = {source};
     sourceFilters.push_back(filter);
@@ -659,8 +672,10 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
     //                                                 some tools follow)
     // and the domain may be absent entirely. Accept all of them. The gmid is
     // an EUI-64, usually hyphen-separated; the field separator is ':'.
+    // IEEE1588-2019 is written the same way.
     const std::string prefix = "ptp=IEEE1588-2008:";
-    const size_t at = value.find(prefix);
+    size_t at = value.find(prefix);
+    if (at == std::string::npos) at = value.find("ptp=IEEE1588-2019:");
     if (at != std::string::npos) {
         std::string rest = value.substr(at + prefix.size());
         // Trim trailing whitespace.
@@ -677,6 +692,7 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
             // IEEE 1588 gives the domain one octet.
             if (const auto domain = parseDecimal(rest.substr(nmbr + 13), 255)) {
                 session.ptpDomain = static_cast<int>(*domain);
+                session.ptpDomainByRefclk = true;
             }
             return true;
         }
@@ -688,6 +704,7 @@ bool SDPParser::parsePTPRefClockAttribute(const std::string& value, SDPSession& 
                 session.ptpMasterMAC = rest.substr(0, lastColon);
                 if (const auto domain = parseDecimal(tail, 255)) {
                     session.ptpDomain = static_cast<int>(*domain);
+                    session.ptpDomainByRefclk = true;
                 }
                 return true;
             }
