@@ -790,3 +790,9 @@ changes, and a reference that does nothing in place of a null pointer.
 - `packages/aes67-macos-driver/scripts/gate.sh`: the header still says the GitHub
   workflow was deleted.
 - `.githooks/pre-push`: the analysis prompt lost its trailing space.
+
+## Connection API
+
+- `ConnectionAPIServer.cpp`: a scheduled activation builds its patch from the
+  current `staged` state, not the promised one, so a later PATCH with no
+  activation can put its group, port or source on the wire.
