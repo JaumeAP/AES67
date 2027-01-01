@@ -38,6 +38,9 @@ scripts/gate.sh                    # the cheap half of every package: seconds
 AES67_ANALYSE=1 scripts/gate.sh    # plus clang-tidy, cppcheck, ASan/UBSan, fuzzing and coverage: many minutes
 ```
 
+The analysis needs clang-tidy and cppcheck, and fails where one is missing.
+`scripts/setup-tools.sh` installs both, once per machine.
+
 Each package's gate can be run on its own, from anywhere:
 
 ```bash

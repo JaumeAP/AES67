@@ -11,8 +11,7 @@
 # to the system compiler, or its idea of the standard library will not match
 # what actually compiles here.
 #
-#   python3 -m venv ~/.local/venvs/cpptools
-#   ~/.local/venvs/cpptools/bin/pip install clang-tidy==21.1.6
+#   scripts/setup-tools.sh, at the root of the repository
 #
 # The -isysroot is not optional. Without it a non-Apple clang-tidy cannot find
 # <cstdint> and reports every file as a compilation error, which looks alarming
@@ -28,8 +27,8 @@ if [ -z "$TIDY" ]; then
   done
 fi
 if [ -z "$TIDY" ]; then
-  echo "SKIP: no clang-tidy found. See the comment at the top of this script." >&2
-  exit 0
+  echo "FAIL: no clang-tidy found; scripts/setup-tools.sh at the root installs it" >&2
+  exit 1
 fi
 
 build_dir="${1:-build}"

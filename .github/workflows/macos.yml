@@ -72,13 +72,8 @@ jobs:
         with:
           submodules: recursive
 
-      # Where the gates look for both, and the version scripts/check-tidy.sh
-      # names.
-      - name: Dependencies
-        run: |
-          brew install cppcheck
-          python3 -m venv ~/.local/venvs/cpptools
-          ~/.local/venvs/cpptools/bin/pip install clang-tidy==21.1.6
+      - name: clang-tidy and cppcheck
+        run: scripts/setup-tools.sh
 
       - name: Gates, analysed
         env:

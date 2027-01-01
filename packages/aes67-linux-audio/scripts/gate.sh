@@ -69,7 +69,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
       --suppress=normalCheckLevelMaxBranches \
       -I src -I src/resampler src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
-    echo "SKIP: no cppcheck found"
+    echo "FAIL: no cppcheck found; scripts/setup-tools.sh at the root installs it" >&2; exit 1
   fi
 
   echo "==> Sanitizers (address, undefined)"

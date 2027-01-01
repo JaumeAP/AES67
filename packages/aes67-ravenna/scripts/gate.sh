@@ -143,7 +143,7 @@ esac
 # afford on every push. Each step is its own build directory so the ordinary
 # build keeps its optimised binaries.
 #
-#   cppcheck     a second engine over the sources; SKIP where there is none
+#   cppcheck     a second engine over the sources
 #   sanitizers   the same suites under ASan and UBSan, in build-san
 #   fuzz         the parsers, fed mutated and random input, in that build
 #   coverage     line coverage of the package's own sources, printed only
@@ -174,7 +174,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ] || [ "${analyse:-0}" = "1" ]; then
       --suppress=normalCheckLevelMaxBranches \
       -I . -I ../aes67-core -I ../aes67-profiles Ravenna/ || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
-    echo "SKIP: no cppcheck found"
+    echo "FAIL: no cppcheck found; scripts/setup-tools.sh at the root installs it" >&2; exit 1
   fi
 
   echo "==> Sanitizers (address, undefined)"

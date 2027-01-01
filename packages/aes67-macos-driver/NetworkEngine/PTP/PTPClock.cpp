@@ -55,13 +55,13 @@ PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConst
 PTPClock::PTPClock(int domain, PTPRoleConstraint role)
     : domain_(domain)
     , running_(false)
-    , localClock_(std::make_unique<LocalClock>())
-{
-    // Initialize the PTPD interface for this domain.
+    // The PTPD interface for this domain.
     // Pass useStub=false to enable real IEEE 1588 PTP synchronization.
     // While the sockets of ports 319 and 320 cannot be opened there is no lock,
     // and PTPDInterface goes on trying.
-    ptpdInterface_ = std::make_unique<PTPDInterface>(/* useStub= */ false);
+    , ptpdInterface_(std::make_unique<PTPDInterface>(/* useStub= */ false))
+    , localClock_(std::make_unique<LocalClock>())
+{
     ptpdInterface_->setDomain(domain);
 
     // Master capability is opt-in, driven by whatever ManagerApp's clock

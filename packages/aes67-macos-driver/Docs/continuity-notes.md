@@ -16,7 +16,7 @@ Build/test: macOS (Apple Silicon + x86_64), CMake out-of-source. Suites are doct
 
 Gates, local and remote. `scripts/gate.sh` is the local one, run by `.githooks/pre-push` (opt in per clone with `git config core.hooksPath .githooks`): build, `ctest -LE timing` and the core's platform contract by default; clang-tidy with `--analyse` or `AES67_ANALYSE=1`; `--sanitize` and `--tsan` run everything but `network`; `scripts/coverage.sh` reports llvm-cov. GitHub Actions carries what a Mac cannot: `daemon-interop.yml` runs this driver against a real `aes67-linux-daemon` on a Linux runner, with `linux-ptpd.yml`, `ravenna.yml`, `ravenna-lkm.yml` and `t41-ptp.yml` beside it. The older note that Actions was disabled and deleted has not been true since those jobs were written.
 
-Static analysis: `.clang-tidy` runs the defect families and leaves style off; `WarningsAsErrors` is deliberately narrower than `Checks`. Install with `python3 -m venv ~/.local/venvs/cpptools && ~/.local/venvs/cpptools/bin/pip install clang-tidy==21.1.6`.
+Static analysis: `.clang-tidy` runs the defect families and leaves style off; `WarningsAsErrors` is deliberately narrower than `Checks`. Install with `scripts/setup-tools.sh`, at the root.
 
 App icons: `scripts/make-app-icons.swift` draws all four (Manager, Controller, installer, uninstaller) with CoreGraphics at every size an `.icns` holds, and `scripts/make-app-icons.sh` packs them with `iconutil` into the package that ships each bundle. The drawing is the source; the `.icns` files are committed so a build needs no drawing step. Re-run the script after editing it. The small sizes are drawn rather than downsampled.
 
