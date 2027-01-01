@@ -1,6 +1,6 @@
 #!/bin/bash
-# The macOS build and tests of this package. They run on this machine only: the
-# workflows in the repository's .github/workflows check what a Mac cannot.
+# The macOS build and tests of this package. .github/workflows/macos.yml runs
+# them on a hosted Mac too, and off macOS the portable half is what there is.
 #
 # Usage:
 #   scripts/gate.sh            incremental build in build/

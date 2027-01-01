@@ -14,8 +14,10 @@ echo "==> Configure"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null || {
     echo "FAIL: configure" >&2; exit 1; }
 
+# A bare -j puts no limit on make, and it starts a compiler for every file.
+jobs="$(sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 echo "==> Build"
-cmake --build build -j > /dev/null || { echo "FAIL: build" >&2; exit 1; }
+cmake --build build -j"$jobs" > /dev/null || { echo "FAIL: build" >&2; exit 1; }
 
 echo "==> Tests"
 ctest --test-dir build --output-on-failure -LE network || {
@@ -42,8 +44,6 @@ fi
 #   coverage     line coverage of the package's own sources, printed only
 # ---------------------------------------------------------------------------
 if [ "${AES67_ANALYSE:-0}" = "1" ] || [ "${analyse:-0}" = "1" ]; then
-  jobs="$(sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
-
   echo "==> Static analysis"
   ../../scripts/check-tidy.sh build || { echo "FAIL: clang-tidy" >&2; exit 1; }
 

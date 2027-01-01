@@ -65,8 +65,11 @@ and does not travel with a repository:
 git config core.hooksPath .githooks
 ```
 
-The workflows are for what a Mac push does not check, and no job runs while the
-repository is private.
+No job runs while the repository is private.
+`.github/workflows/macos.yml` runs every package's gate on a hosted Mac, with the
+static analysis, the sanitizers and the timing and network suites, and loads the
+driver into that machine's Core Audio. The other workflows are for what a Mac
+push does not check.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that
 talks to the kernel does not build on a Mac at all, and packages it for the
 Pi. `.github/workflows/linux-audio.yml` does the same for the audio service,

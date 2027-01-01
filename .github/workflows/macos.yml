@@ -1,0 +1,98 @@
+# Runs on a hosted Mac what .githooks/pre-push runs on the author's, and the
+# parts that hook leaves out: the timing and network suites, the analysis half
+# of the macOS packages, ThreadSanitizer, and the driver loaded by Core Audio.
+#
+# Hosted runners only. The repository is public, and a runner of one's own
+# would execute whatever a stranger's pull request brings.
+name: macos
+
+on:
+  push:
+    branches: [main, claude/inspiring-carson-s2q1fz]
+    paths: &paths
+      - 'packages/**'
+      - 'external/doctest'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Every package's gate
+        run: scripts/gate.sh
+
+      - name: The choice of gates for a push
+        run: scripts/test-gate-select.sh
+
+      # The driver's gate leaves these out because they depend on the clock and
+      # on real sockets.
+      - name: Timing and network suites
+        if: ${{ !cancelled() }}
+        run: ctest --test-dir packages/aes67-macos-driver/build --output-on-failure -L 'timing|network' --no-tests=error
+
+      # The suites link the driver's sources. Only this shows that Core Audio
+      # accepts the bundle.
+      - name: Core Audio loads the driver
+        if: ${{ !cancelled() }}
+        run: |
+          sudo ditto packages/aes67-macos-driver/build/AES67Driver.driver \
+            /Library/Audio/Plug-Ins/HAL/AES67Driver.driver
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/AES67Driver.driver
+          sudo killall coreaudiod || true
+          for _ in $(seq 1 20); do
+            devices="$(system_profiler SPAudioDataType)"
+            case "$devices" in *"AES67 Device"*) echo "$devices"; exit 0 ;; esac
+            sleep 2
+          done
+          echo "$devices"
+          log show --last 2m --predicate 'process CONTAINS "coreaudiod" OR process CONTAINS "Driver-Service"' | grep -i aes67 | tail -40
+          echo "FAIL: Core Audio does not list the device" >&2
+          exit 1
+
+  analysis:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Where the gates look for both, and the version scripts/check-tidy.sh
+      # names.
+      - name: Dependencies
+        run: |
+          brew install cppcheck
+          python3 -m venv ~/.local/venvs/cpptools
+          ~/.local/venvs/cpptools/bin/pip install clang-tidy==21.1.6
+
+      - name: Gates, analysed
+        env:
+          AES67_ANALYSE: '1'
+        run: scripts/gate.sh aes67-macos-driver aes67-macos-controller aes67-macos-manager
+
+  tsan:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Race detector
+        run: packages/aes67-macos-driver/scripts/gate.sh --tsan
