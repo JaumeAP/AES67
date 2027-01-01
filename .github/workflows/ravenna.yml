@@ -72,7 +72,7 @@ jobs:
         run: |
           sudo ip link set lo multicast on
           cmake -S packages/aes67-macos-driver -B build-net -DBUILD_EXAMPLES=OFF
-          cmake --build build-net -j
+          cmake --build build-net -j"$(nproc)"
           ctest --test-dir build-net -R '^Portable\.' --output-on-failure --no-tests=error
 
       # The coverage-guided fuzzers, which the gates cannot build on the Mac
@@ -81,7 +81,7 @@ jobs:
         run: |
           cmake -S packages/aes67-ravenna -B build-fuzz -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=clang++ -DAES67_LIBFUZZER=ON -DAES67_SANITIZE=address,undefined
-          cmake --build build-fuzz -j
+          cmake --build build-fuzz -j"$(nproc)"
           build-fuzz/FuzzRavennaParsers -max_total_time=60 -max_len=4096 -print_final_stats=1
           # aes67-core is a subdirectory of this build, so its target lands
           # under that subdirectory's binary dir and not at the top. It was

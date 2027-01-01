@@ -55,7 +55,7 @@ jobs:
         run: cmake -S packages/aes67-linux-audio -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build -j"$(nproc)"
 
       # Linux gives lo no MULTICAST flag, so no group can be joined on it: see
       # linux-ptpd.yml.
@@ -81,7 +81,7 @@ jobs:
         run: |
           cmake -S packages/aes67-linux-audio -B build-tsan \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAES67_SANITIZE=thread
-          cmake --build build-tsan -j
+          cmake --build build-tsan -j"$(nproc)"
           # Its shadow memory does not fit under the address layout newer
           # kernels choose at random.
           sudo sysctl vm.mmap_rnd_bits=28
@@ -125,7 +125,7 @@ jobs:
         run: cmake -S packages/aes67-linux-audio -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build -j"$(nproc)"
 
       # The container has no loopback with multicast and no sound card.
       - name: Tests

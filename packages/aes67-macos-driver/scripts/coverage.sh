@@ -37,6 +37,7 @@ fi
 echo "==> Configure (coverage, no Manager app)"
 cmake -S . -B "$build_dir" \
   -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_OSX_ARCHITECTURES="$(uname -m)" \
   -DAES67_COVERAGE=ON \
   -DBUILD_TESTS=ON \
   -DBUILD_EXAMPLES=OFF \
@@ -72,10 +73,8 @@ echo "==> Report (project sources only)"
 binaries=$(find "$build_dir/Tests" -type f -perm +111 ! -name '*.dSYM' -maxdepth 1)
 objects=()
 for b in $binaries; do objects+=(-object "$b"); done
-# -arch is not optional here: the test binaries are universal (arm64 +
-# x86_64) and llvm-cov refuses to load one without being told which slice to
-# read. Use whatever this machine runs natively, which is the slice the tests
-# actually executed.
+# The architecture the binaries above were built for, which is this machine's.
+# A universal one, from a build tree older than that, needs it said.
 arch="$(uname -m)"
 
 xcrun llvm-cov report "${objects[@]}" \

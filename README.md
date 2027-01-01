@@ -70,7 +70,7 @@ git config core.hooksPath .githooks
 
 No job runs while the repository is private.
 `.github/workflows/macos.yml` runs every package's gate on a hosted Mac, with the
-static analysis, the sanitizers and the timing and network suites, and loads the
+static analysis, the sanitizers and the timing suites, and loads the
 driver into that machine's Core Audio. The other workflows are for what a Mac
 push does not check.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that

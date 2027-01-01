@@ -78,6 +78,19 @@ and stays allowed.
 When editing, clean up only the imports, variables and functions your own change
 left unused. Never pre-existing dead code, unless asked.
 
+### Where the work runs
+
+On the author's computer, builds and tests run there, with whatever it has.
+
+In an ephemeral environment (a cloud container, the iOS app), everything runs in
+the cloud: in the container, and on GitHub's hosted runners for what it cannot
+do, macOS included. Never on the author's computer: do not connect to it, ask to
+connect to it, or leave a check waiting for it. What no hosted machine can check,
+such as real audio hardware, is reported as not checked.
+
+The repository is public, so it has no self-hosted runner, and no workflow names
+one: a stranger's pull request would run on that machine.
+
 ### Verification and workflow
 
 Verification tests stay scoped to the change. Within an already-authorized

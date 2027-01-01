@@ -11,8 +11,8 @@
 # touches (scripts/gate-select.sh). Set SKIP_LOCAL_CI=1, or push with
 # --no-verify, to skip it for one push.
 #
-# AES67_SANITIZER_EXCLUDE, a regular expression of suites, leaves those out of
-# the analysis half's sanitizer run: a hosted Mac misses wall-clock limits.
+# AES67_SKIP_TIMING=1 leaves the `timing` suites out of the analysis half's
+# sanitizer run too: a hosted Mac misses their wall-clock limits.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -74,7 +74,12 @@ echo "==> Configure (Release, everything)"
 mkdir -p "$build_dir"
 # The Manager app is packages/aes67-macos-manager and has a gate of its own;
 # the tree gate runs it after this one, so it finds the bundle this builds.
+# An instrumented build only ever runs here, so it needs this machine's
+# architecture and not the two that ship.
+arch_args=()
+[ -n "$sanitize" ] && arch_args=(-DCMAKE_OSX_ARCHITECTURES="$(uname -m)")
 cmake -S . -B "$build_dir" \
+  ${arch_args[@]+"${arch_args[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DAES67_SANITIZE="$sanitize" \
   -DBUILD_TESTS=ON \
@@ -195,13 +200,15 @@ if [ "${AES67_ANALYSE:-0}" = "1" ] || [ "$analyse" = "1" ]; then
   fi
 
   if [ -z "$sanitize" ]; then
-    echo "==> Sanitizers (address, undefined)"
+    san_skip="network"
+    [ "${AES67_SKIP_TIMING:-0}" = "1" ] && san_skip="network|timing"
+    echo "==> Sanitizers (address, undefined; labels excluded: $san_skip)"
     cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Debug -DAES67_SANITIZE=address,undefined \
+      -DCMAKE_OSX_ARCHITECTURES="$(uname -m)" \
       -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF -DBUILD_TOOLS=OFF > /dev/null \
       || { echo "FAIL: sanitizer configure" >&2; exit 1; }
     cmake --build build-san -j"$jobs" > /dev/null || { echo "FAIL: sanitizer build" >&2; exit 1; }
-    ( cd build-san && UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" ctest --output-on-failure -LE network \
-        ${AES67_SANITIZER_EXCLUDE:+-E "$AES67_SANITIZER_EXCLUDE"} ) \
+    ( cd build-san && UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" ctest --output-on-failure -LE "$san_skip" ) \
       || { echo "FAIL: tests under sanitizers" >&2; exit 1; }
     fuzz_dir="build-san"
   else

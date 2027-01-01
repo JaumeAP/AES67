@@ -98,7 +98,7 @@ jobs:
             -DBoost_NO_WARN_NEW_VERSIONS=1 \
             -DENABLE_TESTS=OFF -DWITH_AVAHI=OFF -DFAKE_DRIVER=ON \
             -DWITH_STREAMER=OFF -DWITH_NMOS=OFF -DWITH_SYSTEMD=OFF
-          cmake --build external/aes67-linux-daemon/build -j
+          cmake --build external/aes67-linux-daemon/build -j"$(nproc)"
           test -x external/aes67-linux-daemon/build/aes67-daemon
 
       # Only the one target this job needs: every other Tools/Tests target
@@ -110,7 +110,7 @@ jobs:
         run: |
           cmake -S packages/aes67-macos-driver -B build \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF
-          cmake --build build --target AES67LiveDaemonInterop -j
+          cmake --build build --target AES67LiveDaemonInterop -j"$(nproc)"
 
       # Same trick as linux-ptpd.yml: a GitHub runner's lo carries no
       # MULTICAST flag by default, and SAP -- both this driver's and the

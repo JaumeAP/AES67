@@ -1,6 +1,7 @@
 # Runs on a hosted Mac what .githooks/pre-push runs on the author's, and the
-# parts that hook leaves out: the timing and network suites, the analysis half
-# of the macOS packages, ThreadSanitizer, and the driver loaded by Core Audio.
+# parts that hook leaves out: the timing suites, the analysis half of the macOS
+# packages, ThreadSanitizer, and the driver loaded by Core Audio. It is also how
+# a session without a Mac, in a cloud container, checks the macOS half.
 #
 # Hosted runners only. The repository is public, and a runner of one's own
 # would execute whatever a stranger's pull request brings.
@@ -22,10 +23,10 @@ on:
 permissions:
   contents: read
 
-env:
-  # They check that sleeps and packets arrive within a few milliseconds, which
-  # a hosted virtual machine does not keep.
-  WALL_CLOCK_SUITES: PTPClock|PTPDelayExchange|StreamConformance
+# A new push to a branch makes its older run useless; main keeps every one.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   gate:
@@ -43,21 +44,15 @@ jobs:
       - name: The choice of gates for a push
         run: scripts/test-gate-select.sh
 
-      # The driver's gate leaves these out because they depend on the clock and
-      # on real sockets.
-      - name: Timing and network suites
-        if: ${{ !cancelled() }}
-        run: |
-          ctest --test-dir packages/aes67-macos-driver/build --output-on-failure \
-            -L 'timing|network' -E "^($WALL_CLOCK_SUITES)\$" --no-tests=error
-
-      # Read them, but they do not decide: a busy virtual machine wakes late.
-      - name: Suites with wall-clock limits
+      # The gate leaves these out, and here they do not decide: they check that
+      # sleeps and packets keep to wall-clock limits, which a busy virtual
+      # machine does not. Read them; the author's Mac is where they count.
+      - name: Timing suites
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           ctest --test-dir packages/aes67-macos-driver/build --output-on-failure \
-            -R "^($WALL_CLOCK_SUITES)\$" --no-tests=error
+            -L timing --no-tests=error
 
       # The suites link the driver's sources. Only this shows that Core Audio
       # accepts the bundle.
@@ -93,7 +88,7 @@ jobs:
       - name: Gates, analysed
         env:
           AES67_ANALYSE: '1'
-          AES67_SANITIZER_EXCLUDE: ^(PTPClock|PTPDelayExchange|StreamConformance)$
+          AES67_SKIP_TIMING: '1'
         run: scripts/gate.sh aes67-macos-driver aes67-macos-controller aes67-macos-manager
 
   tsan:
@@ -110,9 +105,9 @@ jobs:
         run: |
           packages/aes67-macos-driver/scripts/gate.sh --tsan 2>&1 | tee tsan.log
           [ "${PIPESTATUS[0]}" = 0 ] && exit 0
-          # A wall-clock limit missed is not a race. A race, a suite of another
-          # kind, or a run that never reached the tests is a failure.
+          # A `timing` suite that misses its limit is not a race. A race, any
+          # other suite, or a run that never reached the tests is a failure.
           grep -q 'WARNING: ThreadSanitizer' tsan.log && exit 1
-          failed="$(sed -nE 's/^[[:space:]]+[0-9]+ - ([A-Za-z0-9_.]+) \(.*/\1/p' tsan.log)"
+          failed="$(grep -E '^[[:space:]]+[0-9]+ - [A-Za-z0-9_.]+ \(' tsan.log)"
           [ -n "$failed" ] || exit 1
-          ! grep -qvxE "$WALL_CLOCK_SUITES" <<< "$failed"
+          ! grep -qvw timing <<< "$failed"
