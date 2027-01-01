@@ -1,0 +1,113 @@
+# Runs on a hosted Mac what .githooks/pre-push runs on the author's, and the
+# parts that hook leaves out: the timing suites, the analysis half of the macOS
+# packages, ThreadSanitizer, and the driver loaded by Core Audio. It is also how
+# a session without a Mac, in a cloud container, checks the macOS half.
+#
+# Hosted runners only. The repository is public, and a runner of one's own
+# would execute whatever a stranger's pull request brings.
+name: macos
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'packages/**'
+      - 'external/doctest'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch makes its older run useless; main keeps every one.
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gate:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Every package's gate
+        run: scripts/gate.sh
+
+      - name: The choice of gates for a push
+        run: scripts/test-gate-select.sh
+
+      # The gate leaves these out, and here they do not decide: they check that
+      # sleeps and packets keep to wall-clock limits, which a busy virtual
+      # machine does not. Read them; the author's Mac is where they count.
+      - name: Timing suites
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          ctest --test-dir packages/aes67-macos-driver/build --output-on-failure \
+            -L timing --no-tests=error
+
+      # The suites link the driver's sources. Only this shows that Core Audio
+      # accepts the bundle.
+      - name: Core Audio loads the driver
+        if: ${{ !cancelled() }}
+        run: |
+          sudo ditto packages/aes67-macos-driver/build/AES67Driver.driver \
+            /Library/Audio/Plug-Ins/HAL/AES67Driver.driver
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/AES67Driver.driver
+          sudo killall coreaudiod || true
+          for _ in $(seq 1 20); do
+            devices="$(system_profiler SPAudioDataType)"
+            case "$devices" in *"AES67 Device"*) echo "$devices"; exit 0 ;; esac
+            sleep 2
+          done
+          echo "$devices"
+          log show --last 2m --predicate 'process CONTAINS "coreaudiod" OR process CONTAINS "Driver-Service"' | grep -i aes67 | tail -40
+          echo "FAIL: Core Audio does not list the device" >&2
+          exit 1
+
+  analysis:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: clang-tidy and cppcheck
+        run: scripts/setup-tools.sh
+
+      - name: Gates, analysed
+        env:
+          AES67_ANALYSE: '1'
+          AES67_SKIP_TIMING: '1'
+        run: scripts/gate.sh aes67-macos-driver aes67-macos-controller aes67-macos-manager
+
+  tsan:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Race detector
+        shell: bash {0}
+        run: |
+          packages/aes67-macos-driver/scripts/gate.sh --tsan 2>&1 | tee tsan.log
+          [ "${PIPESTATUS[0]}" = 0 ] && exit 0
+          # A `timing` suite that misses its limit is not a race. A race, any
+          # other suite, or a run that never reached the tests is a failure.
+          grep -q 'WARNING: ThreadSanitizer' tsan.log && exit 1
+          failed="$(grep -E '^[[:space:]]+[0-9]+ - [A-Za-z0-9_.]+ \(' tsan.log)"
+          [ -n "$failed" ] || exit 1
+          ! grep -qvw timing <<< "$failed"

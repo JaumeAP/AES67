@@ -1,0 +1,5 @@
+# What ThreadSanitizer is told not to report; scripts/gate.sh --tsan passes it.
+#
+# Two threads writing to std::cout. The standard allows it, and libc++ still
+# resets the stream's field width without a lock on every insertion.
+race:std::__1::__pad_and_output

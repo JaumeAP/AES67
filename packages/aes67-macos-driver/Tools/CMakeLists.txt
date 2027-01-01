@@ -50,7 +50,7 @@ target_include_directories(AES67InteropSim PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../Tests
 )
-target_link_libraries(AES67InteropSim PRIVATE aes67_net)
+target_link_libraries(AES67InteropSim PRIVATE aes67_net_portable)
 
 target_compile_features(AES67InteropSim PRIVATE cxx_std_17)
 
@@ -58,8 +58,12 @@ target_compile_features(AES67InteropSim PRIVATE cxx_std_17)
 # and SDP handling, in both directions, under every profile.
 add_executable(DanteInteropSim DanteInteropSim.cpp)
 target_include_directories(DanteInteropSim PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(DanteInteropSim PRIVATE aes67_net)
+target_link_libraries(DanteInteropSim PRIVATE aes67_net_portable)
 target_compile_features(DanteInteropSim PRIVATE cxx_std_17)
+
+# The gate runs both simulations on Linux too, so they are built there with
+# everything else, unlike the tools that link aes67_net.
+set_target_properties(AES67InteropSim DanteInteropSim PROPERTIES EXCLUDE_FROM_ALL OFF)
 
 # The impairment relay moved to Eines/packages/aoip-stress-lab on 2026-09-16,
 # as its `impair` subcommand: it forwards datagrams without reading them, so

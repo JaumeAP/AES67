@@ -25,9 +25,12 @@ func runSDPClockTests() {
           "clock-domain without a domain")
 
     // The cases the driver reads too.
-    let shared = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../../aes67-core/Tests/fixtures/sdp-clock-domain.txt")
-        .standardized
+    // swiftc is given relative paths, and so is #filePath: made absolute before
+    // climbing, because a relative URL may lose its leading "..".
+    let packages = URL(fileURLWithPath: #filePath).absoluteURL
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let shared = packages
+        .appendingPathComponent("aes67-core/Tests/fixtures/sdp-clock-domain.txt")
     let cases = ((try? String(contentsOf: shared, encoding: .utf8)) ?? "")
         .split(separator: "\n").filter { !$0.hasPrefix("#") }
     check(!cases.isEmpty, "the shared clock domain cases are read")

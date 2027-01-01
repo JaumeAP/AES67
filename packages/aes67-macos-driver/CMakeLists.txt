@@ -429,8 +429,8 @@ if(BUILD_TOOLS)
     if(APPLE)
         add_subdirectory(Tools)
     else()
-        # All but AES67LiveDaemonInterop link aes67_net, so here a tool is
-        # built when it is asked for by name.
+        # Most of them link aes67_net, so here a tool is built when it is
+        # asked for by name, the two simulations the gate runs excepted.
         add_subdirectory(Tools EXCLUDE_FROM_ALL)
     endif()
 endif()

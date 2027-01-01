@@ -38,6 +38,9 @@ scripts/gate.sh                    # the cheap half of every package: seconds
 AES67_ANALYSE=1 scripts/gate.sh    # plus clang-tidy, cppcheck, ASan/UBSan, fuzzing and coverage: many minutes
 ```
 
+The analysis needs clang-tidy and cppcheck, and fails where one is missing.
+`scripts/setup-tools.sh` installs both, once per machine.
+
 Each package's gate can be run on its own, from anywhere:
 
 ```bash
@@ -65,8 +68,11 @@ and does not travel with a repository:
 git config core.hooksPath .githooks
 ```
 
-The workflows are for what a Mac push does not check, and no job runs while the
-repository is private.
+No job runs while the repository is private.
+`.github/workflows/macos.yml` runs every package's gate on a hosted Mac, with the
+static analysis, the sanitizers and the timing suites, and loads the
+driver into that machine's Core Audio. The other workflows are for what a Mac
+push does not check.
 `.github/workflows/linux-ptpd.yml` compiles the Linux daemon, whose half that
 talks to the kernel does not build on a Mac at all, and packages it for the
 Pi. `.github/workflows/linux-audio.yml` does the same for the audio service,

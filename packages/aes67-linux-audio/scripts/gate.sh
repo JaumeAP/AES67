@@ -21,12 +21,14 @@ echo "==> Configure"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null || {
     echo "FAIL: configure" >&2; exit 1; }
 
+# A bare -j puts no limit on make, and it starts a compiler for every file.
+jobs="$(sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 echo "==> Build"
-cmake --build build -j > /dev/null || { echo "FAIL: build" >&2; exit 1; }
+cmake --build build -j"$jobs" > /dev/null || { echo "FAIL: build" >&2; exit 1; }
 
 echo "==> The resampler on its own, as other programs take it"
 cmake -S src/resampler -B build/resampler-alone -DCMAKE_BUILD_TYPE=Release > /dev/null \
-    && cmake --build build/resampler-alone -j > /dev/null || {
+    && cmake --build build/resampler-alone -j"$jobs" > /dev/null || {
     echo "FAIL: the resampler does not build alone" >&2; exit 1; }
 
 echo "==> Tests"
@@ -67,14 +69,14 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
       --suppress=normalCheckLevelMaxBranches \
       -I src -I src/resampler src/ || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
-    echo "SKIP: no cppcheck found"
+    echo "FAIL: no cppcheck found; scripts/setup-tools.sh at the root installs it" >&2; exit 1
   fi
 
   echo "==> Sanitizers (address, undefined)"
   cmake --fresh -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo \
       -DAES67_SANITIZE=address,undefined > /dev/null \
     || { echo "FAIL: sanitizer configure" >&2; exit 1; }
-  cmake --build build-san -j > /dev/null || { echo "FAIL: sanitizer build" >&2; exit 1; }
+  cmake --build build-san -j"$jobs" > /dev/null || { echo "FAIL: sanitizer build" >&2; exit 1; }
   UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
       ctest --test-dir build-san --output-on-failure -R '^Audiod\.' -LE "$skipped" \
     || { echo "FAIL: tests under sanitizers" >&2; exit 1; }

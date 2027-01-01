@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs, before a push, the gates of the packages it touches and of those built
 # from them, through scripts/gate.sh; scripts/gate-select.sh picks them.
-# The only check of the macOS half: GitHub Actions covers Linux only.
+# GitHub Actions runs them again on hosted machines: macos.yml and the Linux
+# workflows.
 #
 # Two speeds, on purpose. A push to a working branch gets the cheap half --
 # build and tests, seconds -- because that is where regressions show. A push to

@@ -47,7 +47,7 @@ jobs:
         run: cmake -S packages/aes67-linux-ptpd -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build -j"$(nproc)"
 
       - name: The daemon has to exist on Linux
         run: test -x build/aes67-ptpd
@@ -96,7 +96,7 @@ jobs:
         run: |
           cmake -S packages/aes67-linux-ptpd -B build-fuzz -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=clang++ -DAES67_LIBFUZZER=ON -DAES67_SANITIZE=address,undefined
-          cmake --build build-fuzz -j
+          cmake --build build-fuzz -j"$(nproc)"
           build-fuzz/FuzzPtpWire -max_total_time=60 -max_len=4096 -print_final_stats=1
 
   # The build that produces something to install, on a native arm64 runner --
@@ -126,7 +126,7 @@ jobs:
         run: cmake -S packages/aes67-linux-ptpd -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build -j"$(nproc)"
 
       # Everything but the live grandmaster test: this job exists to produce a
       # binary to install, it runs in a container with neither sudo nor

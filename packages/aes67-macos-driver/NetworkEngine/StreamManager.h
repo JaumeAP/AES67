@@ -474,7 +474,7 @@ private:
         ChannelMapping mapping;
         std::unique_ptr<RTPReceiver> receiver;
         std::unique_ptr<RTPTransmitter> transmitter;
-        StreamInfo info;
+        StreamInfo info{};
         bool isTransmit{false};
         /// The local UDP port a transmitter was bound to, 0 when the kernel
         /// chose one. Kept because it is not in the SDP and not derivable:

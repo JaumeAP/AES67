@@ -122,7 +122,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
       --suppress=normalCheckLevelMaxBranches \
       DriverManager.cpp DriverManager.h || { echo "FAIL: cppcheck" >&2; exit 1; }
   else
-    echo "SKIP: no cppcheck found"
+    echo "FAIL: no cppcheck found; scripts/setup-tools.sh at the root installs it" >&2; exit 1
   fi
 
   echo "==> swift-format lint"
@@ -130,7 +130,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
     xcrun swift-format lint --recursive Models Views Tests AES67ManagerApp.swift \
       || { echo "FAIL: swift-format" >&2; exit 1; }
   else
-    echo "SKIP: no swift-format in this toolchain"
+    echo "FAIL: no swift-format in this toolchain; it comes with Xcode 16 and later" >&2; exit 1
   fi
 
   echo "==> Sanitizers (address, undefined)"
@@ -156,7 +156,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
     -o build/ManagerAppTests-cov \
     "${HOST_TEST_SOURCES[@]}" \
     || { echo "FAIL: coverage build" >&2; exit 1; }
-  ( cd build && LLVM_PROFILE_FILE=coverage.profraw ./ManagerAppTests-cov > /dev/null ) \
+  LLVM_PROFILE_FILE=build/coverage.profraw ./build/ManagerAppTests-cov > /dev/null \
     || { echo "FAIL: tests under coverage" >&2; exit 1; }
   xcrun llvm-profdata merge -sparse build/coverage.profraw -o build/coverage.profdata \
     || { echo "FAIL: llvm-profdata" >&2; exit 1; }
