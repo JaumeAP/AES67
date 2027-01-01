@@ -139,7 +139,7 @@ There is a meaningful gap between "paths exercised with test tools" and "works w
 ## Known Limitations
 
 ### PTP — Code Written, Not Tested Against Real Hardware
-The PTP subsystem is the network synchronisation below.
+The PTP subsystem has two layers: `PTPClock`, which reads the locked time and the diagnostics, and the network synchronisation below.
 
 - **Network PTP synchronisation (tested against software grandmasters only):** `PTPSlave` implements IEEE 1588 slave-only mode — Sync/Follow_Up/Delay_Req/Delay_Resp message exchange, offset and path delay calculation, a least-squares line through the last eight offsets, and frequency drift estimation. It is locked once eight measurements in a row are within a millisecond of that line, however far the grandmaster's clock is, and a clock that is set takes the lock away until eight agree again (`PTPOffsetTracker`). It joins the 224.0.1.129 multicast group on ports 319/320 and moves no clock: `PTPDInterface` hands the offset to `PTPClock::getLockedTime`, which a sender's RTP timestamps are counted from. It has locked to `ptp4l`, but this code has **never been tested against a hardware PTP grandmaster**. While the PTP ports cannot be opened it runs on the local clock and tries again every five seconds, and so does an instance that may become grandmaster (`PTPArbitrator`). (An earlier note here said that needed root: it does not. On macOS 26.6.2 an unprivileged process binds UDP 319 and 320 without trouble — measured, along with 80 and 443.) Until verified with real hardware, multi-device synchronisation should not be relied upon.
 

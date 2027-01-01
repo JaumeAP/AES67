@@ -592,3 +592,5 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-driver/README.md`: line 16 still mentions the phase-locked loop.
 - `Docs/continuity-notes.md`: line 11 still mentions the phase-locked loop.
 - `packages/aes67-macos-driver/NetworkEngine/PTP/PTPDInterface.cpp`: the stub-mode text at lines 131 and 141 names the media clock recovery the removal deleted; only tests reach it.
+- `packages/aes67-macos-driver/README.md`: line 144 says `PTPDInterface` hands the offset to `PTPClock::getLockedTime`, which is a read accessor; `PTPClock` reads the offset that `PTPDInterface` holds, through `getLockedTime`.
+- `packages/aes67-macos-driver/CLAUDE.md`: line 104 says production uses `getLockedTime()`; production calls `getLockedTimeForDomain`, which calls it.
