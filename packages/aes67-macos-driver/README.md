@@ -139,9 +139,7 @@ There is a meaningful gap between "paths exercised with test tools" and "works w
 ## Known Limitations
 
 ### PTP — Code Written, Not Tested Against Real Hardware
-The PTP subsystem has two layers:
-
-- **Media clock recovery (implemented):** `PTPClock` correlates RTP timestamps with local time per AES67-2018 Section 8.2. A Phase-Locked Loop tracks clock drift between the remote source and local audio hardware, and the reference-point history is what a drift ratio would be calculated from. Nothing consumes that ratio: there is no resampler in the receive path, and `StreamManager::validateSampleRate` refuses a stream whose rate differs from the device's, which is what AES67 assumes anyway — every node locks its media clock to the same grandmaster, so the nominal rate is shared. Compensating the drift that is left, on a Mac whose hardware clock no grandmaster disciplines, is the part that is not written. In local-clock fallback mode this is sufficient for single-device operation — audio can flow through the driver using local timing.
+The PTP subsystem has two layers: `PTPClock`, which reads the locked time and the diagnostics, and the network synchronisation below.
 
 - **Network PTP synchronisation (tested against software grandmasters only):** `PTPSlave` implements IEEE 1588 slave-only mode — Sync/Follow_Up/Delay_Req/Delay_Resp message exchange, offset and path delay calculation, a least-squares line through the last eight offsets, and frequency drift estimation. It is locked once eight measurements in a row are within a millisecond of that line, however far the grandmaster's clock is, and a clock that is set takes the lock away until eight agree again (`PTPOffsetTracker`). It joins the 224.0.1.129 multicast group on ports 319/320 and moves no clock: `PTPDInterface` hands the offset to `PTPClock::getLockedTime`, which a sender's RTP timestamps are counted from. It has locked to `ptp4l`, but this code has **never been tested against a hardware PTP grandmaster**. While the PTP ports cannot be opened it runs on the local clock and tries again every five seconds, and so does an instance that may become grandmaster (`PTPArbitrator`). (An earlier note here said that needed root: it does not. On macOS 26.6.2 an unprivileged process binds UDP 319 and 320 without trouble — measured, along with 80 and 443.) Until verified with real hardware, multi-device synchronisation should not be relied upon.
 
@@ -181,9 +179,8 @@ AES67Driver/
 │   │   ├── RTPTransmitter   # Packet encode + send
 │   │   └── LockFreeCircularJitterBuffer
 │   ├── PTP/
-│   │   ├── PTPClock         # Media clock recovery (AES67 Section 8.2)
+│   │   ├── PTPClock         # Per-domain PTP clock: locked time and diagnostics
 │   │   ├── PTPSlave         # IEEE 1588 slave-only (software grandmasters only)
-│   │   ├── PhaseLockedLoop  # Audio clock drift tracking
 │   │   ├── PTPDInterface    # PTP interface (stub fallback available)
 │   │   └── StreamClocks     # Which clocks run, and which streams wait for one
 │   ├── StreamManager        # RX/TX stream lifecycle, IO-gated start/stop
@@ -223,7 +220,6 @@ These describe what the code is written to target, not what has been verified wi
 | Multicast Binding | Interface-specific via IP_MULTICAST_IF | **Verified working on multi-NIC** |
 | IO Lifecycle | RTP threads start/stop with Core Audio IO | Implemented, verified in DAW |
 | RT-Safe Boundary | Compile-time separation of RT/non-RT paths | Implemented |
-| Media Clock Recovery | RTP↔time correlation, PLL, drift tracking | Implemented, uses local clock fallback |
 | PTP Network Sync | IEEE 1588 slave-only (PTPSlave) | Has locked to `ptp4l`, never tested against a hardware PTP grandmaster |
 | Stream Persistence | JSON config in /Library/Application Support/ | Implemented, survives reboot |
 | Interface Config | Name ("en0"), IP, or auto-detect | **Implemented** |

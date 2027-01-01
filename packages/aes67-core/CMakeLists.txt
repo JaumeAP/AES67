@@ -59,7 +59,6 @@ add_library(aes67_core
     NetworkEngine/NMOSSettings.cpp
     NetworkEngine/PTP/PTPMasterSettings.cpp
     NetworkEngine/PTP/PTPSettingsMapping.cpp
-    NetworkEngine/PTP/PhaseLockedLoop.cpp
     NetworkEngine/PTP/CustomSys.cpp
 )
 
@@ -126,7 +125,7 @@ if(AES67_CORE_TESTS)
     # support/ headers shared with the packages that consume this one.
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/Tests)
 
-    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer DiscardTogether RingsInStep SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp PhaseLockedLoop DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig TextStore UnloadedStreams SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable PTPOffsetTracker PTPLockedOffset PTPLockedOffsetTiming PTPExchangeState PTPPathDelayFilter PTPPeerDelayExchange RTCPReceiverTable JsonText DebugLog SDPTiming)
+    foreach(suite SDPParser SDPStandards NonBlockingLogger Types RTPHeader PacketBudget PacketPacer DiscardTogether RingsInStep SequenceTracker PlayoutCursor PlayoutTiming SourceFilter MediaClock SenderTimestamp DoPDecoder AmplifierUnit ChannelMapper DeviceChannelSettings DiscoverySettings NetworkErrorHandler NMOSSettings PTPMasterSettings PTPSettingsMapping LockFreeJitterBuffer StreamConfig TextStore UnloadedStreams SinkFollow InteropSDP RingBuffer RingBufferTiming PTPPeerTable PTPProtocolTypes PTPForeignMasterTable PTPOffsetTracker PTPLockedOffset PTPLockedOffsetTiming PTPExchangeState PTPPathDelayFilter PTPPeerDelayExchange RTCPReceiverTable JsonText DebugLog SDPTiming)
         set(extra_sources "")
         if(suite STREQUAL "StreamConfig")
             set(extra_sources ${AES67_SEAM_STUB})

@@ -412,10 +412,6 @@ the doubt to end before its first packet.
 
 ### Review of the PTP-on-by-default branch, left for later
 
-- `PTPClockManager::recordMediaClockReference` (`PTPClock.h`, `PTPClock.cpp`)
-  has no caller in `packages/`. It was dead before the role went into it; the
-  role parameter is the only thing the branch added. Delete it with the dead
-  path it serves, or give it a caller.
 - A profile switched to ForcedSlave in a running driver does not re-apply the
   role to a clock that already runs, so the clock stays master-capable until
   Core Audio restarts. The Manager discloses this. Stop or re-apply the clocks
@@ -533,8 +529,6 @@ changes, and a reference that does nothing in place of a null pointer.
   daemon has measured since. `PTPMaster::start` has a copy of how the slave says
   it once (`startFailed_`, and a stream that writes nowhere): let
   `PTPSlaveSockets::open` and `PTPMaster::createSockets` give the reason back, and one shared helper log it.
-- `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
-  production, and does not lock to a clock seconds away: remove it.
 - The driver's `Tests/CMakeLists.txt` declares every target by hand, in about a
   thousand lines. A function, as `Tests/portable/CMakeLists.txt` has, would do.
 - `PTPForeignMasterTable::record` tests the same condition twice in a row, and
@@ -592,3 +586,11 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the existence test is an inline Darwin `stat()` with a global `errno` read, while the other existence checks of the manager use `FileManager.default.fileExists`; a private static helper with the reason in its doc comment would hold it.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the presence test counts `ENOTDIR` as present, while the driver (`PTPMasterSettings.cpp`, `std::filesystem::exists`) counts it as missing; the test should also exclude `ENOTDIR`.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: presence is checked by `stat()` and then the file is read again by `FileManager.default.contents`, as two accesses, and the failure branch rebuilds the state in a nested if/else; reading the data first and checking presence only when it is nil would make one path.
+- `README.md`: line 12 still mentions the phase-locked loop and media clock recovery, which the removal of that code left behind.
+- `NOTICE`: line 17 still mentions the phase-locked loop.
+- `packages/aes67-core/README.md`: line 5 still mentions the phase-locked loop.
+- `packages/aes67-macos-driver/README.md`: line 16 still mentions the phase-locked loop.
+- `Docs/continuity-notes.md`: line 11 still mentions the phase-locked loop.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/PTPDInterface.cpp`: the stub-mode text at lines 131 and 141 names the media clock recovery the removal deleted; only tests reach it.
+- `packages/aes67-macos-driver/README.md`: line 144 says `PTPDInterface` hands the offset to `PTPClock::getLockedTime`, which is a read accessor; `PTPClock` reads the offset that `PTPDInterface` holds, through `getLockedTime`.
+- `packages/aes67-macos-driver/CLAUDE.md`: line 104 says production uses `getLockedTime()`; production calls `getLockedTimeForDomain`, which calls it.
