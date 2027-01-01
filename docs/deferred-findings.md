@@ -586,3 +586,9 @@ a channel limit or a socket failure does.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the existence test is an inline Darwin `stat()` with a global `errno` read, while the other existence checks of the manager use `FileManager.default.fileExists`; a private static helper with the reason in its doc comment would hold it.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: the presence test counts `ENOTDIR` as present, while the driver (`PTPMasterSettings.cpp`, `std::filesystem::exists`) counts it as missing; the test should also exclude `ENOTDIR`.
 - `packages/aes67-macos-manager/Models/DriverManager+PTP.swift`: presence is checked by `stat()` and then the file is read again by `FileManager.default.contents`, as two accesses, and the failure branch rebuilds the state in a nested if/else; reading the data first and checking presence only when it is nil would make one path.
+- `README.md`: line 12 still mentions the phase-locked loop and media clock recovery, which the removal of that code left behind.
+- `NOTICE`: line 17 still mentions the phase-locked loop.
+- `packages/aes67-core/README.md`: line 5 still mentions the phase-locked loop.
+- `packages/aes67-macos-driver/README.md`: line 16 still mentions the phase-locked loop.
+- `Docs/continuity-notes.md`: line 11 still mentions the phase-locked loop.
+- `packages/aes67-macos-driver/NetworkEngine/PTP/PTPDInterface.cpp`: the stub-mode text at lines 131 and 141 names the media clock recovery the removal deleted; only tests reach it.

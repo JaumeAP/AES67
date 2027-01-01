@@ -101,7 +101,8 @@ Audio channel buffers (`DeviceChannelBuffers = std::array<SPSCRingBuffer<float>,
 
 #### PTP has two independent layers — don't conflate them
 
-- **`PTPClock`** (one per PTP domain): production uses `getLockedTime()`, the network's time while there is a lock, which a sender's RTP timestamps are counted from, and `getDiagnostics()`, which says whether there is one.- **`PTPSlave`** (network IEEE 1588 slave-only sync): full Sync/Follow_Up/Delay_Req/Delay_Resp exchange on 224.0.1.129:319/320. It moves no clock: it measures the offset, and `PTPDInterface` hands that to `PTPClock`. It locks once eight measurements in a row agree. It has locked to `ptp4l` but **never to a hardware grandmaster**. It needs no root on macOS; while its ports cannot be opened the driver goes on with the local clock and tries again every five seconds.
+- **`PTPClock`** (one per PTP domain): production uses `getLockedTime()`, the network's time while there is a lock, which a sender's RTP timestamps are counted from, and `getDiagnostics()`, which says whether there is one.
+- **`PTPSlave`** (network IEEE 1588 slave-only sync): full Sync/Follow_Up/Delay_Req/Delay_Resp exchange on 224.0.1.129:319/320. It moves no clock: it measures the offset, and `PTPDInterface` hands that to `PTPClock`. It locks once eight measurements in a row agree. It has locked to `ptp4l` but **never to a hardware grandmaster**. It needs no root on macOS; while its ports cannot be opened the driver goes on with the local clock and tries again every five seconds.
 
 #### One implementation per job
 
