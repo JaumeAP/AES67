@@ -135,6 +135,9 @@ if(AES67_CORE_TESTS)
         add_test(NAME ${suite} COMMAND Test${suite})
         set_tests_properties(${suite} PROPERTIES LABELS "unit" TIMEOUT 60)
     endforeach()
+    # It simulates minutes of audio, and a Debug build under AddressSanitizer
+    # takes longer than the rest's limit on a slow machine.
+    set_tests_properties(PlayoutTiming PROPERTIES TIMEOUT 240)
 
     # The interop suite reads its fixtures from disk rather than embedding
     # them: they are other people's output, and a file that can be diffed

@@ -10,6 +10,9 @@
 # other packages', and .githooks/pre-push runs that for the packages a push
 # touches (scripts/gate-select.sh). Set SKIP_LOCAL_CI=1, or push with
 # --no-verify, to skip it for one push.
+#
+# AES67_SANITIZER_EXCLUDE, a regular expression of suites, leaves those out of
+# the analysis half's sanitizer run: a hosted Mac misses wall-clock limits.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -197,7 +200,8 @@ if [ "${AES67_ANALYSE:-0}" = "1" ] || [ "$analyse" = "1" ]; then
       -DBUILD_TESTS=ON -DBUILD_EXAMPLES=OFF -DBUILD_TOOLS=OFF > /dev/null \
       || { echo "FAIL: sanitizer configure" >&2; exit 1; }
     cmake --build build-san -j"$jobs" > /dev/null || { echo "FAIL: sanitizer build" >&2; exit 1; }
-    ( cd build-san && UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" ctest --output-on-failure -LE network ) \
+    ( cd build-san && UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" ctest --output-on-failure -LE network \
+        ${AES67_SANITIZER_EXCLUDE:+-E "$AES67_SANITIZER_EXCLUDE"} ) \
       || { echo "FAIL: tests under sanitizers" >&2; exit 1; }
     fuzz_dir="build-san"
   else

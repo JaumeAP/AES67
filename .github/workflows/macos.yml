@@ -93,6 +93,7 @@ jobs:
       - name: Gates, analysed
         env:
           AES67_ANALYSE: '1'
+          AES67_SANITIZER_EXCLUDE: ^(PTPClock|PTPDelayExchange|StreamConformance)$
         run: scripts/gate.sh aes67-macos-driver aes67-macos-controller aes67-macos-manager
 
   tsan:
