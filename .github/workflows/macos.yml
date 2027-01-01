@@ -9,7 +9,7 @@ name: macos
 
 on:
   push:
-    branches: [main, claude/inspiring-carson-s2q1fz]
+    branches: [main]
     paths: &paths
       - 'packages/**'
       - 'external/doctest'
