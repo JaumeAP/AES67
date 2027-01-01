@@ -43,6 +43,7 @@ for arg in "$@"; do
       # `ctest -L timing`, which is where the concurrent cases live.
       build_dir="build-tsan"
       sanitize="thread"
+      export TSAN_OPTIONS="suppressions=$repo_root/Tests/tsan.supp${TSAN_OPTIONS:+:$TSAN_OPTIONS}"
       ;;
   esac
 done
