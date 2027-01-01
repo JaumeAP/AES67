@@ -156,7 +156,7 @@ if [ "${AES67_ANALYSE:-0}" = "1" ]; then
     -o build/ManagerAppTests-cov \
     "${HOST_TEST_SOURCES[@]}" \
     || { echo "FAIL: coverage build" >&2; exit 1; }
-  ( cd build && LLVM_PROFILE_FILE=coverage.profraw ./ManagerAppTests-cov > /dev/null ) \
+  LLVM_PROFILE_FILE=build/coverage.profraw ./build/ManagerAppTests-cov > /dev/null \
     || { echo "FAIL: tests under coverage" >&2; exit 1; }
   xcrun llvm-profdata merge -sparse build/coverage.profraw -o build/coverage.profdata \
     || { echo "FAIL: llvm-profdata" >&2; exit 1; }
