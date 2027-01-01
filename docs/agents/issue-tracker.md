@@ -14,6 +14,14 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+Claude Code sessions cannot use `gh issue` or `gh pr`: they need GraphQL, which is refused there. Use the REST API instead:
+
+- **Create**: `gh api repos/<owner>/<repo>/issues -f title='...' -f body='...'`
+- **Read**: `gh api repos/<owner>/<repo>/issues/<number>`
+- **List open**: `gh api 'repos/<owner>/<repo>/issues?state=open'`
+- **Comment**: `gh api repos/<owner>/<repo>/issues/<number>/comments -f body='...'`
+- **Close**: `gh api -X PATCH repos/<owner>/<repo>/issues/<number> -f state=closed`
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

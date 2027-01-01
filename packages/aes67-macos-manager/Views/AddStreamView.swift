@@ -26,9 +26,11 @@ struct SampleRateMismatchAlert: View {
                 .font(.headline)
 
             // Description
-            Text("The stream uses **\(formatRate(Double(streamRate)))** but the device is set to **\(formatRate(deviceRate))**.")
-                .multilineTextAlignment(.center)
-                .foregroundColor(.secondary)
+            Text(
+                "The stream uses **\(formatRate(Double(streamRate)))** but the device is set to **\(formatRate(deviceRate))**."
+            )
+            .multilineTextAlignment(.center)
+            .foregroundColor(.secondary)
 
             // Additional info
             Text("Streams must match the device sample rate for proper audio playback.")
@@ -117,8 +119,10 @@ private struct SampleRateQuestion: ViewModifier {
 }
 
 extension View {
-    func sampleRateQuestion(_ pending: Binding<ParsedSDPInfo?>,
-                            add: @escaping (ParsedSDPInfo) -> Void) -> some View {
+    func sampleRateQuestion(
+        _ pending: Binding<ParsedSDPInfo?>,
+        add: @escaping (ParsedSDPInfo) -> Void
+    ) -> some View {
         modifier(SampleRateQuestion(pending: pending, add: add))
     }
 }
@@ -232,10 +236,12 @@ struct AddStreamView: View {
                             // the driver anyway, so offering it here would
                             // just be a longer route to the same rejection.
                             Picker("", selection: $sampleRate) {
-                                ForEach(sampleRates.filter {
-                                    driverManager.activeCompatibilityProfile
-                                        .allowedSampleRates.contains($0)
-                                }, id: \.self) { rate in
+                                ForEach(
+                                    sampleRates.filter {
+                                        driverManager.activeCompatibilityProfile
+                                            .allowedSampleRates.contains($0)
+                                    }, id: \.self
+                                ) { rate in
                                     HStack {
                                         Text("\(rate) Hz")
                                         if rate != Int(driverManager.currentDeviceSampleRate) {
@@ -259,9 +265,11 @@ struct AddStreamView: View {
                                     Text("Sample rate differs from device")
                                         .font(.caption)
                                         .foregroundColor(.orange)
-                                    Text("Device is set to \(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))")
-                                        .font(.caption2)
-                                        .foregroundColor(.secondary)
+                                    Text(
+                                        "Device is set to \(DriverManager.formatSampleRate(driverManager.currentDeviceSampleRate))"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
                                 }
                             }
                             .padding(.vertical, 4)
@@ -291,11 +299,13 @@ struct AddStreamView: View {
                             // CP850, CP950/CP950A, DAC3202, DMA). See
                             // DriverManager's CompatibilityProfileOption.
                             if driverManager.activeCompatibilityProfile.domainIsFixed {
-                                Text("\(driverManager.activeCompatibilityProfile.fixedDomain) (fixed by \(driverManager.activeCompatibilityProfile.name))")
-                                    .foregroundColor(.secondary)
-                                    .onAppear {
-                                        ptpDomain = driverManager.activeCompatibilityProfile.fixedDomain
-                                    }
+                                Text(
+                                    "\(driverManager.activeCompatibilityProfile.fixedDomain) (fixed by \(driverManager.activeCompatibilityProfile.name))"
+                                )
+                                .foregroundColor(.secondary)
+                                .onAppear {
+                                    ptpDomain = driverManager.activeCompatibilityProfile.fixedDomain
+                                }
                             } else {
                                 // Pre-filled with the profile's factory
                                 // default (e.g. 109 for the Dolby Atmos
@@ -420,13 +430,9 @@ struct AddStreamView: View {
     }
 
     private var isValid: Bool {
-        !streamName.isEmpty &&
-        !multicastIP.isEmpty &&
-        !port.isEmpty &&
-        multicastIPError == nil &&
-        portError == nil &&
-        driverManager.totalChannelsUsed + numChannels <= 128 &&
-        driverManager.activeCompatibilityProfile.direction != .transmitOnly
+        !streamName.isEmpty && !multicastIP.isEmpty && !port.isEmpty && multicastIPError == nil && portError == nil
+            && driverManager.totalChannelsUsed + numChannels <= 128
+            && driverManager.activeCompatibilityProfile.direction != .transmitOnly
     }
 
     private var validationFailureReason: String? {

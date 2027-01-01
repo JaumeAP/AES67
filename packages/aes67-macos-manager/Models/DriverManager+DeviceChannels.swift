@@ -66,7 +66,8 @@ extension DriverManager {
 
     func loadDeviceChannelSettings() {
         guard let data = FileManager.default.contents(atPath: Self.deviceChannelsConfigPath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
             rxChannelCount = 128
             rxAuxChannelEnabled = false
             txChannelCount = 128
@@ -97,8 +98,9 @@ extension DriverManager {
             "txChannelCount": txChannelCount,
             "txAuxChannelEnabled": txAuxChannelEnabled,
         ]
-        writeConfigWithPrivileges(obj, to: Self.deviceChannelsConfigPath,
-                                  failureTitle: "Save Failed",
-                                  failureVerb: "save the channel count setting")
+        writeConfigWithPrivileges(
+            obj, to: Self.deviceChannelsConfigPath,
+            failureTitle: "Save Failed",
+            failureVerb: "save the channel count setting")
     }
 }

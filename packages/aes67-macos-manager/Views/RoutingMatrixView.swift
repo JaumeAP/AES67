@@ -46,9 +46,12 @@ struct RoutingMatrixView: View {
         .frame(minWidth: 800, minHeight: 500)
         .onAppear { controller.start() }
         .onDisappear { controller.stop() }
-        .alert("Connection refused", isPresented: Binding(
-            get: { controller.lastError != nil },
-            set: { if !$0 { controller.lastError = nil } })) {
+        .alert(
+            "Connection refused",
+            isPresented: Binding(
+                get: { controller.lastError != nil },
+                set: { if !$0 { controller.lastError = nil } })
+        ) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(controller.lastError ?? "")
@@ -73,8 +76,10 @@ struct RoutingMatrixView: View {
         VStack(spacing: 8) {
             Image(systemName: "point.3.connected.trianglepath.dotted").font(.largeTitle).foregroundColor(.secondary)
             Text("No NMOS nodes found yet").font(.headline)
-            Text("Nodes announce themselves as _nmos-node._tcp over Bonjour. This Mac appears here once its driver is active.")
-                .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
+            Text(
+                "Nodes announce themselves as _nmos-node._tcp over Bonjour. This Mac appears here once its driver is active."
+            )
+            .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
@@ -172,9 +177,10 @@ struct RoutingMatrixView: View {
         let pending = controller.inFlight.contains(row.id)
         return Button {
             guard !pending, row.writable, row.reachable else { return }
-            controller.listen(receiver: row.receiver,
-                              at: source.multicastAddress, port: source.port,
-                              label: source.label)
+            controller.listen(
+                receiver: row.receiver,
+                at: source.multicastAddress, port: source.port,
+                label: source.label)
         } label: {
             ZStack {
                 Rectangle()
@@ -192,9 +198,10 @@ struct RoutingMatrixView: View {
         }
         .buttonStyle(.plain)
         .disabled(!row.writable || !row.reachable)
-        .help(row.writable
-              ? "Point \(row.label) at \(source.label): \(source.multicastAddress):\(source.port). That device answers nothing, so this end holds the connection — and can be pointed elsewhere later."
-              : "\(row.label) is read-only: its node serves no connection API.")
+        .help(
+            row.writable
+                ? "Point \(row.label) at \(source.label): \(source.multicastAddress):\(source.port). That device answers nothing, so this end holds the connection — and can be pointed elsewhere later."
+                : "\(row.label) is read-only: its node serves no connection API.")
     }
 
     private func fixedSinkHeader(_ sink: FixedSink) -> some View {
@@ -249,8 +256,9 @@ struct RoutingMatrixView: View {
                 // Moving the feed: the sender that had it is stopped first and
                 // the move waits for that, because two senders on one
                 // destination is a collision and not a route.
-                controller.move(from: feeding, to: column.sender,
-                                destination: sink.multicastAddress, port: sink.port)
+                controller.move(
+                    from: feeding, to: column.sender,
+                    destination: sink.multicastAddress, port: sink.port)
             }
         } label: {
             ZStack {
@@ -288,16 +296,22 @@ struct RoutingMatrixView: View {
                 .foregroundColor(.secondary)
         }
         .frame(width: cellSize, height: cellSize)
-        .help("\(source.label) and \(sink.label) both answer nothing: neither end can be told where to send or where to listen, so this pairing is set on the units and read only here.")
+        .help(
+            "\(source.label) and \(sink.label) both answer nothing: neither end can be told where to send or where to listen, so this pairing is set on the units and read only here."
+        )
     }
 
-    private func helpText(sink: FixedSink, column: RoutingMatrix.Column,
-                          feeding: NmosSender?, isThisSender: Bool) -> String {
+    private func helpText(
+        sink: FixedSink, column: RoutingMatrix.Column,
+        feeding: NmosSender?, isThisSender: Bool
+    ) -> String {
         if isThisSender {
-            return "\(column.label) feeds \(sink.label) at \(sink.multicastAddress):\(sink.port). Click to stop it; click another sender to move the feed."
+            return
+                "\(column.label) feeds \(sink.label) at \(sink.multicastAddress):\(sink.port). Click to stop it; click another sender to move the feed."
         }
         if let feeding {
-            return "\(sink.label) is fed by \(feeding.label). Clicking here moves the feed to \(column.label): one sender per destination, because two on one address is a collision."
+            return
+                "\(sink.label) is fed by \(feeding.label). Clicking here moves the feed to \(column.label): one sender per destination, because two on one address is a collision."
         }
         return "Send \(column.label) to \(sink.label) at \(sink.multicastAddress):\(sink.port)"
     }
@@ -330,15 +344,18 @@ struct RoutingMatrixView: View {
         .buttonStyle(.plain)
         .frame(width: cellSize, height: cellSize)
         .disabled(state == .unavailable || pending)
-        .help(state == .on
-              ? "Disconnect \(row.label) from \(column.label)"
-              : "Connect \(row.label) to \(column.label)")
+        .help(
+            state == .on
+                ? "Disconnect \(row.label) from \(column.label)"
+                : "Connect \(row.label) to \(column.label)")
     }
 
     private var footer: some View {
         HStack {
-            Text("\(controller.nodes.count) node\(controller.nodes.count == 1 ? "" : "s"), \(controller.matrix.columns.count) sender\(controller.matrix.columns.count == 1 ? "" : "s"), \(controller.matrix.rows.count) receiver\(controller.matrix.rows.count == 1 ? "" : "s")")
-                .font(.caption).foregroundColor(.secondary)
+            Text(
+                "\(controller.nodes.count) node\(controller.nodes.count == 1 ? "" : "s"), \(controller.matrix.columns.count) sender\(controller.matrix.columns.count == 1 ? "" : "s"), \(controller.matrix.rows.count) receiver\(controller.matrix.rows.count == 1 ? "" : "s")"
+            )
+            .font(.caption).foregroundColor(.secondary)
             Spacer()
             if let error = controller.lastError {
                 Text(error).font(.caption).foregroundColor(.red).lineLimit(1)

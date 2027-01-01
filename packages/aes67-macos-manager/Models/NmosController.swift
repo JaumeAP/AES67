@@ -101,8 +101,9 @@ final class NmosController: NSObject, ObservableObject {
                 for (name, endpoint) in targets {
                     let previous = known.first { $0.host == endpoint.host && $0.port == endpoint.port }
                     group.addTask {
-                        await self.readNode(name: name, host: endpoint.host, port: endpoint.port,
-                                            previous: previous)
+                        await self.readNode(
+                            name: name, host: endpoint.host, port: endpoint.port,
+                            previous: previous)
                     }
                 }
                 var nodes: [NmosNode] = []
@@ -125,9 +126,10 @@ final class NmosController: NSObject, ObservableObject {
 
     func connect(receiver: NmosReceiver, to sender: NmosSender) {
         guard let receiverNode = nodes.first(where: { $0.id == receiver.nodeId }),
-              let senderNode = nodes.first(where: { $0.id == sender.nodeId }),
-              let receiverRoot = receiverNode.connectionRoot,
-              let senderRoot = senderNode.connectionRoot else {
+            let senderNode = nodes.first(where: { $0.id == sender.nodeId }),
+            let receiverRoot = receiverNode.connectionRoot,
+            let senderRoot = senderNode.connectionRoot
+        else {
             lastError = "That receiver or sender is on a node without a connection API."
             return
         }
@@ -136,9 +138,11 @@ final class NmosController: NSObject, ObservableObject {
             guard let self else { return }
             defer { self.inFlight.remove(receiver.id) }
             do {
-                let sdp = try await self.getText(senderRoot.appendingPathComponent("single/senders/\(sender.id)/transportfile"))
-                try await self.patch(receiverRoot.appendingPathComponent("single/receivers/\(receiver.id)/staged"),
-                                     body: NmosPatch.connect(senderId: sender.id, sdp: sdp))
+                let sdp = try await self.getText(
+                    senderRoot.appendingPathComponent("single/senders/\(sender.id)/transportfile"))
+                try await self.patch(
+                    receiverRoot.appendingPathComponent("single/receivers/\(receiver.id)/staged"),
+                    body: NmosPatch.connect(senderId: sender.id, sdp: sdp))
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -166,8 +170,10 @@ final class NmosController: NSObject, ObservableObject {
     /// Sets one crosspoint on a node's channel map, or mutes it when `input`
     /// is nil. Immediate, like every other write here: a staged activation
     /// nobody triggers is a routing change that silently did not happen.
-    func setCrosspoint(on node: NmosNode, output: String, outputChannel: Int,
-                       input: String?, inputChannel: Int?) async {
+    func setCrosspoint(
+        on node: NmosNode, output: String, outputChannel: Int,
+        input: String?, inputChannel: Int?
+    ) async {
         guard let root = node.channelMappingRoot else {
             lastError = "\(node.label) maps no channels: it has no IS-08 control."
             return
@@ -177,9 +183,11 @@ final class NmosController: NSObject, ObservableObject {
             // an activation resource rather than by patching the map itself.
             // The answer is the activation that was made, keyed by the id it
             // was given, and the map itself is read back from map/active.
-            try await post(root.appendingPathComponent("map/activations"),
-                           body: NmosPatch.mapChannel(output: output, outputChannel: outputChannel,
-                                                      input: input, inputChannel: inputChannel))
+            try await post(
+                root.appendingPathComponent("map/activations"),
+                body: NmosPatch.mapChannel(
+                    output: output, outputChannel: outputChannel,
+                    input: input, inputChannel: inputChannel))
         } catch {
             lastError = error.localizedDescription
         }
@@ -198,8 +206,10 @@ final class NmosController: NSObject, ObservableObject {
     /// Two PATCHes from two detached tasks race, and the one that loses can be
     /// the stop -- which leaves both senders on one address, the collision the
     /// ordering exists to avoid.
-    func move(from previous: NmosSender?, to sender: NmosSender,
-              destination multicastAddress: String, port: Int) {
+    func move(
+        from previous: NmosSender?, to sender: NmosSender,
+        destination multicastAddress: String, port: Int
+    ) {
         Task { [weak self] in
             guard let self else { return }
             if let previous {
@@ -212,7 +222,8 @@ final class NmosController: NSObject, ObservableObject {
 
     func send(sender: NmosSender, to multicastAddress: String, port: Int) {
         guard let node = nodes.first(where: { $0.id == sender.nodeId }),
-              let root = node.connectionRoot else {
+            let root = node.connectionRoot
+        else {
             lastError = "That sender is on a node without a connection API."
             return
         }
@@ -221,9 +232,11 @@ final class NmosController: NSObject, ObservableObject {
             guard let self else { return }
             defer { self.inFlight.remove(sender.id) }
             do {
-                try await self.patch(root.appendingPathComponent("single/senders/\(sender.id)/staged"),
-                                     body: NmosPatch.sendTo(multicastAddress: multicastAddress,
-                                                            port: port))
+                try await self.patch(
+                    root.appendingPathComponent("single/senders/\(sender.id)/staged"),
+                    body: NmosPatch.sendTo(
+                        multicastAddress: multicastAddress,
+                        port: port))
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -235,7 +248,8 @@ final class NmosController: NSObject, ObservableObject {
     /// a feed into gear that cannot be told anything.
     func stop(sender: NmosSender) {
         guard let node = nodes.first(where: { $0.id == sender.nodeId }),
-              let root = node.connectionRoot else {
+            let root = node.connectionRoot
+        else {
             lastError = "That sender is on a node without a connection API."
             return
         }
@@ -244,8 +258,9 @@ final class NmosController: NSObject, ObservableObject {
             guard let self else { return }
             defer { self.inFlight.remove(sender.id) }
             do {
-                try await self.patch(root.appendingPathComponent("single/senders/\(sender.id)/staged"),
-                                     body: NmosPatch.stopSending())
+                try await self.patch(
+                    root.appendingPathComponent("single/senders/\(sender.id)/staged"),
+                    body: NmosPatch.stopSending())
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -259,7 +274,8 @@ final class NmosController: NSObject, ObservableObject {
     /// says, since the device itself serves none.
     func listen(receiver: NmosReceiver, at multicastAddress: String, port: Int, label: String) {
         guard let node = nodes.first(where: { $0.id == receiver.nodeId }),
-              let root = node.connectionRoot else {
+            let root = node.connectionRoot
+        else {
             lastError = "That receiver is on a node without a connection API."
             return
         }
@@ -270,8 +286,9 @@ final class NmosController: NSObject, ObservableObject {
             do {
                 try await self.patch(
                     root.appendingPathComponent("single/receivers/\(receiver.id)/staged"),
-                    body: NmosPatch.listenAt(multicastAddress: multicastAddress, port: port,
-                                             label: label))
+                    body: NmosPatch.listenAt(
+                        multicastAddress: multicastAddress, port: port,
+                        label: label))
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -281,12 +298,14 @@ final class NmosController: NSObject, ObservableObject {
 
     private func stopSending(_ sender: NmosSender) async {
         guard let node = nodes.first(where: { $0.id == sender.nodeId }),
-              let root = node.connectionRoot else { return }
+            let root = node.connectionRoot
+        else { return }
         inFlight.insert(sender.id)
         defer { inFlight.remove(sender.id) }
         do {
-            try await patch(root.appendingPathComponent("single/senders/\(sender.id)/staged"),
-                            body: NmosPatch.stopSending())
+            try await patch(
+                root.appendingPathComponent("single/senders/\(sender.id)/staged"),
+                body: NmosPatch.stopSending())
         } catch {
             lastError = error.localizedDescription
         }
@@ -294,15 +313,17 @@ final class NmosController: NSObject, ObservableObject {
 
     private func sendTo(_ sender: NmosSender, multicastAddress: String, port: Int) async {
         guard let node = nodes.first(where: { $0.id == sender.nodeId }),
-              let root = node.connectionRoot else {
+            let root = node.connectionRoot
+        else {
             lastError = "That sender is on a node without a connection API."
             return
         }
         inFlight.insert(sender.id)
         defer { inFlight.remove(sender.id) }
         do {
-            try await patch(root.appendingPathComponent("single/senders/\(sender.id)/staged"),
-                            body: NmosPatch.sendTo(multicastAddress: multicastAddress, port: port))
+            try await patch(
+                root.appendingPathComponent("single/senders/\(sender.id)/staged"),
+                body: NmosPatch.sendTo(multicastAddress: multicastAddress, port: port))
         } catch {
             lastError = error.localizedDescription
         }
@@ -310,14 +331,16 @@ final class NmosController: NSObject, ObservableObject {
 
     func disconnect(receiver: NmosReceiver) {
         guard let receiverNode = nodes.first(where: { $0.id == receiver.nodeId }),
-              let receiverRoot = receiverNode.connectionRoot else { return }
+            let receiverRoot = receiverNode.connectionRoot
+        else { return }
         inFlight.insert(receiver.id)
         Task { [weak self] in
             guard let self else { return }
             defer { self.inFlight.remove(receiver.id) }
             do {
-                try await self.patch(receiverRoot.appendingPathComponent("single/receivers/\(receiver.id)/staged"),
-                                     body: NmosPatch.disconnect())
+                try await self.patch(
+                    receiverRoot.appendingPathComponent("single/receivers/\(receiver.id)/staged"),
+                    body: NmosPatch.disconnect())
             } catch {
                 self.lastError = error.localizedDescription
             }
@@ -377,8 +400,10 @@ final class NmosController: NSObject, ObservableObject {
     /// `previous` is what was known of this node before, passed in rather
     /// than read here: this runs off the main actor so that a room's nodes
     /// are read at once, and the published list belongs to that actor.
-    nonisolated private func readNode(name: String, host: String, port: Int,
-                                      previous: NmosNode?) async -> NmosNode {
+    nonisolated private func readNode(
+        name: String, host: String, port: Int,
+        previous: NmosNode?
+    ) async -> NmosNode {
         func unreachable() -> NmosNode {
             if var known = previous {
                 known.reachable = false
@@ -432,7 +457,8 @@ final class NmosController: NSObject, ObservableObject {
                                 let url = connectionRoot.appendingPathComponent(
                                     "single/senders/\(id)/active")
                                 guard let data = try? await getData(url),
-                                      let active = try? NmosDecoding.senderActive(data) else {
+                                    let active = try? NmosDecoding.senderActive(data)
+                                else {
                                     return (id, nil)
                                 }
                                 return (id, active)
@@ -459,7 +485,8 @@ final class NmosController: NSObject, ObservableObject {
                                 let url = connectionRoot.appendingPathComponent(
                                     "single/receivers/\(id)/active")
                                 guard let data = try? await getData(url),
-                                      let active = try? NmosDecoding.active(data) else {
+                                    let active = try? NmosDecoding.active(data)
+                                else {
                                     return (id, nil)
                                 }
                                 return (id, active)
@@ -488,15 +515,22 @@ final class NmosController: NSObject, ObservableObject {
     /// empty description: the app lists it and refuses to subscribe rather
     /// than hiding a node that is plainly there.
     nonisolated private func readSessionCandidates(from read: [NmosNode]) async
-        -> [NmosSessionCandidate] {
-        struct Request { let senderId: String; let label: String; let host: String; let url: URL }
+        -> [NmosSessionCandidate]
+    {
+        struct Request {
+            let senderId: String
+            let label: String
+            let host: String
+            let url: URL
+        }
         var requests: [Request] = []
         for node in read {
             guard let root = node.connectionRoot else { continue }
             for sender in node.senders {
-                requests.append(Request(
-                    senderId: sender.id, label: sender.label, host: node.host,
-                    url: root.appendingPathComponent("single/senders/\(sender.id)/transportfile")))
+                requests.append(
+                    Request(
+                        senderId: sender.id, label: sender.label, host: node.host,
+                        url: root.appendingPathComponent("single/senders/\(sender.id)/transportfile")))
             }
         }
 
@@ -509,10 +543,11 @@ final class NmosController: NSObject, ObservableObject {
             for request in requests {
                 group.addTask { [self] in
                     let sdp = (try? await getText(request.url)) ?? ""
-                    return NmosSessionCandidate(senderId: request.senderId,
-                                                label: request.label,
-                                                host: request.host,
-                                                sdp: sdp)
+                    return NmosSessionCandidate(
+                        senderId: request.senderId,
+                        label: request.label,
+                        host: request.host,
+                        sdp: sdp)
                 }
             }
             var read: [NmosSessionCandidate] = []
@@ -547,7 +582,8 @@ private extension NmosController {
         // bare type, with the domain given separately, and a type ending in a
         // dot matches nothing -- silently, which is how a browser that finds
         // no nodes looks exactly like a network with none.
-        let type = Self.serviceType.hasSuffix(".")
+        let type =
+            Self.serviceType.hasSuffix(".")
             ? String(Self.serviceType.dropLast())
             : Self.serviceType
         let descriptor = NWBrowser.Descriptor.bonjour(type: type, domain: "local.")
@@ -601,7 +637,8 @@ private extension NmosController {
                 switch state {
                 case .ready:
                     if let endpoint = connection.currentPath?.remoteEndpoint,
-                       case .hostPort(let host, let port) = endpoint {
+                        case .hostPort(let host, let port) = endpoint
+                    {
                         // "name.local." keeps its trailing dot in some forms;
                         // URLSession resolves it either way, the dot is only
                         // dropped for display.
@@ -625,7 +662,8 @@ private extension NmosController {
 
     func forget(_ result: NWBrowser.Result) {
         guard let name = serviceName(of: result),
-              let gone = endpoints.removeValue(forKey: name) else { return }
+            let gone = endpoints.removeValue(forKey: name)
+        else { return }
         resolving[name]?.cancel()
         resolving[name] = nil
         publish(nodes.filter { !($0.host == gone.host && $0.port == gone.port) })

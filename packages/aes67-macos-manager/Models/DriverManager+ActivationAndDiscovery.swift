@@ -23,8 +23,9 @@ extension DriverManager {
     /// driver installed before this setting existed does.
     func loadDeviceActivation() {
         guard let data = FileManager.default.contents(atPath: Self.activationPath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let active = obj["active"] as? Bool else {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let active = obj["active"] as? Bool
+        else {
             isDeviceActive = true
             return
         }
@@ -47,23 +48,27 @@ extension DriverManager {
         do {
             try json.write(to: staged, atomically: true, encoding: .utf8)
         } catch {
-            showAlert(title: active ? "Activate Failed" : "Deactivate Failed",
-                     message: "Could not write the setting: \(error.localizedDescription)")
+            showAlert(
+                title: active ? "Activate Failed" : "Deactivate Failed",
+                message: "Could not write the setting: \(error.localizedDescription)")
             return
         }
         defer { try? FileManager.default.removeItem(at: staged) }
 
         let q = PrivilegedScript.shellQuoted
-        guard let source = PrivilegedScript.adminShell([
-            "mkdir -p \(q(directory))",
-            "/bin/cp \(q(staged.path)) \(q(Self.activationPath))",
-            "chown root:wheel \(q(Self.activationPath))",
-            "chmod 644 \(q(Self.activationPath))",
-            PrivilegedScript.restartCoreAudio,
-        ]) else {
-            showAlert(title: active ? "Activate Failed" : "Deactivate Failed",
-                     message: "The command could not be built. This is a defect, not something "
-                            + "to retry.")
+        guard
+            let source = PrivilegedScript.adminShell([
+                "mkdir -p \(q(directory))",
+                "/bin/cp \(q(staged.path)) \(q(Self.activationPath))",
+                "chown root:wheel \(q(Self.activationPath))",
+                "chmod 644 \(q(Self.activationPath))",
+                PrivilegedScript.restartCoreAudio,
+            ])
+        else {
+            showAlert(
+                title: active ? "Activate Failed" : "Deactivate Failed",
+                message: "The command could not be built. This is a defect, not something "
+                    + "to retry.")
             return
         }
         let script = NSAppleScript(source: source)
@@ -71,8 +76,9 @@ extension DriverManager {
         script?.executeAndReturnError(&error)
 
         if let error = error {
-            showAlert(title: active ? "Activate Failed" : "Deactivate Failed",
-                     message: "Could not change the device's state: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
+            showAlert(
+                title: active ? "Activate Failed" : "Deactivate Failed",
+                message: "Could not change the device's state: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
         }
         // Read back rather than trusting the write: the switch shows what the
         // driver will actually see.
@@ -95,8 +101,9 @@ extension DriverManager {
 
     func loadDiscoverySettings() {
         guard let data = FileManager.default.contents(atPath: Self.discoveryPath),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let every = obj["runEveryRoute"] as? Bool else {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let every = obj["runEveryRoute"] as? Bool
+        else {
             discoveryRunsEveryRoute = false
             return
         }
@@ -118,23 +125,27 @@ extension DriverManager {
         do {
             try json.write(to: staged, atomically: true, encoding: .utf8)
         } catch {
-            showAlert(title: "Discovery Setting Failed",
-                      message: "Could not write the setting: \(error.localizedDescription)")
+            showAlert(
+                title: "Discovery Setting Failed",
+                message: "Could not write the setting: \(error.localizedDescription)")
             return
         }
         defer { try? FileManager.default.removeItem(at: staged) }
 
         let q = PrivilegedScript.shellQuoted
-        guard let source = PrivilegedScript.adminShell([
-            "mkdir -p \(q(directory))",
-            "/bin/cp \(q(staged.path)) \(q(Self.discoveryPath))",
-            "chown root:wheel \(q(Self.discoveryPath))",
-            "chmod 644 \(q(Self.discoveryPath))",
-            PrivilegedScript.restartCoreAudio,
-        ]) else {
-            showAlert(title: "Discovery Setting Failed",
-                      message: "The command could not be built. This is a defect, not something "
-                             + "to retry.")
+        guard
+            let source = PrivilegedScript.adminShell([
+                "mkdir -p \(q(directory))",
+                "/bin/cp \(q(staged.path)) \(q(Self.discoveryPath))",
+                "chown root:wheel \(q(Self.discoveryPath))",
+                "chmod 644 \(q(Self.discoveryPath))",
+                PrivilegedScript.restartCoreAudio,
+            ])
+        else {
+            showAlert(
+                title: "Discovery Setting Failed",
+                message: "The command could not be built. This is a defect, not something "
+                    + "to retry.")
             return
         }
         let script = NSAppleScript(source: source)
@@ -142,9 +153,10 @@ extension DriverManager {
         script?.executeAndReturnError(&error)
 
         if let error = error {
-            showAlert(title: "Discovery Setting Failed",
-                      message: "Could not change the setting: "
-                             + "\(error[NSAppleScript.errorMessage] ?? "Unknown error")")
+            showAlert(
+                title: "Discovery Setting Failed",
+                message: "Could not change the setting: "
+                    + "\(error[NSAppleScript.errorMessage] ?? "Unknown error")")
         }
         // Read back rather than trusting the write: the switch shows what the
         // driver will actually see.

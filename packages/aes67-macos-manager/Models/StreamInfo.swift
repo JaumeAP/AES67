@@ -71,8 +71,10 @@ enum AddStreamResult: Equatable {
 
     /// Why a stream cannot be added to a device at `deviceRate` that has
     /// `channelsUsed` taken, or nil when it can.
-    static func refusal(numChannels: UInt16, sampleRate: UInt32, deviceRate: Double,
-                        channelsUsed: Int) -> AddStreamResult? {
+    static func refusal(
+        numChannels: UInt16, sampleRate: UInt32, deviceRate: Double,
+        channelsUsed: Int
+    ) -> AddStreamResult? {
         // The channels first: the device's rate is not to be changed for a
         // stream that does not fit.
         if channelsUsed + Int(numChannels) > 128 { return .channelLimitExceeded }
@@ -100,7 +102,7 @@ struct StreamStatistics {
 struct ChannelLevelInfo: Identifiable {
     let id: Int  // Channel index (0-based)
     var level: Float  // Current level (0.0 to 1.0, linear scale)
-    var peak: Float   // Peak hold level (0.0 to 1.0)
+    var peak: Float  // Peak hold level (0.0 to 1.0)
     var levelDB: Float  // Level in dB (typically -60 to 0)
 
     /// Threshold for "signal present" detection (-60dB)
@@ -144,12 +146,13 @@ struct StreamAudioLevels {
     static func silentData(channelCount: Int, isConnected: Bool) -> StreamAudioLevels {
         var levels: [ChannelLevelInfo] = []
         for i in 0..<channelCount {
-            levels.append(ChannelLevelInfo(
-                id: i,
-                level: 0,
-                peak: 0,
-                levelDB: -60.0
-            ))
+            levels.append(
+                ChannelLevelInfo(
+                    id: i,
+                    level: 0,
+                    peak: 0,
+                    levelDB: -60.0
+                ))
         }
         return StreamAudioLevels(channelLevels: levels, lastUpdate: Date())
     }
@@ -165,12 +168,13 @@ struct StreamAudioLevels {
             let peakLevel = min(1.0, level + Float.random(in: 0.05...0.15))
             let levelDB = ChannelLevelInfo.linearToDB(level)
 
-            levels.append(ChannelLevelInfo(
-                id: i,
-                level: level,
-                peak: peakLevel,
-                levelDB: levelDB
-            ))
+            levels.append(
+                ChannelLevelInfo(
+                    id: i,
+                    level: level,
+                    peak: peakLevel,
+                    levelDB: levelDB
+                ))
         }
         return StreamAudioLevels(channelLevels: levels, lastUpdate: Date())
     }
@@ -262,9 +266,10 @@ struct StreamConfig: Codable {
 extension StreamConfig {
     /// What config.json holds of a stream.
     init(_ stream: StreamInfo) {
-        self.init(id: stream.id.uuidString, name: stream.name, description: stream.description,
-                  multicastIP: stream.multicastIP, port: stream.port, encoding: stream.encoding,
-                  sampleRate: stream.sampleRate, numChannels: stream.numChannels,
-                  payloadType: stream.payloadType, ptpDomain: stream.ptpDomain, ttl: stream.ttl)
+        self.init(
+            id: stream.id.uuidString, name: stream.name, description: stream.description,
+            multicastIP: stream.multicastIP, port: stream.port, encoding: stream.encoding,
+            sampleRate: stream.sampleRate, numChannels: stream.numChannels,
+            payloadType: stream.payloadType, ptpDomain: stream.ptpDomain, ttl: stream.ttl)
     }
 }

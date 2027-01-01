@@ -12,14 +12,14 @@
 import Foundation
 
 enum DolbyIoDirection {
-    case input   // a source that feeds this driver (cinema processor)
+    case input  // a source that feeds this driver (cinema processor)
     case output  // a sink this driver feeds (amplifier)
 }
 
 struct DolbyModel: Identifiable, Equatable, Hashable {
-    let id: String          // stable key, matches the C++ catalog
+    let id: String  // stable key, matches the C++ catalog
     let displayName: String
-    let channels: Int       // channels for ONE unit of this model
+    let channels: Int  // channels for ONE unit of this model
     let direction: DolbyIoDirection
 }
 
@@ -28,14 +28,14 @@ enum DolbyModelCatalog {
     /// align with the same gear's CompatibilityProfile.
     static let all: [DolbyModel] = [
         // Amplifiers — outputs this driver feeds.
-        DolbyModel(id: "dac3202", displayName: "Dolby DAC3202",          channels: 32, direction: .output),
-        DolbyModel(id: "dma16",   displayName: "Dolby DMA (16-channel)", channels: 16, direction: .output),
-        DolbyModel(id: "dma24",   displayName: "Dolby DMA (24-channel)", channels: 24, direction: .output),
-        DolbyModel(id: "dma32",   displayName: "Dolby DMA (32-channel)", channels: 32, direction: .output),
+        DolbyModel(id: "dac3202", displayName: "Dolby DAC3202", channels: 32, direction: .output),
+        DolbyModel(id: "dma16", displayName: "Dolby DMA (16-channel)", channels: 16, direction: .output),
+        DolbyModel(id: "dma24", displayName: "Dolby DMA (24-channel)", channels: 24, direction: .output),
+        DolbyModel(id: "dma32", displayName: "Dolby DMA (32-channel)", channels: 32, direction: .output),
         // Cinema processors — inputs that feed this driver.
-        DolbyModel(id: "cp850",   displayName: "Dolby CP850",  channels: 64, direction: .input),
-        DolbyModel(id: "cp950",   displayName: "Dolby CP950",  channels: 16, direction: .input),
-        DolbyModel(id: "cp950a",  displayName: "Dolby CP950A", channels: 64, direction: .input),
+        DolbyModel(id: "cp850", displayName: "Dolby CP850", channels: 64, direction: .input),
+        DolbyModel(id: "cp950", displayName: "Dolby CP950", channels: 16, direction: .input),
+        DolbyModel(id: "cp950a", displayName: "Dolby CP950A", channels: 64, direction: .input),
     ]
 
     static func byId(_ id: String) -> DolbyModel? {

@@ -4,8 +4,8 @@
 // Channel Mapping Diagnostic and Visualization Tool
 //
 
-import SwiftUI
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 struct ChannelMapDiagnosticView: View {
@@ -84,7 +84,8 @@ struct ChannelMapDiagnosticView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
 
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(channelSize), spacing: 2), count: columns), spacing: 2) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(channelSize), spacing: 2), count: columns), spacing: 2)
+            {
                 ForEach(0..<128, id: \.self) { channel in
                     channelBox(for: channel)
                         .onTapGesture {
@@ -312,7 +313,7 @@ struct ChannelMapDiagnosticView: View {
                     "deviceChannelStart": mapping.deviceChannelStart,
                     "deviceChannelCount": mapping.deviceChannelCount,
                     "streamChannelOffset": mapping.streamChannelOffset,
-                    "streamChannelCount": mapping.streamChannelCount
+                    "streamChannelCount": mapping.streamChannelCount,
                 ])
             }
         }

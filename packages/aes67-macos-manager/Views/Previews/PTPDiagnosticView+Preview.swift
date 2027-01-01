@@ -19,7 +19,8 @@ import SwiftUI
 
 #Preview("No Master") {
     let view = PTPDiagnosticView()
-    return view
+    return
+        view
         .environmentObject(DriverManager())
 }
 

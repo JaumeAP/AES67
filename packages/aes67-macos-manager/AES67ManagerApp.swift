@@ -5,8 +5,8 @@
 // With menu bar integration and first-run wizard
 //
 
-import SwiftUI
 import AppKit
+import SwiftUI
 
 @main
 struct AES67ManagerApp: App {

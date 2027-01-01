@@ -5,8 +5,8 @@
 // has found on the network
 //
 
-import Foundation
 import CoreAudio
+import Foundation
 
 extension DriverManager {
     // MARK: - PTP Diagnostics Gateway
@@ -21,7 +21,7 @@ extension DriverManager {
     // Must match Shared/CustomProperties.h's kPTPDiagnosticsPropertySelector
     // exactly — there's no shared header across the C++/Swift boundary, so
     // this is kept in sync by hand.
-    private static let kPTPDiagnosticsPropertySelector: AudioObjectPropertySelector = 0x61363764 // 'a67d'
+    private static let kPTPDiagnosticsPropertySelector: AudioObjectPropertySelector = 0x6136_3764  // 'a67d'
 
     /// Live diagnostics from the running driver, or nil if the driver isn't
     /// loaded, doesn't expose this property (e.g. an older build without
@@ -46,7 +46,8 @@ extension DriverManager {
         // DriverManager+PTP.swift.
         var cfDict: Unmanaged<CFDictionary>? = nil
         guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &cfDict) == noErr,
-              let dict = cfDict?.takeRetainedValue() as? [String: Any] else {
+            let dict = cfDict?.takeRetainedValue() as? [String: Any]
+        else {
             return nil
         }
 
@@ -77,7 +78,7 @@ extension DriverManager {
     // kDiscoveredSessionsPropertySelector — carrying the sessions other
     // devices are announcing over SAP. Kept in sync by hand with that
     // header, same as the diagnostics selector.
-    private static let kDiscoveredSessionsPropertySelector: AudioObjectPropertySelector = 0x61363773 // 'a67s'
+    private static let kDiscoveredSessionsPropertySelector: AudioObjectPropertySelector = 0x6136_3773  // 'a67s'
 
     /// One AES67 session another device is announcing on the network.
     // The session types themselves are plain values and live in
@@ -91,7 +92,7 @@ extension DriverManager {
     // kPtpPeersPropertySelector ('a67e') — the passive-PTP peer list, used to
     // show which Dolby elements are on the network. Kept in sync by hand with
     // that header, same as the selectors above.
-    private static let kPtpPeersPropertySelector: AudioObjectPropertySelector = 0x61363765 // 'a67e'
+    private static let kPtpPeersPropertySelector: AudioObjectPropertySelector = 0x6136_3765  // 'a67e'
 
     /// A distinct PTP participant seen on the network. A "master" peer is a
     /// source we would follow (an input, e.g. CP850/CP950); a "slave" peer is
@@ -118,7 +119,7 @@ extension DriverManager {
     // Fourth custom property — kRtcpReceiversPropertySelector ('a67r'): the
     // receivers that have sent RTCP reports on this driver's transmit streams,
     // the second amplifier-detection vector beside PTP.
-    private static let kRtcpReceiversPropertySelector: AudioObjectPropertySelector = 0x61363772 // 'a67r'
+    private static let kRtcpReceiversPropertySelector: AudioObjectPropertySelector = 0x6136_3772  // 'a67r'
 
     struct RtcpReceiver: Identifiable, Equatable {
         let ssrc: UInt32
@@ -154,7 +155,8 @@ extension DriverManager {
 
         var cfArray: Unmanaged<CFArray>? = nil
         guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, &cfArray) == noErr,
-              let entries = cfArray?.takeRetainedValue() as? [[String: Any]] else {
+            let entries = cfArray?.takeRetainedValue() as? [[String: Any]]
+        else {
             return []
         }
 
@@ -164,7 +166,8 @@ extension DriverManager {
     func fetchDiscoveredSessions() -> [DiscoveredSession] {
         return fetchPropertyArray(Self.kDiscoveredSessionsPropertySelector).compactMap { entry in
             guard let name = entry["sessionName"] as? String,
-                  let source = entry["sourceAddress"] as? String else { return nil }
+                let source = entry["sourceAddress"] as? String
+            else { return nil }
             // Older drivers publish no "sources" key at all; everything they
             // list came from SAP, so that is what an absent key means.
             let routes = (entry["sources"] as? [String] ?? ["sap"])

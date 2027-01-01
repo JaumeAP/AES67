@@ -21,7 +21,7 @@ extension DriverManager {
     // unit 2 shifts this driver's TX flows to that unit's ports rather
     // than changing anything about the audio itself.
 
-    static let maxPlayoutDelaySamples = 4800 // 100 ms at 48 kHz
+    static let maxPlayoutDelaySamples = 4800  // 100 ms at 48 kHz
 
     /// Units the active profile allows, as a range for the picker.
     var amplifierUnitChoices: [Int] {
@@ -72,7 +72,8 @@ extension DriverManager {
         // playout delay (which is what a single guard covering both did).
         // Mirrors the C++ side, where loadPlayoutDelay() reads its field
         // without regard to the unit index.
-        let obj = FileManager.default.contents(atPath: Self.amplifierUnitConfigPath)
+        let obj =
+            FileManager.default.contents(atPath: Self.amplifierUnitConfigPath)
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
 
         if let unit = obj["unitIndex"] as? Int, (1...3).contains(unit) {
@@ -88,7 +89,8 @@ extension DriverManager {
         }
 
         if let delay = obj["playoutDelaySamples"] as? Int,
-           (0...Self.maxPlayoutDelaySamples).contains(delay) {
+            (0...Self.maxPlayoutDelaySamples).contains(delay)
+        {
             playoutDelaySamples = delay
         } else {
             playoutDelaySamples = 0
@@ -102,9 +104,10 @@ extension DriverManager {
             "chainUnitChannels": chainUnitChannels,
             "playoutDelaySamples": playoutDelaySamples,
         ]
-        writeConfigWithPrivileges(obj, to: Self.amplifierUnitConfigPath,
-                                  failureTitle: "Save Failed",
-                                  failureVerb: "save the amplifier unit")
+        writeConfigWithPrivileges(
+            obj, to: Self.amplifierUnitConfigPath,
+            failureTitle: "Save Failed",
+            failureVerb: "save the amplifier unit")
     }
 
     /// The source UDP ports this driver's TX flows will use for the
@@ -125,7 +128,8 @@ extension DriverManager {
         // own width.
         var offset = 0
         for i in 0..<(unit - 1) {
-            let ch = (i < chainUnitChannels.count && chainUnitChannels[i] > 0)
+            let ch =
+                (i < chainUnitChannels.count && chainUnitChannels[i] > 0)
                 ? chainUnitChannels[i] : channels
             offset += (ch + 7) / 8
         }

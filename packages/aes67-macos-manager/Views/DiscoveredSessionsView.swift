@@ -32,8 +32,9 @@ struct DiscoveredSessionsView: View {
     /// The one list: what the driver heard, plus what NMOS offered, merged on
     /// the destination the audio is on.
     private var sessions: [UnifiedSession] {
-        SessionList.merge(driverSessions: driverManager.discoveredSessions,
-                          nmosCandidates: nmos.sessionCandidates)
+        SessionList.merge(
+            driverSessions: driverManager.discoveredSessions,
+            nmosCandidates: nmos.sessionCandidates)
     }
 
     /// Sessions already added as streams, so the list can say so instead of
@@ -107,14 +108,20 @@ struct DiscoveredSessionsView: View {
     @ViewBuilder
     private var content: some View {
         if !driverManager.isDriverInstalled {
-            NoticeView(text: "The driver isn't installed, so nothing is listening for announcements. Turn it on from the main window.",
-                   icon: "power")
+            NoticeView(
+                text:
+                    "The driver isn't installed, so nothing is listening for announcements. Turn it on from the main window.",
+                icon: "power")
         } else if !canReceive {
-            NoticeView(text: "\(driverManager.activeCompatibilityProfile.name) is transmit-only — this driver can't receive, so discovered sessions can't be added under it.",
-                   icon: "lock.fill")
+            NoticeView(
+                text:
+                    "\(driverManager.activeCompatibilityProfile.name) is transmit-only — this driver can't receive, so discovered sessions can't be added under it.",
+                icon: "lock.fill")
         } else if sessions.isEmpty {
-            NoticeView(text: "Nothing found yet. Devices repeat their announcements every 30 seconds or so, registered services are asked again periodically, and a session disappears here once it stops being either.",
-                   icon: "antenna.radiowaves.left.and.right")
+            NoticeView(
+                text:
+                    "Nothing found yet. Devices repeat their announcements every 30 seconds or so, registered services are asked again periodically, and a session disappears here once it stops being either.",
+                icon: "antenna.radiowaves.left.and.right")
         } else {
             List(sessions) { session in
                 row(for: session)
@@ -124,16 +131,19 @@ struct DiscoveredSessionsView: View {
 
     private func row(for session: UnifiedSession) -> some View {
         let added = isAlreadyAdded(session)
-        let where_: String = session.canSubscribe
+        let where_: String =
+            session.canSubscribe
             ? "\(session.multicastAddress):\(session.port)"
             : "no transport file"
         return HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.name.isEmpty ? "(unnamed session)" : session.name)
                     .font(.body)
-                Text("\(where_)  ·  from \(session.sourceAddress)  ·  PTP domain \(session.ptpDomain)  ·  \(session.routeLabel)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Text(
+                    "\(where_)  ·  from \(session.sourceAddress)  ·  PTP domain \(session.ptpDomain)  ·  \(session.routeLabel)"
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
             }
             Spacer()
             if added {
@@ -148,14 +158,15 @@ struct DiscoveredSessionsView: View {
         .padding(.vertical, 4)
     }
 
-
     private var footer: some View {
         HStack {
-            Text(sessions.isEmpty
-                 ? ""
-                 : "\(sessions.count) session" + (sessions.count == 1 ? "" : "s"))
-                .font(.caption)
-                .foregroundColor(.secondary)
+            Text(
+                sessions.isEmpty
+                    ? ""
+                    : "\(sessions.count) session" + (sessions.count == 1 ? "" : "s")
+            )
+            .font(.caption)
+            .foregroundColor(.secondary)
             Spacer()
             Button("Refresh") {
                 driverManager.refreshDiscoveredSessions()
