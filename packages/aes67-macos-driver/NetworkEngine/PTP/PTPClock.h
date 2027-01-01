@@ -2,7 +2,6 @@
 // PTPClock.h
 // AES67 macOS Driver - Build #9
 // PTP (IEEE 1588-2008) clock implementation with multi-domain support
-// Implements AES67-2018 Section 8.2 Media Clock Recovery
 //
 
 #pragma once
@@ -17,7 +16,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <deque>
 
 // Forward declarations (in AES67 namespace, defined later)
 
@@ -31,26 +29,6 @@ PTPMasterSettings withPTPRoleConstraint(PTPMasterSettings settings, PTPRoleConst
 // Forward declarations
 struct SDPSession;
 class PTPDInterface;
-class PhaseLockedLoop;
-
-//
-// Media Clock Reference Point
-// Stores the correlation between RTP timestamp and PTP time
-// Per AES67-2018 Section 8.2
-//
-struct MediaClockReference {
-    uint32_t rtpTimestamp;      // RTP timestamp at reference point
-    uint64_t ptpTimeNs;         // PTP time in nanoseconds at reference point
-    uint64_t localTimeNs;       // Local time when reference was captured
-    uint32_t sampleRate;        // Sample rate for this reference
-    bool valid;                 // Whether this reference is valid
-
-    MediaClockReference()
-        : rtpTimestamp(0), ptpTimeNs(0), localTimeNs(0), sampleRate(48000), valid(false) {}
-
-    MediaClockReference(uint32_t rtp, uint64_t ptp, uint64_t local, uint32_t sr)
-        : rtpTimestamp(rtp), ptpTimeNs(ptp), localTimeNs(local), sampleRate(sr), valid(true) {}
-};
 
 //
 // Local Clock (fallback when PTP not available)
@@ -71,7 +49,6 @@ public:
 //
 // Single PTP domain clock instance
 // Runs ptpd daemon and synchronizes to network master
-// Implements media clock recovery per AES67-2018 Section 8.2
 //
 class PTPClock {
 public:
@@ -114,59 +91,6 @@ public:
     uint64_t getTimeMicroseconds() const;
 
     //
-    // Media Clock Recovery (AES67-2018 Section 8.2)
-    //
-
-    /**
-     * Record a media clock reference point
-     * Called when an RTP packet arrives with its timestamp and the PTP arrival time
-     * @param rtpTimestamp The RTP timestamp from the packet
-     * @param ptpArrivalTimeNs The PTP time when packet arrived (nanoseconds)
-     * @param sampleRate The sample rate of the stream
-     */
-    void recordMediaClockReference(uint32_t rtpTimestamp, uint64_t ptpArrivalTimeNs, uint32_t sampleRate);
-
-    /**
-     * Convert RTP timestamp to PTP presentation time
-     * Uses stored reference points to calculate when audio should be presented
-     * @param rtpTimestamp The RTP timestamp to convert
-     * @param sampleRate The sample rate of the stream
-     * @return PTP time in nanoseconds when this sample should be presented
-     */
-    uint64_t rtpTimestampToPTPTime(uint32_t rtpTimestamp, uint32_t sampleRate) const;
-
-    /**
-     * Get the current clock drift ratio for adaptive resampling
-     * Returns the ratio of remote clock rate to local clock rate
-     * Value > 1.0 means remote is faster, < 1.0 means remote is slower
-     * @return Clock drift ratio (nominally 1.0)
-     */
-    double getClockDriftRatio() const;
-
-    /**
-     * Update PLL with new timing measurement
-     * Should be called periodically with timing information
-     * @param localTimeNs Local time in nanoseconds
-     * @param ptpTimeNs PTP time in nanoseconds
-     * @param sampleCount Current audio sample count
-     * @param sampleRate Audio sample rate
-     */
-    void updatePLL(uint64_t localTimeNs, uint64_t ptpTimeNs, uint64_t sampleCount, uint32_t sampleRate);
-
-    /**
-     * Check if media clock recovery is locked
-     * @return true if we have valid reference points and PLL is locked
-     */
-    bool isMediaClockLocked() const;
-
-    /**
-     * Get the current media clock offset
-     * This is the computed offset between local audio clock and PTP media clock
-     * @return Offset in nanoseconds
-     */
-    int64_t getMediaClockOffsetNs() const;
-
-    //
     // Status
     //
 
@@ -191,44 +115,21 @@ private:
     // PTP management thread - not needed anymore with PTPDInterface
     void ptpThread();
 
-    // Calculate nanoseconds per sample for a given sample rate
-    static constexpr double nsPerSample(uint32_t sampleRate) {
-        return 1000000000.0 / static_cast<double>(sampleRate);
-    }
-
-    // Handle RTP timestamp wraparound (32-bit counter)
-    int64_t rtpTimestampDifference(uint32_t ts1, uint32_t ts2) const;
-
     int domain_;
     std::atomic<bool> running_{false};
 
     // PTPD Interface for actual PTP synchronization
     std::unique_ptr<PTPDInterface> ptpdInterface_;
 
-    // Phase-Locked Loop for audio clock recovery
-    std::unique_ptr<PhaseLockedLoop> pll_;
-
     // Local clock for time calculation
     std::unique_ptr<LocalClock> localClock_;
-
-    // Media clock reference points
-    mutable std::mutex mediaClockMutex_;
-    MediaClockReference currentReference_;
-    MediaClockReference previousReference_;
-
-    // Media clock offset (computed from reference points)
-    std::atomic<int64_t> mediaClockOffsetNs_{0};
-
-    // History of reference points for drift calculation
-    static constexpr size_t kMaxReferenceHistory = 16;
-    std::deque<MediaClockReference> referenceHistory_;
 };
 
 //
 // PTP Clock Manager
 //
 // Manages multiple PTP clocks (one per domain)
-// Provides unified interface for time access and media clock recovery
+// Provides unified interface for time access
 //
 class PTPClockManager {
 public:
@@ -274,38 +175,6 @@ public:
 
     // Get fallback local time
     uint64_t getLocalTime() const;
-
-    //
-    // Media Clock Recovery
-    //
-
-    /**
-     * Record a media clock reference for a stream
-     * @param domain PTP domain
-     * @param rtpTimestamp RTP timestamp from packet
-     * @param ptpArrivalTimeNs PTP arrival time
-     * @param sampleRate Stream sample rate
-     * @param role PTP role the clock is created with, if it does not run yet
-     */
-    void recordMediaClockReference(int domain, uint32_t rtpTimestamp,
-                                   uint64_t ptpArrivalTimeNs, uint32_t sampleRate,
-                                   PTPRoleConstraint role);
-
-    /**
-     * Convert RTP timestamp to presentation time for a domain
-     * @param domain PTP domain
-     * @param rtpTimestamp RTP timestamp
-     * @param sampleRate Stream sample rate
-     * @return PTP presentation time in nanoseconds
-     */
-    uint64_t rtpTimestampToPTPTime(int domain, uint32_t rtpTimestamp, uint32_t sampleRate);
-
-    /**
-     * Get clock drift ratio for adaptive resampling
-     * @param domain PTP domain
-     * @return Drift ratio (1.0 = no drift)
-     */
-    double getClockDriftRatio(int domain);
 
     /// Full diagnostic snapshot for a domain, or a default (disconnected,
     /// slave) PTPDiagnostics{} if that domain has no clock instance.

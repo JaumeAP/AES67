@@ -181,9 +181,8 @@ AES67Driver/
 │   │   ├── RTPTransmitter   # Packet encode + send
 │   │   └── LockFreeCircularJitterBuffer
 │   ├── PTP/
-│   │   ├── PTPClock         # Media clock recovery (AES67 Section 8.2)
+│   │   ├── PTPClock         # Per-domain PTP clock: locked time and diagnostics
 │   │   ├── PTPSlave         # IEEE 1588 slave-only (software grandmasters only)
-│   │   ├── PhaseLockedLoop  # Audio clock drift tracking
 │   │   ├── PTPDInterface    # PTP interface (stub fallback available)
 │   │   └── StreamClocks     # Which clocks run, and which streams wait for one
 │   ├── StreamManager        # RX/TX stream lifecycle, IO-gated start/stop

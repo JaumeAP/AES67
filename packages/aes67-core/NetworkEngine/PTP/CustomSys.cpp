@@ -29,8 +29,7 @@ void custom_setTime(struct PTPDInterface* ptpd_interface, int64_t seconds, int32
 int custom_adjFreq(struct PTPDInterface* ptpd_interface, double adj) {
     // Frequency adjustment request from PTP.
     // In our implementation, frequency tracking is handled by PTPSlave's
-    // drift estimation and the PhaseLockedLoop. This stub remains for
-    // compatibility.
+    // drift estimation. This stub remains for compatibility.
     (void)ptpd_interface;
     (void)adj;
     return 1; // Success

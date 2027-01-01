@@ -412,10 +412,6 @@ the doubt to end before its first packet.
 
 ### Review of the PTP-on-by-default branch, left for later
 
-- `PTPClockManager::recordMediaClockReference` (`PTPClock.h`, `PTPClock.cpp`)
-  has no caller in `packages/`. It was dead before the role went into it; the
-  role parameter is the only thing the branch added. Delete it with the dead
-  path it serves, or give it a caller.
 - A profile switched to ForcedSlave in a running driver does not re-apply the
   role to a clock that already runs, so the clock stays master-capable until
   Core Audio restarts. The Manager discloses this. Stop or re-apply the clocks
@@ -533,8 +529,6 @@ changes, and a reference that does nothing in place of a null pointer.
   daemon has measured since. `PTPMaster::start` has a copy of how the slave says
   it once (`startFailed_`, and a stream that writes nowhere): let
   `PTPSlaveSockets::open` and `PTPMaster::createSockets` give the reason back, and one shared helper log it.
-- `PhaseLockedLoop`, and in `PTPClock` what is built on it, has no caller in
-  production, and does not lock to a clock seconds away: remove it.
 - The driver's `Tests/CMakeLists.txt` declares every target by hand, in about a
   thousand lines. A function, as `Tests/portable/CMakeLists.txt` has, would do.
 - `PTPForeignMasterTable::record` tests the same condition twice in a row, and
