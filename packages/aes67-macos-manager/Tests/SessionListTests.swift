@@ -7,16 +7,19 @@
 
 import Foundation
 
-private func driverSession(name: String, address: String, port: Int,
-                           routes: [SessionDiscoveryRoute],
-                           sdp: String = "") -> DiscoveredNetworkSession {
-    DiscoveredNetworkSession(sessionName: name,
-                                    sourceAddress: "192.168.1.50",
-                                    multicastAddress: address,
-                                    port: port,
-                                    ptpDomain: 0,
-                                    sdp: sdp,
-                                    routes: routes)
+private func driverSession(
+    name: String, address: String, port: Int,
+    routes: [SessionDiscoveryRoute],
+    sdp: String = ""
+) -> DiscoveredNetworkSession {
+    DiscoveredNetworkSession(
+        sessionName: name,
+        sourceAddress: "192.168.1.50",
+        multicastAddress: address,
+        port: port,
+        ptpDomain: 0,
+        sdp: sdp,
+        routes: routes)
 }
 
 private func transportFile(address: String, port: Int) -> String {
@@ -40,11 +43,13 @@ func runSessionListTests() {
 
     // An NMOS sender pointing at a session already announced adds a route
     // rather than a row.
-    let announced = driverSession(name: "Studio Mic 1", address: "239.69.0.1", port: 5004,
-                                  routes: [.sap, .rtsp])
-    let sameFlow = NmosSessionCandidate(senderId: "s-1", label: "Studio Mic 1",
-                                        host: "node.local",
-                                        sdp: transportFile(address: "239.69.0.1", port: 5004))
+    let announced = driverSession(
+        name: "Studio Mic 1", address: "239.69.0.1", port: 5004,
+        routes: [.sap, .rtsp])
+    let sameFlow = NmosSessionCandidate(
+        senderId: "s-1", label: "Studio Mic 1",
+        host: "node.local",
+        sdp: transportFile(address: "239.69.0.1", port: 5004))
     let merged = SessionList.merge(driverSessions: [announced], nmosCandidates: [sameFlow])
     check(merged.count == 1, "one flow stays one row")
     check(merged.first?.routes == [.sap, .rtsp, .nmos], "every route it was heard by")
@@ -53,29 +58,33 @@ func runSessionListTests() {
 
     // A sender nobody announced is a session of its own: that is the case
     // this merge exists for.
-    let unannounced = NmosSessionCandidate(senderId: "s-2", label: "Booth Feed",
-                                           host: "other.local",
-                                           sdp: transportFile(address: "239.69.0.9", port: 5006))
+    let unannounced = NmosSessionCandidate(
+        senderId: "s-2", label: "Booth Feed",
+        host: "other.local",
+        sdp: transportFile(address: "239.69.0.9", port: 5006))
     let both = SessionList.merge(driverSessions: [announced], nmosCandidates: [sameFlow, unannounced])
     check(both.count == 2, "an unannounced sender is listed too")
-    check(both.contains { $0.multicastAddress == "239.69.0.9" && $0.routes == [.nmos] },
-          "and it is marked as NMOS only")
+    check(
+        both.contains { $0.multicastAddress == "239.69.0.9" && $0.routes == [.nmos] },
+        "and it is marked as NMOS only")
 
     // Known only by NMOS, the domain is the one its transport file states,
     // with a destination or without one.
     let clock = "\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:5\r\n"
     for (address, port) in [("239.69.0.9", 5006), ("239.69.0.9", 0)] {
-        let stated = NmosSessionCandidate(senderId: "s-5", label: "Domain", host: "other.local",
-                                          sdp: transportFile(address: address, port: port) + clock)
+        let stated = NmosSessionCandidate(
+            senderId: "s-5", label: "Domain", host: "other.local",
+            sdp: transportFile(address: address, port: port) + clock)
         let listed = SessionList.merge(driverSessions: [], nmosCandidates: [stated])
         check(listed.first?.ptpDomain == 5, "the transport file's domain, port \(port)")
     }
     check(both.first { $0.multicastAddress == "239.69.0.9" }?.ptpDomain == 0, "none stated")
 
     // Same destination, different ports: two flows, not one.
-    let otherPort = NmosSessionCandidate(senderId: "s-3", label: "Studio Mic 1",
-                                         host: "node.local",
-                                         sdp: transportFile(address: "239.69.0.1", port: 5008))
+    let otherPort = NmosSessionCandidate(
+        senderId: "s-3", label: "Studio Mic 1",
+        host: "node.local",
+        sdp: transportFile(address: "239.69.0.1", port: 5008))
     let ports = SessionList.merge(driverSessions: [announced], nmosCandidates: [otherPort])
     check(ports.count == 2, "the port is part of the identity")
 
@@ -101,24 +110,30 @@ func runSessionListTests() {
 // source, and once it is made the row is settled — undoing it would mean
 // telling that device something, and there is nothing there to tell.
 
-private func senderAt(_ id: String, destination: String, port: Int,
-                      enabled: Bool = true) -> NmosSender {
-    NmosSender(id: id, label: "Sender \(id)", nodeId: "n-1", channels: 8,
-               destination: destination, destinationPort: port, enabled: enabled)
+private func senderAt(
+    _ id: String, destination: String, port: Int,
+    enabled: Bool = true
+) -> NmosSender {
+    NmosSender(
+        id: id, label: "Sender \(id)", nodeId: "n-1", channels: 8,
+        destination: destination, destinationPort: port, enabled: enabled)
 }
 
 func runFixedSinkTests() {
-    let sink = FixedSink(id: "clk-1", label: "PTP sink", 
-                         multicastAddress: FixedSink.atmosConnectAddress,
-                         port: FixedSink.atmosConnectPort, note: "")
+    let sink = FixedSink(
+        id: "clk-1", label: "PTP sink",
+        multicastAddress: FixedSink.atmosConnectAddress,
+        port: FixedSink.atmosConnectPort, note: "")
 
     // The default a crosspoint sends to is the one in the profile.
     check(sink.multicastAddress == "239.81.83.67", "the Atmos Connect factory address")
     check(sink.port == 6517, "and its fixed destination port")
 
     // Nobody transmitting there: any sender may be pointed at it.
-    let idle = [senderAt("a", destination: "", port: 0, enabled: false),
-                senderAt("b", destination: "239.69.0.1", port: 5004)]
+    let idle = [
+        senderAt("a", destination: "", port: 0, enabled: false),
+        senderAt("b", destination: "239.69.0.1", port: 5004),
+    ]
     check(FixedSinkRouting.senderFeeding(sink, among: idle) == nil, "a free sink has no feeder")
     check(FixedSinkRouting.kind(sourceIsFixed: false) == .programmable, "and takes a connection")
 
@@ -130,27 +145,31 @@ func runFixedSinkTests() {
 
     // What decides whether a crosspoint can be worked at all is how many of
     // its ends answer to anybody.
-    check(FixedSinkRouting.kind(sourceIsFixed: false) == .programmable,
-          "one end ours: programmed from ours, and changeable")
-    check(FixedSinkRouting.kind(sourceIsFixed: true) == .readOnly,
-          "both ends fixed: nothing to tell on either side")
+    check(
+        FixedSinkRouting.kind(sourceIsFixed: false) == .programmable,
+        "one end ours: programmed from ours, and changeable")
+    check(
+        FixedSinkRouting.kind(sourceIsFixed: true) == .readOnly,
+        "both ends fixed: nothing to tell on either side")
 
     // A sender addressed there but switched off is not feeding anything.
     let disabled = [senderAt("d", destination: "239.81.83.67", port: 6517, enabled: false)]
-    check(FixedSinkRouting.senderFeeding(sink, among: disabled) == nil,
-          "master_enable false is not a connection")
+    check(
+        FixedSinkRouting.senderFeeding(sink, among: disabled) == nil,
+        "master_enable false is not a connection")
 
     // The port is part of the identity: the same address on another port is
     // another destination.
     let otherPort = [senderAt("e", destination: "239.81.83.67", port: 5004)]
-    check(FixedSinkRouting.senderFeeding(sink, among: otherPort) == nil,
-          "same address, another port, another sink")
+    check(
+        FixedSinkRouting.senderFeeding(sink, among: otherPort) == nil,
+        "same address, another port, another sink")
 
     // And what IS-05 reports for a sender is read the sender's way.
     let active = """
-    {"master_enable": true,
-     "transport_params": [{"destination_ip": "239.81.83.67", "destination_port": 6517}]}
-    """.data(using: .utf8)!
+        {"master_enable": true,
+         "transport_params": [{"destination_ip": "239.81.83.67", "destination_port": 6517}]}
+        """.data(using: .utf8)!
     let read = try? NmosDecoding.senderActive(active)
     check(read?.destination == "239.81.83.67", "destination_ip, not multicast_ip")
     check(read?.port == 6517, "and its port")

@@ -4,9 +4,9 @@
 // Sidebar list of active streams with SDP drag-and-drop support and audio level indicators
 //
 
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
-import AppKit
 
 struct StreamListView: View {
     @EnvironmentObject var driverManager: DriverManager
@@ -67,24 +67,27 @@ struct StreamListView: View {
             }
         }
         .listStyle(.sidebar)
-        .onDrop(of: [.plainText, .fileURL], delegate: StreamListSDPDropDelegate(
-            onDrop: { providers in
-                _ = handleSDPDrops(providers: providers)
-                return true
-            }
-        ))
+        .onDrop(
+            of: [.plainText, .fileURL],
+            delegate: StreamListSDPDropDelegate(
+                onDrop: { providers in
+                    _ = handleSDPDrops(providers: providers)
+                    return true
+                }
+            )
+        )
         .toolbar {
             ToolbarItem {
                 PTPDiagnosticButton()
             }
         }
         .alert("Import Error", isPresented: $showingErrorAlert) {
-            Button("OK", role: .cancel) { }
+            Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage)
         }
         .alert("Stream Imported", isPresented: $showingSuccessAlert) {
-            Button("OK", role: .cancel) { }
+            Button("OK", role: .cancel) {}
         } message: {
             Text(successMessage)
         }
@@ -99,7 +102,7 @@ struct StreamListView: View {
                     selectedStream = nil
                 }
             }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) {}
         } message: { stream in
             Text("Are you sure you want to remove \"\(stream.name)\"? This will stop receiving audio from this stream.")
         }
@@ -111,7 +114,8 @@ struct StreamListView: View {
         let result = driverManager.addStream(parsed)
         switch result {
         case .success:
-            successMessage = "Added stream '\(parsed.name)' (\(parsed.numChannels) channels, \(formatSampleRate(parsed.sampleRate)))"
+            successMessage =
+                "Added stream '\(parsed.name)' (\(parsed.numChannels) channels, \(formatSampleRate(parsed.sampleRate)))"
             showingSuccessAlert = true
         case .sampleRateMismatch:
             pendingSDPImport = parsed
@@ -189,7 +193,7 @@ struct StreamListView: View {
 }
 
 // Define the drop delegate to handle SDP file drops (local to StreamListView)
-fileprivate struct StreamListSDPDropDelegate: DropDelegate {
+private struct StreamListSDPDropDelegate: DropDelegate {
     let onDrop: ([NSItemProvider]) -> Bool
 
     func performDrop(info: DropInfo) -> Bool {
@@ -220,9 +224,12 @@ struct StreamRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Image(systemName: stream.isConnected ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
-                    .foregroundColor(stream.isConnected ? .green : .orange)
-                    .font(.caption)
+                Image(
+                    systemName: stream.isConnected
+                        ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
+                )
+                .foregroundColor(stream.isConnected ? .green : .orange)
+                .font(.caption)
 
                 Text(stream.name)
                     .font(.headline)

@@ -4,8 +4,8 @@
 // Application settings and preferences
 //
 
-import SwiftUI
 import Network
+import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var driverManager: DriverManager
@@ -91,10 +91,13 @@ struct AudioSettings: View {
     var body: some View {
         Form {
             Section("Device Sample Rate") {
-                Picker("Sample Rate", selection: Binding(
-                    get: { driverManager.currentDeviceSampleRate },
-                    set: { driverManager.setDeviceSampleRate($0) }
-                )) {
+                Picker(
+                    "Sample Rate",
+                    selection: Binding(
+                        get: { driverManager.currentDeviceSampleRate },
+                        set: { driverManager.setDeviceSampleRate($0) }
+                    )
+                ) {
                     ForEach(DriverManager.supportedSampleRates, id: \.self) { rate in
                         Text(DriverManager.formatSampleRate(rate)).tag(rate)
                     }
@@ -170,9 +173,10 @@ struct NetworkSettings: View {
                 // profile and the channel counts: editable only while the
                 // device is inactive.
                 .disabled(driverManager.isDeviceActive)
-                .help(driverManager.isDeviceActive
-                      ? "Deactivate the device to change the interface"
-                      : "")
+                .help(
+                    driverManager.isDeviceActive
+                        ? "Deactivate the device to change the interface"
+                        : "")
             }
 
             // What the profile decides is the format; being findable is the
@@ -182,17 +186,23 @@ struct NetworkSettings: View {
             // of them run, which is what a room with two ecosystems on one
             // switch needs in order to be visible to both controllers.
             Section("Discovery") {
-                Toggle("Run every discovery route, whatever the profile",
-                       isOn: Binding(get: { driverManager.discoveryRunsEveryRoute },
-                                     set: { driverManager.setDiscoveryRunsEveryRoute($0) }))
-                Text(driverManager.discoveryRunsEveryRoute
-                     ? "SAP, DNS-SD with RTSP and NMOS all run. The profile still decides the formats."
-                     : "Discovery follows the active profile: \(driverManager.activeCompatibilityProfile.name).")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text("Changing this restarts Core Audio and asks for an administrator password: the driver reads the setting when Core Audio builds it.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                Toggle(
+                    "Run every discovery route, whatever the profile",
+                    isOn: Binding(
+                        get: { driverManager.discoveryRunsEveryRoute },
+                        set: { driverManager.setDiscoveryRunsEveryRoute($0) }))
+                Text(
+                    driverManager.discoveryRunsEveryRoute
+                        ? "SAP, DNS-SD with RTSP and NMOS all run. The profile still decides the formats."
+                        : "Discovery follows the active profile: \(driverManager.activeCompatibilityProfile.name)."
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
+                Text(
+                    "Changing this restarts Core Audio and asks for an administrator password: the driver reads the setting when Core Audio builds it."
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
             }
 
             Section("Multicast Defaults") {

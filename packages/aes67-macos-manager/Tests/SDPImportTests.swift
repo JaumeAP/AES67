@@ -17,9 +17,11 @@ private func refusal(_ sdp: String) -> SDPParseError? {
 }
 
 func runSDPImportTests() {
-    let lines = ["v=0", "s=Stage", "i=Left and right", "c=IN IP4 239.69.0.1/15", "t=0 0",
-                 "m=audio 5006 RTP/AVP 97", "a=rtpmap:97 L16/96000/6",
-                 "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:5"]
+    let lines = [
+        "v=0", "s=Stage", "i=Left and right", "c=IN IP4 239.69.0.1/15", "t=0 0",
+        "m=audio 5006 RTP/AVP 97", "a=rtpmap:97 L16/96000/6",
+        "a=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:5",
+    ]
 
     // CRLF is what SDP writes and is one Character in Swift; LF is what a file
     // that somebody edited has.
@@ -53,10 +55,12 @@ func runSDPImportTests() {
     let second = "m=audio 5010 RTP/AVP 98\r\nc=IN IP4 239.1.1.2/32\r\na=rtpmap:98 L16/44100/2\r\n"
     let several = head + video + first + second
     let taken = try? SDPImport.parse(several, fallbackName: "file")
-    check(taken?.port == 5004 && taken?.multicastIP == "239.1.1.1" && taken?.ttl == 32,
-          "imported from the first audio")
-    check(taken?.sampleRate == 48000 && taken?.numChannels == 8 && taken?.encoding == "L24",
-          "imported format of the first audio")
+    check(
+        taken?.port == 5004 && taken?.multicastIP == "239.1.1.1" && taken?.ttl == 32,
+        "imported from the first audio")
+    check(
+        taken?.sampleRate == 48000 && taken?.numChannels == 8 && taken?.encoding == "L24",
+        "imported format of the first audio")
     checkEqual(taken?.name, "file", "a dash is no name")
     let listed = SessionList.destination(in: several)
     check(listed.port == 5004 && listed.address == "239.1.1.1", "destination of the first audio")
@@ -64,7 +68,8 @@ func runSDPImportTests() {
     let own = try? SDPImport.parse(head + second)
     check(own?.multicastIP == "239.1.1.2" && own?.port == 5010, "the media's own address")
     // SMPTE ST 2110-30 sec 6.2.2: 51 is the layout 5.1, and not a count.
-    let surround = "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/6\r\n"
+    let surround =
+        "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/6\r\n"
         + "a=fmtp:97 channel-order=SMPTE2110.(51)\r\n"
     check((try? SDPImport.parse(head + surround))?.numChannels == 6, "a layout is not a count")
 
@@ -73,22 +78,28 @@ func runSDPImportTests() {
     check(refusal(" \r\n") == .emptyContent, "nothing in it")
     check(refusal(head + video) == .noAudioMediaSection, "no audio")
     check(refusal("v=0\r\n" + media) == .missingMulticastAddress, "no address")
-    check(refusal("c=IN IP4 host.example\r\n" + media) == .invalidMulticastAddress("host.example"),
-          "not an address")
+    check(
+        refusal("c=IN IP4 host.example\r\n" + media) == .invalidMulticastAddress("host.example"),
+        "not an address")
     check(refusal(head + "m=audio 70000 RTP/AVP 97\r\n") == .malformedLine("m=audio 70000 RTP/AVP 97"), "no such port")
-    check(refusal(head + media + "a=rtpmap:97 L24/48000/70000\r\n") == .malformedLine("a=rtpmap:97 L24/48000/70000"),
-          "more channels than can be counted")
-    check(refusal(head + media + "a=rtpmap:97 L24/4294967296/2\r\n") == .malformedLine("a=rtpmap:97 L24/4294967296/2"),
-          "more hertz than can be counted")
-    check(refusal(head + media + "a=rtpmap:97 L24/48000/0\r\n") == .malformedLine("a=rtpmap:97 L24/48000/0"),
-          "no channels")
-    check(refusal(head + media + "a=rtpmap:97 opus/48000/2\r\n") == .unsupportedEncoding("OPUS"),
-          "an encoding that is not carried")
+    check(
+        refusal(head + media + "a=rtpmap:97 L24/48000/70000\r\n") == .malformedLine("a=rtpmap:97 L24/48000/70000"),
+        "more channels than can be counted")
+    check(
+        refusal(head + media + "a=rtpmap:97 L24/4294967296/2\r\n") == .malformedLine("a=rtpmap:97 L24/4294967296/2"),
+        "more hertz than can be counted")
+    check(
+        refusal(head + media + "a=rtpmap:97 L24/48000/0\r\n") == .malformedLine("a=rtpmap:97 L24/48000/0"),
+        "no channels")
+    check(
+        refusal(head + media + "a=rtpmap:97 opus/48000/2\r\n") == .unsupportedEncoding("OPUS"),
+        "an encoding that is not carried")
     check(refusal(head + media) == .missingFormat, "a format that nothing says")
     check(refusal(head + media + "a=rtpmap:97 L24/0/2\r\n") == .invalidSampleRate, "a rate of nothing")
     check(refusal("v=0\r\nc=IN IP4 239.1.1.1/32\r\n" + first) == .missingSessionName, "no name")
-    check(refusal("s=x\r\nc=IN IP4 239.1.1.999\r\n" + first) == .malformedLine("c=IN IP4 239.1.1.999"),
-          "an octet above 255")
+    check(
+        refusal("s=x\r\nc=IN IP4 239.1.1.999\r\n" + first) == .malformedLine("c=IN IP4 239.1.1.999"),
+        "an octet above 255")
     let long = String(repeating: "a", count: 200) + ".example"
     let said = SDPParseError.invalidMulticastAddress(long).errorDescription ?? ""
     check(said.hasSuffix(String(repeating: "a", count: 120)) && said.count < 160, "a long address is cut")
@@ -96,16 +107,18 @@ func runSDPImportTests() {
 
     // A session of the list: as it is shown, and the rest by its description.
     func session(_ routes: [SessionDiscoveryRoute], port: Int = 5008, sdp: String) -> UnifiedSession {
-        UnifiedSession(name: "Listed", sourceAddress: "192.168.1.50", multicastAddress: "239.2.2.2",
-                       port: port, ptpDomain: 3, sdp: sdp, routes: routes, nmosSenderId: nil)
+        UnifiedSession(
+            name: "Listed", sourceAddress: "192.168.1.50", multicastAddress: "239.2.2.2",
+            port: port, ptpDomain: 3, sdp: sdp, routes: routes, nmosSenderId: nil)
     }
     let described = lines.joined(separator: "\r\n")
     let heard = try? SDPImport.parse(session([.sap, .nmos], sdp: described))
     checkEqual(heard?.name, "Listed", "the name it is listed under")
     check(heard?.multicastIP == "239.2.2.2" && heard?.port == 5008, "where it is listed")
     checkEqual(heard?.description, "Discovered over SAP + NMOS from 192.168.1.50", "who found it")
-    check(heard?.encoding == "L16" && heard?.sampleRate == 96000 && heard?.numChannels == 6 && heard?.ttl == 15,
-          "the format and the TTL it describes")
+    check(
+        heard?.encoding == "L16" && heard?.sampleRate == 96000 && heard?.numChannels == 6 && heard?.ttl == 15,
+        "the format and the TTL it describes")
     check(heard?.ptpDomain == 3, "the domain it is listed with")
     var why: SDPParseError?
     do { _ = try SDPImport.parse(session([.rtsp], sdp: "")) } catch { why = error as? SDPParseError }

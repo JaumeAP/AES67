@@ -4,8 +4,8 @@
 // The sample rate of the device: reading, setting and what locks it
 //
 
-import Foundation
 import CoreAudio
+import Foundation
 
 extension DriverManager {
     // MARK: - Sample Rate Management
@@ -110,8 +110,8 @@ extension DriverManager {
 
     enum SampleRateLock: Equatable {
         case free
-        case byProfile(String)   // profile name
-        case byStream(String)    // stream name
+        case byProfile(String)  // profile name
+        case byStream(String)  // stream name
     }
 
     /// Rates this device could be set to under the active profile — the

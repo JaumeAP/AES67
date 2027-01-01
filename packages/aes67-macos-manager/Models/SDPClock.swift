@@ -38,7 +38,8 @@ enum SDPClock {
         guard parts.count == 2 else { return nil }
         let fields = parts[1].split(whereSeparator: \.isWhitespace)
         guard fields.count == 2, fields[0] == "PTPv2",
-              fields[1].allSatisfy({ "0"..."9" ~= $0 }) else { return nil }
+            fields[1].allSatisfy({ "0"..."9" ~= $0 })
+        else { return nil }
         return UInt8(fields[1]).map(Int.init)
     }
 

@@ -13,13 +13,17 @@ extension DriverManager {
     /// Adds a stream, checking for sample rate compatibility
     /// Returns the result indicating success or the reason for failure, which
     /// the caller has to show: nothing else does.
-    func addStream(name: String, multicastIP: String, port: UInt16,
-                   numChannels: UInt16, sampleRate: UInt32, encoding: String,
-                   ttl: UInt8 = 32, ptpDomain: Int, description: String? = nil) -> AddStreamResult {
+    func addStream(
+        name: String, multicastIP: String, port: UInt16,
+        numChannels: UInt16, sampleRate: UInt32, encoding: String,
+        ttl: UInt8 = 32, ptpDomain: Int, description: String? = nil
+    ) -> AddStreamResult {
 
-        if let refusal = AddStreamResult.refusal(numChannels: numChannels, sampleRate: sampleRate,
-                                                 deviceRate: currentDeviceSampleRate,
-                                                 channelsUsed: totalChannelsUsed) {
+        if let refusal = AddStreamResult.refusal(
+            numChannels: numChannels, sampleRate: sampleRate,
+            deviceRate: currentDeviceSampleRate,
+            channelsUsed: totalChannelsUsed)
+        {
             return refusal
         }
 
@@ -60,10 +64,11 @@ extension DriverManager {
     /// The same for what a description says: one that was imported or dropped,
     /// or that of a session of the list.
     func addStream(_ parsed: ParsedSDPInfo) -> AddStreamResult {
-        addStream(name: parsed.name, multicastIP: parsed.multicastIP, port: parsed.port,
-                  numChannels: parsed.numChannels, sampleRate: parsed.sampleRate,
-                  encoding: parsed.encoding, ttl: parsed.ttl, ptpDomain: parsed.ptpDomain,
-                  description: parsed.description)
+        addStream(
+            name: parsed.name, multicastIP: parsed.multicastIP, port: parsed.port,
+            numChannels: parsed.numChannels, sampleRate: parsed.sampleRate,
+            encoding: parsed.encoding, ttl: parsed.ttl, ptpDomain: parsed.ptpDomain,
+            description: parsed.description)
     }
 
     /// Says in an alert why a stream was not added, for a caller that has no
@@ -73,12 +78,14 @@ extension DriverManager {
         case .success:
             break
         case .sampleRateMismatch(let streamRate, let deviceRate):
-            showAlert(title: "Cannot add \(name)",
-                      message: "It is at \(streamRate) Hz and the device at \(Int(deviceRate)) Hz. "
-                             + "Change the sample rate of the device first.")
+            showAlert(
+                title: "Cannot add \(name)",
+                message: "It is at \(streamRate) Hz and the device at \(Int(deviceRate)) Hz. "
+                    + "Change the sample rate of the device first.")
         case .channelLimitExceeded:
-            showAlert(title: "Cannot add \(name)",
-                      message: "With it the streams would have more than 128 channels.")
+            showAlert(
+                title: "Cannot add \(name)",
+                message: "With it the streams would have more than 128 channels.")
         }
     }
 
@@ -156,8 +163,9 @@ extension DriverManager {
     private func parseSDP(from url: URL) {
         let file = url.lastPathComponent
         do {
-            let parsed = try SDPImport.parse(String(contentsOf: url, encoding: .utf8),
-                                             fallbackName: url.deletingPathExtension().lastPathComponent)
+            let parsed = try SDPImport.parse(
+                String(contentsOf: url, encoding: .utf8),
+                fallbackName: url.deletingPathExtension().lastPathComponent)
             explainRefusal(addStream(parsed), of: parsed.name)
         } catch {
             showAlert(title: "Cannot import \(file)", message: error.localizedDescription)

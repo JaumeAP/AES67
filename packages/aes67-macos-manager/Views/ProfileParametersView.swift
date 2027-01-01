@@ -61,24 +61,32 @@ struct ProfileParametersView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onAppear { driverManager.refreshPtpPeers(); driverManager.refreshRtcpReceivers() }
+        .onAppear {
+            driverManager.refreshPtpPeers()
+            driverManager.refreshRtcpReceivers()
+        }
     }
 
     /// The list of Dolby elements found on the network by passive PTP
     /// observation, filtered to one side. Read-only for now — the next stage
     /// turns this list into the driver's own inputs/outputs.
     @ViewBuilder
-    private func foundElementsSection(_ peers: [DriverManager.DiscoveredPeer],
-                                      direction: DolbyIoDirection,
-                                      side: String) -> some View {
-        let resolved = direction == .input
+    private func foundElementsSection(
+        _ peers: [DriverManager.DiscoveredPeer],
+        direction: DolbyIoDirection,
+        side: String
+    ) -> some View {
+        let resolved =
+            direction == .input
             ? driverManager.resolvedInputChannels
             : driverManager.resolvedOutputChannels
         section("Detected elements (PTP) — \(side)") {
             if peers.isEmpty {
-                Text("None detected yet. Elements are discovered passively from PTP traffic — a Dolby unit appears here once it is on the network and exchanging PTP with this driver. Each chained DMA unit shows as its own entry.")
-                    .font(.caption).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "None detected yet. Elements are discovered passively from PTP traffic — a Dolby unit appears here once it is on the network and exchanging PTP with this driver. Each chained DMA unit shows as its own entry."
+                )
+                .font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(peers) { peer in
                     VStack(alignment: .leading, spacing: 4) {
@@ -95,10 +103,13 @@ struct ProfileParametersView: View {
                             Text("Model")
                                 .frame(width: 80, alignment: .leading)
                                 .foregroundColor(.secondary)
-                            Picker("", selection: Binding(
-                                get: { driverManager.assignedModelId(peer.clockId) ?? "" },
-                                set: { driverManager.assignPeerModel(peer.clockId, $0.isEmpty ? nil : $0) }
-                            )) {
+                            Picker(
+                                "",
+                                selection: Binding(
+                                    get: { driverManager.assignedModelId(peer.clockId) ?? "" },
+                                    set: { driverManager.assignPeerModel(peer.clockId, $0.isEmpty ? nil : $0) }
+                                )
+                            ) {
                                 Text("Unassigned").tag("")
                                 ForEach(DolbyModelCatalog.forDirection(direction)) { model in
                                     Text("\(model.displayName) · \(model.channels) ch").tag(model.id)
@@ -113,10 +124,12 @@ struct ProfileParametersView: View {
                     }
                     Divider()
                 }
-                let suggested = direction == .input
+                let suggested =
+                    direction == .input
                     ? driverManager.suggestedInputChannelCount
                     : driverManager.suggestedOutputChannelCount
-                let current = direction == .input
+                let current =
+                    direction == .input
                     ? driverManager.rxChannelCount
                     : driverManager.txChannelCount
                 let locked = driverManager.isDeviceActive
@@ -132,24 +145,29 @@ struct ProfileParametersView: View {
                     Button {
                         driverManager.applyDetectedLayout(direction)
                     } label: {
-                        Text(suggested == resolved
-                             ? "Set \(side) to \(suggested)"
-                             : "Set \(side) to \(suggested) (rounded up from \(resolved))")
+                        Text(
+                            suggested == resolved
+                                ? "Set \(side) to \(suggested)"
+                                : "Set \(side) to \(suggested) (rounded up from \(resolved))")
                     }
                     .disabled(locked || resolved == 0 || suggested == current)
-                    .help(locked
-                          ? "Uninstall the driver first — the channel layout is read when the driver starts."
-                          : "Sets the device's \(side) to fit the detected elements. Takes effect on the next driver start.")
+                    .help(
+                        locked
+                            ? "Uninstall the driver first — the channel layout is read when the driver starts."
+                            : "Sets the device's \(side) to fit the detected elements. Takes effect on the next driver start."
+                    )
                     Spacer()
                     Text("now: \(current)")
                         .font(.caption).foregroundColor(.secondary)
                 }
-                Text("Vendor is read from the OUI; PTP can't tell one Dolby model from another, so confirm each unit's model to set its channel count. "
-                     + (locked
-                        ? "Uninstall the driver to apply a new layout — it's read at driver start."
-                        : "Applying sets the device's \(side) to fit the detected elements, in groups of 8; it takes effect on the next driver start."))
-                    .font(.caption).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "Vendor is read from the OUI; PTP can't tell one Dolby model from another, so confirm each unit's model to set its channel count. "
+                        + (locked
+                            ? "Uninstall the driver to apply a new layout — it's read at driver start."
+                            : "Applying sets the device's \(side) to fit the detected elements, in groups of 8; it takes effect on the next driver start.")
+                )
+                .font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
                 // Output side only: a second, independent count of the actual
                 // receivers of our streams, from RTCP reports — a cross-check
@@ -165,9 +183,11 @@ struct ProfileParametersView: View {
                         Text("\(driverManager.rtcpReceivers.count)")
                             .font(.caption).bold()
                     }
-                    Text("A second, independent check: receivers of this driver's streams that send RTCP reports. Should agree with the slaves found above — but only appears for gear that emits RTCP, which Dolby's manuals don't confirm the amplifiers do. Zero here doesn't mean no receiver.")
-                        .font(.caption).foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        "A second, independent check: receivers of this driver's streams that send RTCP reports. Should agree with the slaves found above — but only appears for gear that emits RTCP, which Dolby's manuals don't confirm the amplifiers do. Zero here doesn't mean no receiver."
+                    )
+                    .font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -184,7 +204,7 @@ struct ProfileParametersView: View {
                 "Clock source",
                 value: driverManager.effectiveMasterCapable
                     ? (driverManager.ptpClockSourceKind == "internal"
-                       ? "Internal (this Mac)" : "Locked to another audio device")
+                        ? "Internal (this Mac)" : "Locked to another audio device")
                     : "External (slave only)",
                 locked: profile.ptpRole != .any,
                 note: profile.ptpRole != .any
@@ -198,18 +218,20 @@ struct ProfileParametersView: View {
                 "Direction",
                 value: {
                     switch profile.direction {
-                    case .receiveOnly:  return "Receive only"
+                    case .receiveOnly: return "Receive only"
                     case .transmitOnly: return "Transmit only"
-                    case .any:          return "Send and receive"
+                    case .any: return "Send and receive"
                     }
                 }(),
                 locked: profile.direction != .any,
                 note: {
                     switch profile.direction {
                     case .receiveOnly:
-                        return "\(profile.name) sends to this driver and has no network audio input — everything on the Outputs tab is locked."
+                        return
+                            "\(profile.name) sends to this driver and has no network audio input — everything on the Outputs tab is locked."
                     case .transmitOnly:
-                        return "\(profile.name) only receives from this driver and sends nothing back — everything on the Inputs tab is locked."
+                        return
+                            "\(profile.name) only receives from this driver and sends nothing back — everything on the Inputs tab is locked."
                     case .any:
                         return "Both directions are available under this profile."
                     }
@@ -272,9 +294,11 @@ struct ProfileParametersView: View {
         section("Channels in") {
             parameterRow(
                 "Input channels",
-                value: ruledOut ? "Unused" : "\(driverManager.totalRxChannelCount)"
-                    + (profile.maxTotalChannels > 0 && !ruledOut
-                       ? " (max \(profile.maxTotalChannels))" : ""),
+                value: ruledOut
+                    ? "Unused"
+                    : "\(driverManager.totalRxChannelCount)"
+                        + (profile.maxTotalChannels > 0 && !ruledOut
+                            ? " (max \(profile.maxTotalChannels))" : ""),
                 locked: ruledOut,
                 note: ruledOut
                     ? "The input selector on the main window is disabled under this profile."
@@ -300,7 +324,10 @@ struct ProfileParametersView: View {
                                 : "\(driverManager.playoutDelaySamples) samples",
                             value: Binding(
                                 get: { driverManager.playoutDelaySamples },
-                                set: { driverManager.playoutDelaySamples = $0; driverManager.saveAmplifierUnit() }
+                                set: {
+                                    driverManager.playoutDelaySamples = $0
+                                    driverManager.saveAmplifierUnit()
+                                }
                             ),
                             in: 0...DriverManager.maxPlayoutDelaySamples,
                             step: 48
@@ -309,12 +336,14 @@ struct ProfileParametersView: View {
                     }
                     Spacer()
                 }
-                Text(ruledOut
-                     ? "No receive streams under this profile."
-                     : "How much audio a receiver holds back before playing, as a cushion against network jitter. Every sample of it is latency, so raise it only as far as the dropouts need — 48 samples is 1 ms at 48 kHz. Dolby calls the same control Safety Buffer. Applies to streams added after the change.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    ruledOut
+                        ? "No receive streams under this profile."
+                        : "How much audio a receiver holds back before playing, as a cushion against network jitter. Every sample of it is latency, so raise it only as far as the dropouts need — 48 samples is 1 ms at 48 kHz. Dolby calls the same control Safety Buffer. Applies to streams added after the change."
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
 
@@ -324,14 +353,14 @@ struct ProfileParametersView: View {
                 value: ruledOut
                     ? "Unused"
                     : (profile.recommendedMulticastAddress.isEmpty
-                       ? "Per stream"
-                       : "\(profile.recommendedMulticastAddress) (factory default)"),
+                        ? "Per stream"
+                        : "\(profile.recommendedMulticastAddress) (factory default)"),
                 locked: ruledOut,
                 note: ruledOut
                     ? "No receive streams can be added under this profile."
                     : (profile.requiredMulticastPrefix.isEmpty
-                       ? "Entered per stream when adding one, or taken from an imported SDP file. A factory default is a starting point — installations with more than one auditorium on a network give each its own address."
-                       : "\(profile.name) requires addresses inside \(profile.requiredMulticastPrefix).0.0/16 — streams outside it are rejected.")
+                        ? "Entered per stream when adding one, or taken from an imported SDP file. A factory default is a starting point — installations with more than one auditorium on a network give each its own address."
+                        : "\(profile.name) requires addresses inside \(profile.requiredMulticastPrefix).0.0/16 — streams outside it are rejected.")
             )
             parameterRow(
                 "Port",
@@ -363,9 +392,11 @@ struct ProfileParametersView: View {
         section("Channels out") {
             parameterRow(
                 "Output channels",
-                value: ruledOut ? "Unused" : "\(driverManager.totalTxChannelCount)"
-                    + (profile.maxTotalChannels > 0 && !ruledOut
-                       ? " (max \(profile.maxTotalChannels))" : ""),
+                value: ruledOut
+                    ? "Unused"
+                    : "\(driverManager.totalTxChannelCount)"
+                        + (profile.maxTotalChannels > 0 && !ruledOut
+                            ? " (max \(profile.maxTotalChannels))" : ""),
                 locked: ruledOut,
                 note: ruledOut
                     ? "The output selector on the main window is disabled under this profile."
@@ -379,14 +410,14 @@ struct ProfileParametersView: View {
                 value: ruledOut
                     ? "Unused"
                     : (profile.recommendedMulticastAddress.isEmpty
-                       ? "Per stream"
-                       : "\(profile.recommendedMulticastAddress) (factory default)"),
+                        ? "Per stream"
+                        : "\(profile.recommendedMulticastAddress) (factory default)"),
                 locked: ruledOut,
                 note: ruledOut
                     ? "No transmit streams can be created under this profile."
                     : (profile.requiredMulticastPrefix.isEmpty
-                       ? "A factory default is a starting point — installations with more than one auditorium on a network give each its own address."
-                       : "\(profile.name) requires addresses inside \(profile.requiredMulticastPrefix).0.0/16.")
+                        ? "A factory default is a starting point — installations with more than one auditorium on a network give each its own address."
+                        : "\(profile.name) requires addresses inside \(profile.requiredMulticastPrefix).0.0/16.")
             )
             if !ruledOut {
                 amplifierUnitRow
@@ -436,11 +467,13 @@ struct ProfileParametersView: View {
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if driverManager.isDeviceActive {
-                Label("The device is active — parameters read at startup are locked. Deactivate it to change them.",
-                      systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Label(
+                    "The device is active — parameters read at startup are locked. Deactivate it to change them.",
+                    systemImage: "info.circle"
+                )
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -452,9 +485,10 @@ struct ProfileParametersView: View {
         let value: String = {
             switch profile.ptpRole {
             case .forcedMaster: return "Master (grandmaster)"
-            case .forcedSlave:  return "Slave"
-            case .any:          return driverManager.effectiveMasterCapable
-                                    ? "Master when BMCA elects us" : "Slave only"
+            case .forcedSlave: return "Slave"
+            case .any:
+                return driverManager.effectiveMasterCapable
+                    ? "Master when BMCA elects us" : "Slave only"
             }
         }()
         return parameterRow(
@@ -473,8 +507,8 @@ struct ProfileParametersView: View {
             value: profile.domainIsFixed
                 ? "\(profile.fixedDomain)"
                 : (profile.recommendedPtpDomain >= 0
-                   ? "\(profile.recommendedPtpDomain) (factory default)"
-                   : "Set per stream"),
+                    ? "\(profile.recommendedPtpDomain) (factory default)"
+                    : "Set per stream"),
             locked: profile.domainIsFixed,
             note: profile.domainIsFixed
                 ? "\(profile.name)'s mandatory configuration — streams on any other domain are rejected."
@@ -504,10 +538,13 @@ struct ProfileParametersView: View {
                         }
                         return r
                     }()
-                    Picker("", selection: Binding(
-                        get: { driverManager.currentDeviceSampleRate },
-                        set: { _ = driverManager.setDeviceSampleRate($0) }
-                    )) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { driverManager.currentDeviceSampleRate },
+                            set: { _ = driverManager.setDeviceSampleRate($0) }
+                        )
+                    ) {
                         ForEach(options, id: \.self) { rate in
                             let permitted = driverManager.selectableSampleRates.contains(rate)
                             Text("\(Int(rate) / 1000) kHz" + (permitted ? "" : " (not in profile)")).tag(rate)
@@ -524,19 +561,23 @@ struct ProfileParametersView: View {
                 }
                 Spacer()
             }
-            Text({
-                switch lock {
-                case .free:
-                    return "What the device presents to Core Audio. Streams must match it — one that doesn't is refused rather than resampled."
-                case .byProfile(let name):
-                    return "\(name) permits only this rate, so there is nothing to choose."
-                case .byStream(let stream):
-                    return "Following the stream that's already running (\(stream)). The device has to match what it receives; changing it now would break that stream. Stop it to choose a different rate."
-                }
-            }())
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                {
+                    switch lock {
+                    case .free:
+                        return
+                            "What the device presents to Core Audio. Streams must match it — one that doesn't is refused rather than resampled."
+                    case .byProfile(let name):
+                        return "\(name) permits only this rate, so there is nothing to choose."
+                    case .byStream(let stream):
+                        return
+                            "Following the stream that's already running (\(stream)). The device has to match what it receives; changing it now would break that stream. Stop it to choose a different rate."
+                    }
+                }()
+            )
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -561,10 +602,16 @@ struct ProfileParametersView: View {
                 Text("Amplifier unit")
                     .frame(width: 220, alignment: .leading)
                 if multiUnit {
-                    Picker("", selection: Binding(
-                        get: { driverManager.amplifierUnit },
-                        set: { driverManager.amplifierUnit = $0; driverManager.saveAmplifierUnit() }
-                    )) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { driverManager.amplifierUnit },
+                            set: {
+                                driverManager.amplifierUnit = $0
+                                driverManager.saveAmplifierUnit()
+                            }
+                        )
+                    ) {
                         ForEach(driverManager.amplifierUnitChoices, id: \.self) { unit in
                             Text(DriverManager.amplifierUnitLabel(unit)).tag(unit)
                         }
@@ -592,10 +639,13 @@ struct ProfileParametersView: View {
                         Text("\(DriverManager.amplifierUnitLabel(i + 1)) unit size")
                             .frame(width: 220, alignment: .leading)
                             .foregroundColor(.secondary)
-                        Picker("", selection: Binding(
-                            get: { driverManager.precedingUnitChannel(i) },
-                            set: { driverManager.setPrecedingUnitChannel(i, $0) }
-                        )) {
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { driverManager.precedingUnitChannel(i) },
+                                set: { driverManager.setPrecedingUnitChannel(i, $0) }
+                            )
+                        ) {
                             ForEach(DriverManager.chainUnitSizeChoices, id: \.self) { ch in
                                 Text(ch == 0 ? "Same as output" : "\(ch) ch").tag(ch)
                             }
@@ -607,12 +657,14 @@ struct ProfileParametersView: View {
                     }
                 }
             }
-            Text(multiUnit
-                 ? "Up to \(profile.maxUnits) units chain in one auditorium, each carrying the next block of channels. Selecting a unit shifts this driver's flows to that unit's own source ports. Units need not be the same size — set each preceding unit's channel count above so the source ports line up (a 16/24/32-channel unit takes 2/3/4 source ports)."
-                 : "\(profile.name) is a single-unit profile — nothing to select.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                multiUnit
+                    ? "Up to \(profile.maxUnits) units chain in one auditorium, each carrying the next block of channels. Selecting a unit shifts this driver's flows to that unit's own source ports. Units need not be the same size — set each preceding unit's channel count above so the source ports line up (a 16/24/32-channel unit takes 2/3/4 source ports)."
+                    : "\(profile.name) is a single-unit profile — nothing to select."
+            )
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 

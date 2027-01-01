@@ -195,7 +195,8 @@ struct SDPLines {
         }
         guard let gap = text.range(of: "::") else { return groups(text, last: true) == 8 }
         guard let before = groups(text[..<gap.lowerBound], last: false),
-              let after = groups(text[gap.upperBound...], last: true) else { return false }
+            let after = groups(text[gap.upperBound...], last: true)
+        else { return false }
         return before + after <= 7
     }
 
@@ -224,7 +225,8 @@ struct SDPLines {
     /// Digits only: Swift's own conversion takes a sign too.
     private static func number(_ text: Substring, upTo max: UInt64) -> UInt64? {
         guard !text.isEmpty, text.allSatisfy({ isDigit($0) }), let value = UInt64(text),
-              value <= max else { return nil }
+            value <= max
+        else { return nil }
         return value
     }
 
@@ -242,7 +244,8 @@ struct SDPLines {
                 isWellFormed = Self.isOrigin(value)
             } else if line.hasPrefix("t=") {
                 let times = Self.fields(value)
-                isWellFormed = times.count >= 2
+                isWellFormed =
+                    times.count >= 2
                     && times.prefix(2).allSatisfy { Self.number($0, upTo: .max) != nil }
             } else if line.hasPrefix("a=") {
                 isWellFormed = readAttribute(value)
@@ -310,7 +313,7 @@ struct SDPLines {
             countAt = 2
         }
         guard parts.count <= countAt + 1,
-              parts.count <= countAt || Self.number(parts[countAt], upTo: UInt64(UInt32.max)) != nil
+            parts.count <= countAt || Self.number(parts[countAt], upTo: UInt64(UInt32.max)) != nil
         else { return false }
         ttl = stated
         address = String(parts[0])
@@ -325,8 +328,9 @@ struct SDPLines {
         guard fields.count >= 4 else { return false }
         let ports = fields[1].split(separator: "/", omittingEmptySubsequences: false)
         guard ports.count <= 2, ports.allSatisfy({ Self.number($0, upTo: 65535) != nil }),
-              let stated = UInt16(ports[0]),
-              let type = Self.number(fields[3], upTo: 127).map(UInt8.init) else { return false }
+            let stated = UInt16(ports[0]),
+            let type = Self.number(fields[3], upTo: 127).map(UInt8.init)
+        else { return false }
         port = stated
         payloadType = type
         // The two that need no a=rtpmap (RFC 3551 table 4).
@@ -341,12 +345,14 @@ struct SDPLines {
     private mutating func readFormat(_ value: Substring) -> Bool {
         let fields = Self.fields(value)
         guard fields.count >= 2,
-              let type = Self.number(fields[0], upTo: 127).map(UInt8.init) else { return false }
+            let type = Self.number(fields[0], upTo: 127).map(UInt8.init)
+        else { return false }
         let parts = fields[1].split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2 || parts.count == 3, !parts[0].isEmpty,
-              let sampleRate = Self.number(parts[1], upTo: UInt64(UInt32.max)).map(UInt32.init),
-              let channels = parts.count == 3 ? Self.number(parts[2], upTo: 65535).map(UInt16.init) : 1,
-              channels > 0 else { return false }
+            let sampleRate = Self.number(parts[1], upTo: UInt64(UInt32.max)).map(UInt32.init),
+            let channels = parts.count == 3 ? Self.number(parts[2], upTo: 65535).map(UInt16.init) : 1,
+            channels > 0
+        else { return false }
         // One for another payload type is well formed and not ours.
         if type == payloadType {
             // The names are case-insensitive (RFC 4855 sec 3).

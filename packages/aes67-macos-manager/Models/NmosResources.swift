@@ -36,12 +36,12 @@ struct NmosReceiver: Identifiable, Equatable {
 /// the column Dante Controller calls "Clock Status" -- who is master, and
 /// whether this device is locked to it.
 struct NmosClock: Equatable {
-    let name: String            // "clk0"
-    let refType: String         // "internal", "ptp"
+    let name: String  // "clk0"
+    let refType: String  // "internal", "ptp"
     let traceable: Bool
     let locked: Bool
-    let grandmasterId: String   // empty when the node does not say
-    let version: String         // "IEEE1588-2008"
+    let grandmasterId: String  // empty when the node does not say
+    let version: String  // "IEEE1588-2008"
 
     var summary: String {
         if refType == "internal" { return "Internal" }
@@ -53,7 +53,7 @@ struct NmosClock: Equatable {
 
 /// One channel of an IS-08 input or output: what a grid row and column are.
 struct NmosChannel: Identifiable, Equatable {
-    let id: String              // "0", "1" — the index IS-08 addresses it by
+    let id: String  // "0", "1" — the index IS-08 addresses it by
     let label: String
 
     var index: Int { Int(id) ?? 0 }
@@ -153,9 +153,10 @@ enum NmosDecoding {
         for device in try array(data) {
             for control in device["controls"] as? [[String: Any]] ?? [] {
                 guard let type = control["type"] as? String,
-                      type.hasPrefix(urnPrefix),
-                      let href = control["href"] as? String,
-                      let url = URL(string: href.hasSuffix("/") ? href : href + "/") else { continue }
+                    type.hasPrefix(urnPrefix),
+                    let href = control["href"] as? String,
+                    let url = URL(string: href.hasSuffix("/") ? href : href + "/")
+                else { continue }
                 return url
             }
         }
@@ -167,12 +168,13 @@ enum NmosDecoding {
     static func clocks(nodeSelf data: Data) throws -> [NmosClock] {
         let node = try object(data)
         return (node["clocks"] as? [[String: Any]] ?? []).map { clock in
-            NmosClock(name: clock["name"] as? String ?? "",
-                      refType: clock["ref_type"] as? String ?? "internal",
-                      traceable: clock["traceable"] as? Bool ?? false,
-                      locked: clock["locked"] as? Bool ?? false,
-                      grandmasterId: clock["gmid"] as? String ?? "",
-                      version: clock["version"] as? String ?? "")
+            NmosClock(
+                name: clock["name"] as? String ?? "",
+                refType: clock["ref_type"] as? String ?? "internal",
+                traceable: clock["traceable"] as? Bool ?? false,
+                locked: clock["locked"] as? Bool ?? false,
+                grandmasterId: clock["gmid"] as? String ?? "",
+                version: clock["version"] as? String ?? "")
         }
     }
 
@@ -186,13 +188,15 @@ enum NmosDecoding {
                 let channels = (port["channels"] as? [[String: Any]] ?? [])
                     .enumerated()
                     .map { index, channel in
-                        NmosChannel(id: String(index),
-                                    label: channel["label"] as? String ?? "Channel \(index + 1)")
+                        NmosChannel(
+                            id: String(index),
+                            label: channel["label"] as? String ?? "Channel \(index + 1)")
                     }
                 let properties = port["properties"] as? [String: Any] ?? [:]
-                return NmosIOPort(id: id,
-                                  label: properties["name"] as? String ?? id,
-                                  channels: channels)
+                return NmosIOPort(
+                    id: id,
+                    label: properties["name"] as? String ?? id,
+                    channels: channels)
             }
             .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
         }
@@ -208,9 +212,10 @@ enum NmosDecoding {
             guard let channels = value as? [String: Any] else { continue }
             for (channelIndex, entry) in channels {
                 guard let action = entry as? [String: Any],
-                      let inputId = action["input"] as? String,
-                      let inputChannel = action["channel_index"] as? Int,
-                      let outputChannel = Int(channelIndex) else { continue }
+                    let inputId = action["input"] as? String,
+                    let inputChannel = action["channel_index"] as? Int,
+                    let outputChannel = Int(channelIndex)
+                else { continue }
                 active[NmosChannelMap.key(output: outputId, channel: outputChannel)] =
                     NmosChannelMap.value(input: inputId, channel: inputChannel)
             }
@@ -253,12 +258,15 @@ enum NmosDecoding {
     /// which is the same difference that makes a sender's patch say
     /// `destination_ip` where a receiver's says `multicast_ip`.
     static func senderActive(_ data: Data) throws
-        -> (destination: String, port: Int, masterEnable: Bool) {
+        -> (destination: String, port: Int, masterEnable: Bool)
+    {
         let active = try object(data)
         let params = (active["transport_params"] as? [[String: Any]] ?? []).first ?? [:]
-        return (params["destination_ip"] as? String ?? "",
-                params["destination_port"] as? Int ?? 0,
-                active["master_enable"] as? Bool ?? false)
+        return (
+            params["destination_ip"] as? String ?? "",
+            params["destination_port"] as? Int ?? 0,
+            active["master_enable"] as? Bool ?? false
+        )
     }
 
     static func active(_ data: Data) throws -> (senderId: String?, masterEnable: Bool) {
@@ -287,8 +295,10 @@ enum NmosPatch {
 
     /// One IS-08 crosspoint, applied immediately: an input channel onto an
     /// output channel, or nothing onto it, which is IS-08's way of muting.
-    static func mapChannel(output: String, outputChannel: Int,
-                           input: String?, inputChannel: Int?) -> Data {
+    static func mapChannel(
+        output: String, outputChannel: Int,
+        input: String?, inputChannel: Int?
+    ) -> Data {
         let action: [String: Any] = [
             "input": input as Any? ?? NSNull(),
             "channel_index": inputChannel as Any? ?? NSNull(),
@@ -398,13 +408,17 @@ struct RoutingMatrix: Equatable {
         var rows: [Row] = []
         for node in sorted {
             for sender in node.senders.sorted(by: { byLabel($0.label, $1.label) }) {
-                columns.append(Column(id: sender.id, nodeLabel: node.label, label: sender.label,
-                                      reachable: node.reachable, sender: sender))
+                columns.append(
+                    Column(
+                        id: sender.id, nodeLabel: node.label, label: sender.label,
+                        reachable: node.reachable, sender: sender))
             }
             for receiver in node.receivers.sorted(by: { byLabel($0.label, $1.label) }) {
-                rows.append(Row(id: receiver.id, nodeLabel: node.label, label: receiver.label,
-                                reachable: node.reachable, writable: node.connectionRoot != nil,
-                                receiver: receiver, node: node))
+                rows.append(
+                    Row(
+                        id: receiver.id, nodeLabel: node.label, label: receiver.label,
+                        reachable: node.reachable, writable: node.connectionRoot != nil,
+                        receiver: receiver, node: node))
             }
         }
         // Node ids come off the network and nothing on the link guarantees
@@ -412,9 +426,11 @@ struct RoutingMatrix: Equatable {
         // default --host announce the same one. uniqueKeysWithValues traps
         // on that, which would take the whole app down over somebody
         // else's duplicate; the first one seen wins instead.
-        return RoutingMatrix(columns: columns, rows: rows,
-                             nodesById: Dictionary(nodes.map { ($0.id, $0) },
-                                                   uniquingKeysWith: { first, _ in first }))
+        return RoutingMatrix(
+            columns: columns, rows: rows,
+            nodesById: Dictionary(
+                nodes.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }))
     }
 
     func cell(row: Row, column: Column) -> Cell {

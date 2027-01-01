@@ -46,7 +46,7 @@ let package = Package(
                 "DriverManager.cpp",
                 "DriverManager.h",
                 "ManagerAppTests",
-                "README.md"
+                "README.md",
             ],
             sources: [
                 "AES67ManagerApp.swift",
@@ -88,7 +88,7 @@ let package = Package(
                 "Models/SDPLines.swift",
                 "Models/SDPClock.swift",
                 "Models/SDPImport.swift",
-                "Models/PrivilegedScript.swift"
+                "Models/PrivilegedScript.swift",
             ]
         )
     ]

@@ -48,9 +48,10 @@ struct DriverInstaller {
     /// password to give. It need not wait for the daemon: the driver measures
     /// by itself until one that it understands answers, whenever that is.
     func install(from source: String, to destination: String, completion: @escaping () -> Void) {
-        let copied = runPrivileged(Self.installCommands(from: source, to: destination),
-                                   title: "Install Failed", failed: "Could not install the AES67 driver",
-                                   unbuilt: "The install command could not be built.")
+        let copied = runPrivileged(
+            Self.installCommands(from: source, to: destination),
+            title: "Install Failed", failed: "Could not install the AES67 driver",
+            unbuilt: "The install command could not be built.")
         // Either way: the switch should reflect what's actually there, not
         // what we asked for.
         refresh(true)
@@ -62,9 +63,10 @@ struct DriverInstaller {
     /// The daemon and the login item go only once the driver has: a password
     /// that is not given leaves all three.
     func uninstall(at destination: String) {
-        let removed = runPrivileged(Self.uninstallCommands(of: destination),
-                                    title: "Uninstall Failed", failed: "Could not remove the AES67 driver",
-                                    unbuilt: "The uninstall command could not be built.")
+        let removed = runPrivileged(
+            Self.uninstallCommands(of: destination),
+            title: "Uninstall Failed", failed: "Could not remove the AES67 driver",
+            unbuilt: "The uninstall command could not be built.")
         if removed {
             unregisterDaemon()
             setLaunchAtLogin(false)
@@ -72,8 +74,10 @@ struct DriverInstaller {
         refresh(false)
     }
 
-    private func runPrivileged(_ commands: [String], title: String, failed: String,
-                               unbuilt: String) -> Bool {
+    private func runPrivileged(
+        _ commands: [String], title: String, failed: String,
+        unbuilt: String
+    ) -> Bool {
         guard let script = PrivilegedScript.adminShell(commands) else {
             say(title, "\(unbuilt) This is a defect, not something to retry.")
             return false

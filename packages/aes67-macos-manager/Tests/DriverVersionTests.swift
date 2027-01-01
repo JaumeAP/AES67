@@ -16,8 +16,8 @@ func runDriverVersionTests() {
     checkEqual(DriverVersion.text(of: nil), nil, "no Info.plist")
 
     let later: [(String, String)] = [
-        ("0.1.3 2", "0.1.3 1"),    // only the build
-        ("0.1.3 10", "0.1.3 9"),   // as a number, not as text
+        ("0.1.3 2", "0.1.3 1"),  // only the build
+        ("0.1.3 10", "0.1.3 9"),  // as a number, not as text
         ("0.1.10 1", "0.1.9 5"),
         ("0.2.0 1", "0.1.9 212"),
         ("1.0.0 1", "0.9.9 1"),

@@ -1,16 +1,16 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 
 // MARK: - PTP Health Status
 
 enum PTPHealth: String {
-    case master = "Master"        // This Mac is the reference: it follows nobody
+    case master = "Master"  // This Mac is the reference: it follows nobody
     case excellent = "Excellent"  // Locked, deviation < 1 us
-    case good = "Good"            // Locked, deviation < 100 us
-    case degraded = "Degraded"    // Locked, deviation above that
-    case unknown = "Unknown"      // Locked, deviation not known
-    case notLocked = "Not Locked" // Not synchronized
-    case noMaster = "No Master"   // No PTP master found
+    case good = "Good"  // Locked, deviation < 100 us
+    case degraded = "Degraded"  // Locked, deviation above that
+    case unknown = "Unknown"  // Locked, deviation not known
+    case notLocked = "Not Locked"  // Not synchronized
+    case noMaster = "No Master"  // No PTP master found
 }
 
 struct PTPDiagnosticView: View {
@@ -129,11 +129,13 @@ struct PTPDiagnosticView: View {
         switch ptpHealth {
         case .master:
             GroupBox {
-                Label("This Mac is the PTP grandmaster. The others follow its clock, and it follows none.",
-                      systemImage: "crown")
-                    .foregroundColor(.green)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.vertical, 4)
+                Label(
+                    "This Mac is the PTP grandmaster. The others follow its clock, and it follows none.",
+                    systemImage: "crown"
+                )
+                .foregroundColor(.green)
+                .font(.subheadline.weight(.semibold))
+                .padding(.vertical, 4)
             } label: {
                 Label("Synchronization Status", systemImage: "arrow.triangle.2.circlepath")
             }
@@ -154,7 +156,8 @@ struct PTPDiagnosticView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         GuidanceRow(icon: "network", text: "Check network connection and cable")
                         GuidanceRow(icon: "switch.2", text: "Ensure PTP-capable switch is configured correctly")
-                        GuidanceRow(icon: "arrow.triangle.branch", text: "Verify multicast routing is enabled (IGMP snooping)")
+                        GuidanceRow(
+                            icon: "arrow.triangle.branch", text: "Verify multicast routing is enabled (IGMP snooping)")
                         GuidanceRow(icon: "flame", text: "Check firewall settings for PTP ports (319, 320)")
                         GuidanceRow(icon: "clock", text: "Confirm a PTP grandmaster is running on the network")
                     }
@@ -180,8 +183,11 @@ struct PTPDiagnosticView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         GuidanceRow(icon: "timer", text: "Wait 30-60 seconds for initial synchronization")
                         GuidanceRow(icon: "waveform.path.ecg", text: "Check for network congestion or packet loss")
-                        GuidanceRow(icon: "number", text: "Verify PTP domain matches your network (currently: \(currentDomain))")
-                        GuidanceRow(icon: "chart.line.uptrend.xyaxis", text: "Monitor Sync/Follow-Up message counts increasing")
+                        GuidanceRow(
+                            icon: "number", text: "Verify PTP domain matches your network (currently: \(currentDomain))"
+                        )
+                        GuidanceRow(
+                            icon: "chart.line.uptrend.xyaxis", text: "Monitor Sync/Follow-Up message counts increasing")
                     }
 
                     if syncMessagesReceived == 0 {
@@ -210,7 +216,8 @@ struct PTPDiagnosticView: View {
                         .foregroundColor(.secondary)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        GuidanceRow(icon: "network.badge.shield.half.filled", text: "Check for network asymmetry or congestion")
+                        GuidanceRow(
+                            icon: "network.badge.shield.half.filled", text: "Check for network asymmetry or congestion")
                         GuidanceRow(icon: "switch.2", text: "Ensure boundary clocks are properly configured")
                         GuidanceRow(icon: "cable.connector", text: "Verify cable quality and connection integrity")
                         GuidanceRow(icon: "cpu", text: "Reduce system load if CPU usage is high")
@@ -223,11 +230,13 @@ struct PTPDiagnosticView: View {
 
         case .unknown:
             GroupBox {
-                Label("Clock is locked. How steadily it follows its master is not known yet.",
-                      systemImage: "questionmark.circle")
-                    .foregroundColor(.secondary)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.vertical, 4)
+                Label(
+                    "Clock is locked. How steadily it follows its master is not known yet.",
+                    systemImage: "questionmark.circle"
+                )
+                .foregroundColor(.secondary)
+                .font(.subheadline.weight(.semibold))
+                .padding(.vertical, 4)
             } label: {
                 Label("Sync Quality", systemImage: "waveform.path.ecg")
             }
@@ -289,9 +298,12 @@ struct PTPDiagnosticView: View {
         if firewallBlockingPTP || firewallBlockingRTP {
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("macOS firewall may be blocking network audio traffic.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                        .font(.subheadline.weight(.semibold))
+                    Label(
+                        "macOS firewall may be blocking network audio traffic.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundColor(.orange)
+                    .font(.subheadline.weight(.semibold))
 
                     Divider()
 
@@ -314,7 +326,9 @@ struct PTPDiagnosticView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         GuidanceRow(icon: "1.circle.fill", text: "Open System Settings > Network > Firewall")
                         GuidanceRow(icon: "2.circle.fill", text: "Click 'Options...' to view firewall options")
-                        GuidanceRow(icon: "3.circle.fill", text: "Add AES67 Manager to allowed apps, or use Terminal commands below")
+                        GuidanceRow(
+                            icon: "3.circle.fill",
+                            text: "Add AES67 Manager to allowed apps, or use Terminal commands below")
                     }
 
                     Divider()
@@ -326,7 +340,9 @@ struct PTPDiagnosticView: View {
                         .buttonStyle(.borderedProminent)
 
                         Button(action: copyFirewallCommands) {
-                            Label(showCopiedFeedback ? "Copied!" : "Copy Fix Commands", systemImage: showCopiedFeedback ? "checkmark" : "doc.on.doc")
+                            Label(
+                                showCopiedFeedback ? "Copied!" : "Copy Fix Commands",
+                                systemImage: showCopiedFeedback ? "checkmark" : "doc.on.doc")
                         }
                         .buttonStyle(.bordered)
                         .animation(.easeInOut(duration: 0.2), value: showCopiedFeedback)
@@ -404,27 +420,27 @@ struct PTPDiagnosticView: View {
     private func copyFirewallCommands() {
         let appPath = Bundle.main.bundlePath
         let commands = """
-        # AES67 Manager Firewall Configuration Commands
-        # Run these commands in Terminal with administrator privileges
+            # AES67 Manager Firewall Configuration Commands
+            # Run these commands in Terminal with administrator privileges
 
-        # Allow AES67 Manager through the macOS Application Firewall
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "\(appPath)"
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "\(appPath)"
+            # Allow AES67 Manager through the macOS Application Firewall
+            sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "\(appPath)"
+            sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp "\(appPath)"
 
-        # Verify the app is allowed
-        sudo /usr/libexec/ApplicationFirewall/socketfilterfw --listapps | grep -i aes67
+            # Verify the app is allowed
+            sudo /usr/libexec/ApplicationFirewall/socketfilterfw --listapps | grep -i aes67
 
-        # Alternative: If using pf firewall, add these rules to /etc/pf.conf
-        # pass in quick proto udp from any to any port 319  # PTP Event
-        # pass in quick proto udp from any to any port 320  # PTP General
-        # pass in quick proto udp from any to any port 5004:5100  # RTP Audio range
-        # pass in quick proto udp from any to any port 9875 # SAP Discovery
+            # Alternative: If using pf firewall, add these rules to /etc/pf.conf
+            # pass in quick proto udp from any to any port 319  # PTP Event
+            # pass in quick proto udp from any to any port 320  # PTP General
+            # pass in quick proto udp from any to any port 5004:5100  # RTP Audio range
+            # pass in quick proto udp from any to any port 9875 # SAP Discovery
 
-        # To temporarily disable firewall for testing (NOT recommended for production):
-        # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off
-        # Re-enable with:
-        # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
-        """
+            # To temporarily disable firewall for testing (NOT recommended for production):
+            # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off
+            # Re-enable with:
+            # sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
+            """
 
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(commands, forType: .string)
@@ -525,9 +541,10 @@ struct PTPDiagnosticView: View {
                             .background(isLiveData ? Color.green.opacity(0.2) : Color.orange.opacity(0.2))
                             .foregroundColor(isLiveData ? .green : .orange)
                             .cornerRadius(4)
-                            .help(isLiveData
-                                  ? "Reading the running driver's actual state"
-                                  : "Driver not reachable — showing simulated data")
+                            .help(
+                                isLiveData
+                                    ? "Reading the running driver's actual state"
+                                    : "Driver not reachable — showing simulated data")
                     }
                 }
 
@@ -545,21 +562,33 @@ struct PTPDiagnosticView: View {
                         // this is on, the driver runs no PTP clock at all
                         // and everything below (and every figure on this
                         // screen) is inert.
-                        Toggle("Run a PTP clock", isOn: Binding(
-                            get: { driverManager.ptpEnabled },
-                            set: { driverManager.setPTPEnabledByUser($0) }
-                        ))
-                        Text("On by default: the driver follows the network's clock, and the timestamps of what it sends come from it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Toggle(
+                            "Run a PTP clock",
+                            isOn: Binding(
+                                get: { driverManager.ptpEnabled },
+                                set: { driverManager.setPTPEnabledByUser($0) }
+                            ))
+                        Text(
+                            "On by default: the driver follows the network's clock, and the timestamps of what it sends come from it. Without a clock to follow, it goes on with this Mac's own. Takes effect the next time Core Audio starts the driver."
+                        )
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                        Toggle("Refuse audio until the clock locks", isOn: Binding(
-                            get: { driverManager.ptpRequireLock },
-                            set: { driverManager.ptpRequireLock = $0; driverManager.savePTPMasterSettings() }
-                        ))
+                        Toggle(
+                            "Refuse audio until the clock locks",
+                            isOn: Binding(
+                                get: { driverManager.ptpRequireLock },
+                                set: {
+                                    driverManager.ptpRequireLock = $0
+                                    driverManager.savePTPMasterSettings()
+                                }
+                            )
+                        )
                         .disabled(!driverManager.ptpEnabled)
-                        .help("A stream stays silent until the PTP clock has locked, and then starts by itself. Losing the lock later does not stop it. On a working system this can only ever take audio away.")
+                        .help(
+                            "A stream stays silent until the PTP clock has locked, and then starts by itself. Losing the lock later does not stop it. On a working system this can only ever take audio away."
+                        )
 
                         Divider()
 
@@ -574,17 +603,24 @@ struct PTPDiagnosticView: View {
                             HStack {
                                 Image(systemName: "lock.fill")
                                     .foregroundColor(.secondary)
-                                Text((forcedMaster
-                                      ? "Always PTP master (fixed by "
-                                      : "Always PTP slave (fixed by ")
-                                     + driverManager.activeCompatibilityProfile.name + ")")
-                                    .foregroundColor(.secondary)
+                                Text(
+                                    (forcedMaster
+                                        ? "Always PTP master (fixed by "
+                                        : "Always PTP slave (fixed by ")
+                                        + driverManager.activeCompatibilityProfile.name + ")"
+                                )
+                                .foregroundColor(.secondary)
                             }
                         } else {
-                            Toggle("Act as PTP master when eligible (BMCA decides)", isOn: Binding(
-                                get: { driverManager.ptpMasterCapable },
-                                set: { driverManager.ptpMasterCapable = $0; driverManager.savePTPMasterSettings() }
-                            ))
+                            Toggle(
+                                "Act as PTP master when eligible (BMCA decides)",
+                                isOn: Binding(
+                                    get: { driverManager.ptpMasterCapable },
+                                    set: {
+                                        driverManager.ptpMasterCapable = $0
+                                        driverManager.savePTPMasterSettings()
+                                    }
+                                ))
                         }
 
                         if driverManager.effectiveMasterCapable {
@@ -610,22 +646,26 @@ struct PTPDiagnosticView: View {
                             // the clock quality drops at the same moment
                             // and the cause isn't otherwise visible.
                             if driverManager.selectedClockSourceMissing {
-                                Label("The selected clock device isn't available right now, so this driver has fallen back to its own clock and is advertising itself as a poor one. If it's Avid hardware, Pro Tools has it — see below.",
-                                      systemImage: "exclamationmark.triangle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.orange)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                Label(
+                                    "The selected clock device isn't available right now, so this driver has fallen back to its own clock and is advertising itself as a poor one. If it's Avid hardware, Pro Tools has it — see below.",
+                                    systemImage: "exclamationmark.triangle.fill"
+                                )
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
 
                             // Only shown when Avid HD hardware is actually
                             // present — there's nothing useful to say about
                             // it on a machine that doesn't have any.
                             if clockSources.contains(where: { $0.isAvidHD }) {
-                                Label("Pro Tools hardware found — but Pro Tools takes it exclusively and doesn't go through Core Audio, so this device disappears the moment Pro Tools launches. It is only usable as a clock reference while Pro Tools is closed.\n\nTo actually run the network on the HDX clock, the tap has to be hardware: MTRX taking DigiLink and leading the audio network, or word clock out of an HD interface (or Sync X) into the network's PTP grandmaster. Then leave this driver on Internal and let it follow that grandmaster as a slave. See Docs/taking_clock_from_digilink.md.",
-                                      systemImage: "exclamationmark.triangle")
-                                    .font(.caption)
-                                    .foregroundColor(.orange)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                Label(
+                                    "Pro Tools hardware found — but Pro Tools takes it exclusively and doesn't go through Core Audio, so this device disappears the moment Pro Tools launches. It is only usable as a clock reference while Pro Tools is closed.\n\nTo actually run the network on the HDX clock, the tap has to be hardware: MTRX taking DigiLink and leading the audio network, or word clock out of an HD interface (or Sync X) into the network's PTP grandmaster. Then leave this driver on Internal and let it follow that grandmaster as a slave. See Docs/taking_clock_from_digilink.md.",
+                                    systemImage: "exclamationmark.triangle"
+                                )
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                         }
 
@@ -664,15 +704,19 @@ struct PTPDiagnosticView: View {
                 // to this app yet, only the persisted setting above.
                 GroupBox("Grandmaster") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Role:", status: role == .master ? "Master (this Mac is the grandmaster)" : "Slave (synced to a remote master)")
+                        StatusRow(
+                            title: "Role:",
+                            status: role == .master
+                                ? "Master (this Mac is the grandmaster)" : "Slave (synced to a remote master)")
                         StatusRow(title: "Ever Was Master (this session):", status: everWasMaster ? "Yes" : "No")
                         if role == .master {
                             StatusRow(title: "Grandmaster:", status: "SELF")
                         } else {
                             StatusRow(title: "Currently Synced To:", status: masterClockID ?? "None")
                             if hasCompetitor {
-                                StatusRow(title: "Lost BMCA To (priority1 / priority2):",
-                                          status: "\(competitorPriority1) / \(competitorPriority2)")
+                                StatusRow(
+                                    title: "Lost BMCA To (priority1 / priority2):",
+                                    status: "\(competitorPriority1) / \(competitorPriority2)")
                             } else {
                                 StatusRow(title: "Foreign Master Heard:", status: "No")
                             }
@@ -694,8 +738,12 @@ struct PTPDiagnosticView: View {
                 // Network Diagnostics
                 GroupBox("Network Diagnostics") {
                     VStack(alignment: .leading, spacing: 8) {
-                        StatusRow(title: "Firewall Blocking PTP:", status: firewallBlockingPTP ? "Yes" : "No", invertColors: true)
-                        StatusRow(title: "Firewall Blocking RTP:", status: firewallBlockingRTP ? "Yes" : "No", invertColors: true)
+                        StatusRow(
+                            title: "Firewall Blocking PTP:", status: firewallBlockingPTP ? "Yes" : "No",
+                            invertColors: true)
+                        StatusRow(
+                            title: "Firewall Blocking RTP:", status: firewallBlockingRTP ? "Yes" : "No",
+                            invertColors: true)
                         StatusRow(title: "Last Message Type:", status: "\(lastMessageReceived)")
                         StatusRow(title: "Last Message Time:", status: formatTime(lastMessageTime))
                     }
@@ -755,49 +803,49 @@ struct PTPDiagnosticView: View {
             refreshDiagnostics()
         }
     }
-    
+
     private var isConnected: Bool {
         return ptpDiagnostics?.isConnected ?? false
     }
-    
+
     private var isLocked: Bool {
         return ptpDiagnostics?.isLocked ?? false
     }
-    
+
     private var masterClockID: String? {
         return ptpDiagnostics?.masterClockID
     }
-    
+
     private var currentDomain: Int {
         return ptpDiagnostics?.currentDomain ?? 0
     }
-    
+
     private var clockClass: Int {
         return ptpDiagnostics?.clockClass ?? 0
     }
-    
+
     private var firewallBlockingPTP: Bool {
         return ptpDiagnostics?.firewallBlockingPTP ?? false
     }
-    
+
     private var firewallBlockingRTP: Bool {
         return ptpDiagnostics?.firewallBlockingRTP ?? false
     }
-    
+
     private var lastMessageReceived: Int {
         return ptpDiagnostics?.lastMessageReceived ?? 0
     }
-    
+
     private var lastMessageTime: Date {
         return ptpDiagnostics?.lastMessageTime ?? Date()
     }
-    
+
     /// Whole nanoseconds: for a master that counts from zero it is around
     /// 1.8e18, more than a Double holds.
     private var offsetNs: Int64 {
         return ptpDiagnostics?.offsetNs ?? 0
     }
-    
+
     /// Nil while it is not known, which is not a deviation of zero.
     private var offsetStdDev: Double? {
         return ptpDiagnostics?.offsetStdDev
@@ -806,39 +854,39 @@ struct PTPDiagnosticView: View {
     private var deviationText: String {
         return offsetStdDev.map { "\(Int($0)) ns" } ?? "Unknown"
     }
-    
+
     private var frequencyOffset: Double {
         return ptpDiagnostics?.frequencyOffset ?? 0.0
     }
-    
+
     private var syncMessagesReceived: Int {
         return ptpDiagnostics?.syncMessagesReceived ?? 0
     }
-    
+
     private var followUpMessagesReceived: Int {
         return ptpDiagnostics?.followUpMessagesReceived ?? 0
     }
-    
+
     private var delayReqMessagesSent: Int {
         return ptpDiagnostics?.delayReqMessagesSent ?? 0
     }
-    
+
     private var delayRespMessagesReceived: Int {
         return ptpDiagnostics?.delayRespMessagesReceived ?? 0
     }
-    
+
     private var announceMessagesReceived: Int {
         return ptpDiagnostics?.announceMessagesReceived ?? 0
     }
-    
+
     private var stateTransitions: Int {
         return ptpDiagnostics?.stateTransitions ?? 0
     }
-    
+
     private var ignoredAnnounce: Int {
         return ptpDiagnostics?.ignoredAnnounce ?? 0
     }
-    
+
     private var domainMismatchErrors: Int {
         return ptpDiagnostics?.domainMismatchErrors ?? 0
     }
@@ -921,12 +969,12 @@ struct PTPDiagnosticView: View {
             ptpDiagnostics?.competitorPriority2 = 128
         }
     }
-    
+
     private func resetCounters() {
         // In a real implementation, this would send a command to reset counters in the driver
         print("Resetting PTP counters...")
     }
-    
+
     private func formatTime(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.dateStyle = .none

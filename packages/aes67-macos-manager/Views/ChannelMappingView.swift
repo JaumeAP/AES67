@@ -9,7 +9,7 @@ import SwiftUI
 // MARK: - View Mode
 
 enum ChannelViewMode: String, CaseIterable {
-    case simple    // Only show used channels + next available
+    case simple  // Only show used channels + next available
     case advanced  // Show all 128 channels (current behavior)
 
     var label: String {
@@ -267,9 +267,11 @@ struct ChannelMappingView: View {
                 HStack {
                     Image(systemName: "info.circle")
                         .foregroundColor(.blue)
-                    Text("\(unmappedStreamCount) stream\(unmappedStreamCount == 1 ? "" : "s") not yet mapped. Click 'Auto-Map All' to assign channels automatically.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    Text(
+                        "\(unmappedStreamCount) stream\(unmappedStreamCount == 1 ? "" : "s") not yet mapped. Click 'Auto-Map All' to assign channels automatically."
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 }
                 .padding(.top, 4)
             }
@@ -506,7 +508,8 @@ struct ChannelMappingView: View {
 
     private func isChannelInSelectedStream(_ channel: Int) -> Bool {
         guard let stream = selectedStream,
-              let mapping = stream.mapping else {
+            let mapping = stream.mapping
+        else {
             return false
         }
         let start = Int(mapping.deviceChannelStart)
@@ -608,10 +611,12 @@ struct SimpleStreamRow: View {
 
                     // Mapping status
                     if let mapping = stream.mapping {
-                        Label("Ch \(Int(mapping.deviceChannelStart) + 1)-\(mapping.lastDeviceChannel + 1)",
-                              systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundColor(.green)
+                        Label(
+                            "Ch \(Int(mapping.deviceChannelStart) + 1)-\(mapping.lastDeviceChannel + 1)",
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundColor(.green)
                     } else {
                         Label("Not mapped", systemImage: "exclamationmark.circle")
                             .font(.caption)
@@ -641,7 +646,8 @@ struct SimpleStreamRow: View {
         .cornerRadius(8)
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(stream.mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
+                .strokeBorder(
+                    stream.mapping != nil ? Color.green.opacity(0.3) : Color.orange.opacity(0.3), lineWidth: 1)
         )
     }
 }

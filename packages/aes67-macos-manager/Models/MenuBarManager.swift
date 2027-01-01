@@ -5,8 +5,8 @@
 // Provides menu bar icon and quick access to driver controls
 //
 
-import SwiftUI
 import AppKit
+import SwiftUI
 
 class MenuBarManager: NSObject, ObservableObject {
     private var statusItem: NSStatusItem?

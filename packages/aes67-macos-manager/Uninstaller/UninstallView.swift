@@ -27,14 +27,18 @@ struct UninstallView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
 
-            Toggle("Also remove AES67Manager.app and AES67Controller.app from Applications",
-                   isOn: $removeApplications)
-                .font(.callout)
+            Toggle(
+                "Also remove AES67Manager.app and AES67Controller.app from Applications",
+                isOn: $removeApplications
+            )
+            .font(.callout)
 
-            Text("Core Audio is restarted at the end, which is what makes the device disappear. An administrator password is asked for once.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                "Core Audio is restarted at the end, which is what makes the device disappear. An administrator password is asked for once."
+            )
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             if let result {
                 Text(result)
@@ -76,7 +80,8 @@ struct UninstallView: View {
 
         if let error {
             failed = true
-            result = "Could not finish: \(error[NSAppleScript.errorMessage] ?? "unknown error"). Nothing may have been removed."
+            result =
+                "Could not finish: \(error[NSAppleScript.errorMessage] ?? "unknown error"). Nothing may have been removed."
             return
         }
         failed = false

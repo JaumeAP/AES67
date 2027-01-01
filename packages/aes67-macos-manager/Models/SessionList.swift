@@ -29,7 +29,7 @@ enum SessionDiscoveryRoute: String, Equatable {
 
     var label: String {
         switch self {
-        case .sap:  return "SAP"
+        case .sap: return "SAP"
         case .rtsp: return "RTSP"
         case .nmos: return "NMOS"
         }
@@ -151,8 +151,8 @@ struct FixedSink: Identifiable, Equatable {
 ///    stays changeable: pointing that end somewhere else is a normal edit.
 ///  - neither end fixed: IS-05 both ways, which is the ordinary case.
 enum CrosspointKind: Equatable {
-    case readOnly          // nothing here can be configured
-    case programmable      // one end, or both, can be told what to do
+    case readOnly  // nothing here can be configured
+    case programmable  // one end, or both, can be told what to do
 }
 
 enum FixedSinkRouting {
@@ -191,17 +191,20 @@ enum SessionList {
     /// destination nobody announced is a session of its own, which is the
     /// whole point -- a node behind a switch that filters SAP is reachable
     /// only this way.
-    static func merge(driverSessions: [DiscoveredNetworkSession],
-                      nmosCandidates: [NmosSessionCandidate]) -> [UnifiedSession] {
+    static func merge(
+        driverSessions: [DiscoveredNetworkSession],
+        nmosCandidates: [NmosSessionCandidate]
+    ) -> [UnifiedSession] {
         var unified: [UnifiedSession] = driverSessions.map { session in
-            UnifiedSession(name: session.sessionName,
-                           sourceAddress: session.sourceAddress,
-                           multicastAddress: session.multicastAddress,
-                           port: session.port,
-                           ptpDomain: session.ptpDomain,
-                           sdp: session.sdp,
-                           routes: session.routes,
-                           nmosSenderId: nil)
+            UnifiedSession(
+                name: session.sessionName,
+                sourceAddress: session.sourceAddress,
+                multicastAddress: session.multicastAddress,
+                port: session.port,
+                ptpDomain: session.ptpDomain,
+                sdp: session.sdp,
+                routes: session.routes,
+                nmosSenderId: nil)
         }
 
         for candidate in nmosCandidates {
@@ -211,14 +214,16 @@ enum SessionList {
                 // No usable transport file: listed on its own so the node is
                 // at least visible, and refused at subscribe time rather than
                 // silently dropped here.
-                unified.append(UnifiedSession(name: candidate.label,
-                                              sourceAddress: candidate.host,
-                                              multicastAddress: "",
-                                              port: 0,
-                                              ptpDomain: domain,
-                                              sdp: candidate.sdp,
-                                              routes: [.nmos],
-                                              nmosSenderId: candidate.senderId))
+                unified.append(
+                    UnifiedSession(
+                        name: candidate.label,
+                        sourceAddress: candidate.host,
+                        multicastAddress: "",
+                        port: 0,
+                        ptpDomain: domain,
+                        sdp: candidate.sdp,
+                        routes: [.nmos],
+                        nmosSenderId: candidate.senderId))
                 continue
             }
 
@@ -228,27 +233,30 @@ enum SessionList {
                 let existing = unified[index]
                 var routes = existing.routes
                 if !routes.contains(.nmos) { routes.append(.nmos) }
-                unified[index] = UnifiedSession(name: existing.name,
-                                               sourceAddress: existing.sourceAddress,
-                                               multicastAddress: existing.multicastAddress,
-                                               port: existing.port,
-                                               ptpDomain: existing.ptpDomain,
-                                               // Keep the description already
-                                               // held unless there was none.
-                                               sdp: existing.sdp.isEmpty ? candidate.sdp : existing.sdp,
-                                               routes: routes,
-                                               nmosSenderId: candidate.senderId)
+                unified[index] = UnifiedSession(
+                    name: existing.name,
+                    sourceAddress: existing.sourceAddress,
+                    multicastAddress: existing.multicastAddress,
+                    port: existing.port,
+                    ptpDomain: existing.ptpDomain,
+                    // Keep the description already
+                    // held unless there was none.
+                    sdp: existing.sdp.isEmpty ? candidate.sdp : existing.sdp,
+                    routes: routes,
+                    nmosSenderId: candidate.senderId)
                 continue
             }
 
-            unified.append(UnifiedSession(name: candidate.label,
-                                          sourceAddress: candidate.host,
-                                          multicastAddress: address,
-                                          port: destination.port,
-                                          ptpDomain: domain,
-                                          sdp: candidate.sdp,
-                                          routes: [.nmos],
-                                          nmosSenderId: candidate.senderId))
+            unified.append(
+                UnifiedSession(
+                    name: candidate.label,
+                    sourceAddress: candidate.host,
+                    multicastAddress: address,
+                    port: destination.port,
+                    ptpDomain: domain,
+                    sdp: candidate.sdp,
+                    routes: [.nmos],
+                    nmosSenderId: candidate.senderId))
         }
 
         return unified.sorted { left, right in

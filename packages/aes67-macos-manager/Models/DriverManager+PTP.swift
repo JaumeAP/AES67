@@ -4,8 +4,8 @@
 // PTP master clock settings and the clock sources to choose from
 //
 
-import Foundation
 import CoreAudio
+import Foundation
 
 extension DriverManager {
     // MARK: - PTP Master Clock Source
@@ -20,7 +20,7 @@ extension DriverManager {
     // yet.
 
     struct PTPClockSourceOption: Identifiable, Equatable {
-        let id: String       // "internal", or the device's UID
+        let id: String  // "internal", or the device's UID
         let name: String
         let isInternal: Bool
         /// True for Avid HD hardware (Pro Tools HDX / HD Native).
@@ -89,14 +89,20 @@ extension DriverManager {
             mElement: kAudioObjectPropertyElementMain
         )
         var dataSize: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),
-                                              &propertyAddress, 0, nil, &dataSize) == noErr else {
+        guard
+            AudioObjectGetPropertyDataSize(
+                AudioObjectID(kAudioObjectSystemObject),
+                &propertyAddress, 0, nil, &dataSize) == noErr
+        else {
             return options
         }
         let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
         var devices = [AudioDeviceID](repeating: 0, count: deviceCount)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
-                                          &propertyAddress, 0, nil, &dataSize, &devices) == noErr else {
+        guard
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &propertyAddress, 0, nil, &dataSize, &devices) == noErr
+        else {
             return options
         }
 
@@ -126,7 +132,8 @@ extension DriverManager {
             var uidRef: Unmanaged<CFString>? = nil
             var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             guard AudioObjectGetPropertyData(device, &uidAddr, 0, nil, &uidSize, &uidRef) == noErr,
-                  let uid = uidRef?.takeRetainedValue() as String? else { continue }
+                let uid = uidRef?.takeRetainedValue() as String?
+            else { continue }
 
             var nameAddr = AudioObjectPropertyAddress(
                 mSelector: kAudioObjectPropertyName,
@@ -137,7 +144,8 @@ extension DriverManager {
             var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             let name: String
             if AudioObjectGetPropertyData(device, &nameAddr, 0, nil, &nameSize, &nameRef) == noErr,
-               let n = nameRef?.takeRetainedValue() as String? {
+                let n = nameRef?.takeRetainedValue() as String?
+            {
                 name = n
             } else {
                 name = "(unnamed device)"
@@ -154,20 +162,24 @@ extension DriverManager {
             var manufacturerRef: Unmanaged<CFString>? = nil
             var manufacturerSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             var manufacturer = ""
-            if AudioObjectGetPropertyData(device, &manufacturerAddr, 0, nil,
-                                          &manufacturerSize, &manufacturerRef) == noErr,
-               let m = manufacturerRef?.takeRetainedValue() as String? {
+            if AudioObjectGetPropertyData(
+                device, &manufacturerAddr, 0, nil,
+                &manufacturerSize, &manufacturerRef) == noErr,
+                let m = manufacturerRef?.takeRetainedValue() as String?
+            {
                 manufacturer = m
             }
-            let isAvidHD = manufacturer.localizedCaseInsensitiveContains("avid")
+            let isAvidHD =
+                manufacturer.localizedCaseInsensitiveContains("avid")
                 || manufacturer.localizedCaseInsensitiveContains("digidesign")
 
-            options.append(PTPClockSourceOption(
-                id: uid,
-                name: isAvidHD ? "\(name) — Pro Tools hardware (gone while Pro Tools runs)" : name,
-                isInternal: false,
-                isAvidHD: isAvidHD
-            ))
+            options.append(
+                PTPClockSourceOption(
+                    id: uid,
+                    name: isAvidHD ? "\(name) — Pro Tools hardware (gone while Pro Tools runs)" : name,
+                    isInternal: false,
+                    isAvidHD: isAvidHD
+                ))
         }
 
         // Plain alphabetical after Internal. An earlier version promoted
@@ -175,9 +187,10 @@ extension DriverManager {
         // Pro Tools takes the hardware exclusively and the device vanishes
         // while it runs, so it is the one option that can't be relied on
         // in the room it was meant for.
-        return [options[0]] + options.dropFirst().sorted {
-            $0.name.localizedStandardCompare($1.name) == .orderedAscending
-        }
+        return [options[0]]
+            + options.dropFirst().sorted {
+                $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
     }
 
     /// The ptpEnabled the text names, read as the driver reads it (JsonFields.cpp):
@@ -185,9 +198,12 @@ extension DriverManager {
     /// between them; nil when the text names none.
     static func ptpEnabledNamedInText(_ data: Data) -> Bool? {
         let text = String(decoding: data, as: UTF8.self)
-        guard let regex = try? NSRegularExpression(pattern: #""ptpEnabled"[ \t\r\n\x{0B}\x{0C}]*:[ \t\r\n\x{0B}\x{0C}]*(true|false)"#),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(match.range(at: 1), in: text) else { return nil }
+        guard
+            let regex = try? NSRegularExpression(
+                pattern: #""ptpEnabled"[ \t\r\n\x{0B}\x{0C}]*:[ \t\r\n\x{0B}\x{0C}]*(true|false)"#),
+            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+            let range = Range(match.range(at: 1), in: text)
+        else { return nil }
         return text[range] == "true"
     }
 
@@ -220,7 +236,8 @@ extension DriverManager {
         let fileExists = stat(path, &info) == 0 || errno != ENOENT
         let data = FileManager.default.contents(atPath: path)
         guard let data,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
             ptpMasterCapable = false
             // A file that is missing names nothing; one that cannot be read is off.
             let named: Bool?
@@ -290,8 +307,9 @@ extension DriverManager {
         // Left out while the file does not name it, so the driver applies its
         // profile default rather than a value this file would fix.
         if ptpEnabledNamed { obj["ptpEnabled"] = ptpEnabled }
-        writeConfigWithPrivileges(obj, to: Self.ptpMasterConfigPath,
-                                  failureTitle: "Save Failed",
-                                  failureVerb: "save the PTP clock source setting")
+        writeConfigWithPrivileges(
+            obj, to: Self.ptpMasterConfigPath,
+            failureTitle: "Save Failed",
+            failureVerb: "save the PTP clock source setting")
     }
 }

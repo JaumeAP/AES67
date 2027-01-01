@@ -11,7 +11,7 @@ import SwiftUI
 /// A single horizontal level meter with gradient coloring and peak indicator
 struct LevelMeter: View {
     let level: Float  // 0.0 to 1.0
-    let peak: Float   // Peak hold level
+    let peak: Float  // Peak hold level
     var showPeak: Bool = true
     var height: CGFloat = 8
 
@@ -463,9 +463,7 @@ struct StreamStatusView: View {
     }
 
     private func signalLevelColor(index: Int) -> Color {
-        if index < 3 { return .red }
-        else if index < 6 { return .yellow }
-        else { return .green }
+        if index < 3 { return .red } else if index < 6 { return .yellow } else { return .green }
     }
 
     private var signalLevelSegments: Int {

@@ -15,7 +15,8 @@ enum DriverVersion {
     /// Info.plist; nil when either is missing.
     static func text(of info: [String: Any]?) -> String? {
         guard let version = info?["CFBundleShortVersionString"] as? String,
-              let build = info?["CFBundleVersion"] as? String else { return nil }
+            let build = info?["CFBundleVersion"] as? String
+        else { return nil }
         return "\(version) \(build)"
     }
 

@@ -25,13 +25,16 @@ func check(_ condition: Bool, _ what: String, file: StaticString = #file, line: 
     }
 }
 
-func checkEqual(_ actual: String?, _ expected: String?, _ what: String,
-                file: StaticString = #file, line: UInt = #line) {
+func checkEqual(
+    _ actual: String?, _ expected: String?, _ what: String,
+    file: StaticString = #file, line: UInt = #line
+) {
     checks += 1
     if actual != expected {
         failures += 1
-        let message = "FAIL \(file):\(line): \(what)\n  expected: \(expected ?? "nil")\n"
-                    + "  actual:   \(actual ?? "nil")\n"
+        let message =
+            "FAIL \(file):\(line): \(what)\n  expected: \(expected ?? "nil")\n"
+            + "  actual:   \(actual ?? "nil")\n"
         FileHandle.standardError.write(message.data(using: .utf8)!)
     }
 }
@@ -40,25 +43,30 @@ func checkEqual(_ actual: String?, _ expected: String?, _ what: String,
 func runPrivilegedScriptTests() {
     // MARK: - shellQuoted
 
-    checkEqual(PrivilegedScript.shellQuoted("/Applications/AES67Manager.app"),
-               "'/Applications/AES67Manager.app'",
-               "an ordinary path is simply single-quoted")
+    checkEqual(
+        PrivilegedScript.shellQuoted("/Applications/AES67Manager.app"),
+        "'/Applications/AES67Manager.app'",
+        "an ordinary path is simply single-quoted")
 
-    checkEqual(PrivilegedScript.shellQuoted("/Users/who/Jaume's Mac/App.app"),
-               "'/Users/who/Jaume'\\''s Mac/App.app'",
-               "an apostrophe closes, escapes and reopens the quoting")
+    checkEqual(
+        PrivilegedScript.shellQuoted("/Users/who/Jaume's Mac/App.app"),
+        "'/Users/who/Jaume'\\''s Mac/App.app'",
+        "an apostrophe closes, escapes and reopens the quoting")
 
-    checkEqual(PrivilegedScript.shellQuoted("/tmp/a b"), "'/tmp/a b'",
-               "a space needs nothing beyond the quotes")
+    checkEqual(
+        PrivilegedScript.shellQuoted("/tmp/a b"), "'/tmp/a b'",
+        "a space needs nothing beyond the quotes")
 
     // A path chosen to break out of the command if it were interpolated raw.
     // Checked by asking a real shell what it makes of the quoted form: the
     // only honest test of quoting is that the shell hands back exactly the
     // string that went in, as one word.
-    for hostile in ["/tmp/x'; rm -rf /; echo '",
-                    "/tmp/a b",
-                    "/tmp/it's a \"path\"",
-                    "/tmp/$HOME`whoami`"] {
+    for hostile in [
+        "/tmp/x'; rm -rf /; echo '",
+        "/tmp/a b",
+        "/tmp/it's a \"path\"",
+        "/tmp/$HOME`whoami`",
+    ] {
         let quoted = PrivilegedScript.shellQuoted(hostile)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -78,44 +86,51 @@ func runPrivilegedScriptTests() {
 
     // MARK: - appleScriptEscaped
 
-    checkEqual(PrivilegedScript.appleScriptEscaped("say \"hi\""),
-               "say \\\"hi\\\"",
-               "a double quote is escaped for the AppleScript literal")
+    checkEqual(
+        PrivilegedScript.appleScriptEscaped("say \"hi\""),
+        "say \\\"hi\\\"",
+        "a double quote is escaped for the AppleScript literal")
 
-    checkEqual(PrivilegedScript.appleScriptEscaped("a\\b"), "a\\\\b",
-               "a backslash is escaped, and before the quotes are")
+    checkEqual(
+        PrivilegedScript.appleScriptEscaped("a\\b"), "a\\\\b",
+        "a backslash is escaped, and before the quotes are")
 
-    checkEqual(PrivilegedScript.appleScriptEscaped("\\\""), "\\\\\\\"",
-               "backslash then quote escapes in that order, not the other way")
+    checkEqual(
+        PrivilegedScript.appleScriptEscaped("\\\""), "\\\\\\\"",
+        "backslash then quote escapes in that order, not the other way")
 
     // MARK: - isCarryable
 
     check(PrivilegedScript.isCarryable(["echo hi"]), "an ordinary command is carryable")
-    check(!PrivilegedScript.isCarryable(["printf '{\n  \"active\": false\n}'"]),
-          "a command containing a newline is not carryable")
+    check(
+        !PrivilegedScript.isCarryable(["printf '{\n  \"active\": false\n}'"]),
+        "a command containing a newline is not carryable")
     check(!PrivilegedScript.isCarryable(["echo a\r"]), "a carriage return is not carryable either")
 
     // MARK: - adminShell
 
-    checkEqual(PrivilegedScript.adminShell(["chmod 644 '/tmp/x'"]),
-               "do shell script \"chmod 644 '/tmp/x'\" with administrator privileges",
-               "one command becomes one do shell script")
+    checkEqual(
+        PrivilegedScript.adminShell(["chmod 644 '/tmp/x'"]),
+        "do shell script \"chmod 644 '/tmp/x'\" with administrator privileges",
+        "one command becomes one do shell script")
 
-    checkEqual(PrivilegedScript.adminShell(["a", "b", "c"]),
-               "do shell script \"a && b && c\" with administrator privileges",
-               "commands are chained with && so the first failure stops the rest")
+    checkEqual(
+        PrivilegedScript.adminShell(["a", "b", "c"]),
+        "do shell script \"a && b && c\" with administrator privileges",
+        "commands are chained with && so the first failure stops the rest")
 
     checkEqual(PrivilegedScript.adminShell([]), nil, "no commands, no script")
 
     // This is the defect the file exists to prevent: JSON put into the command.
     let json = "{\n  \"active\": false\n}"
-    checkEqual(PrivilegedScript.adminShell(["printf '%s' '\(json)' > '/tmp/f'"]), nil,
-               "a command carrying JSON is refused rather than producing a broken script")
+    checkEqual(
+        PrivilegedScript.adminShell(["printf '%s' '\(json)' > '/tmp/f'"]), nil,
+        "a command carrying JSON is refused rather than producing a broken script")
 
     // And the same content is fine once it is in a file the command copies.
     let viaFile = PrivilegedScript.adminShell([
         "/bin/cp \(PrivilegedScript.shellQuoted("/tmp/staged.json")) "
-        + "\(PrivilegedScript.shellQuoted("/Library/Application Support/AES67Driver/device_active.json"))",
+            + "\(PrivilegedScript.shellQuoted("/Library/Application Support/AES67Driver/device_active.json"))"
     ])
     check(viaFile != nil, "copying a staged file is carryable")
     check(viaFile?.contains("\n") == false, "the script it builds is a single line")
@@ -146,8 +161,9 @@ func runPrivilegedScriptTests() {
         do {
             try process.run()
             process.waitUntilExit()
-            check((process.terminationStatus == 0) == succeeds,
-                  "with no Core Audio to restart, the result is that of the copy: \(copy)")
+            check(
+                (process.terminationStatus == 0) == succeeds,
+                "with no Core Audio to restart, the result is that of the copy: \(copy)")
         } catch {
             check(false, "could not run /bin/sh: \(error)")
         }
@@ -164,44 +180,55 @@ func runPrivilegedScriptTests() {
 func runUninstallPlanTests() {
     let plain = UninstallPlan.commands(removingApplications: false)
 
-    check(plain.contains { $0.contains("/Library/Audio/Plug-Ins/HAL/AES67Driver.driver") },
-          "the driver bundle is removed")
-    check(plain.contains { $0.contains("/Library/Application Support/AES67Driver") },
-          "and the settings the driver reads as root")
-    check(plain.contains { $0.contains("launchctl bootout system/com.aes67driver.ptpd") },
-          "the PTP daemon is stopped")
-    check(plain.first?.contains("bootout") == true,
-          "the daemon goes first, while what it needs is still there")
-    check(plain.last?.contains("killall coreaudiod") == true,
-          "and Core Audio is restarted last, or the device stays until a reboot")
+    check(
+        plain.contains { $0.contains("/Library/Audio/Plug-Ins/HAL/AES67Driver.driver") },
+        "the driver bundle is removed")
+    check(
+        plain.contains { $0.contains("/Library/Application Support/AES67Driver") },
+        "and the settings the driver reads as root")
+    check(
+        plain.contains { $0.contains("launchctl bootout system/com.aes67driver.ptpd") },
+        "the PTP daemon is stopped")
+    check(
+        plain.first?.contains("bootout") == true,
+        "the daemon goes first, while what it needs is still there")
+    check(
+        plain.last?.contains("killall coreaudiod") == true,
+        "and Core Audio is restarted last, or the device stays until a reboot")
 
     // A job that was never registered must not stop the rest.
-    check(plain.contains { $0.contains("bootout") && $0.contains("|| true") },
-          "an absent daemon is not a failure")
+    check(
+        plain.contains { $0.contains("bootout") && $0.contains("|| true") },
+        "an absent daemon is not a failure")
 
     // The applications only when asked.
-    check(!plain.contains { $0.contains("/Applications/AES67Manager.app") },
-          "the apps are left alone by default")
+    check(
+        !plain.contains { $0.contains("/Applications/AES67Manager.app") },
+        "the apps are left alone by default")
     let withApps = UninstallPlan.commands(removingApplications: true)
-    check(withApps.contains { $0.contains("/Applications/AES67Manager.app") },
-          "and removed when asked")
-    check(withApps.contains { $0.contains("/Applications/AES67Controller.app") },
-          "both of them")
+    check(
+        withApps.contains { $0.contains("/Applications/AES67Manager.app") },
+        "and removed when asked")
+    check(
+        withApps.contains { $0.contains("/Applications/AES67Controller.app") },
+        "both of them")
     check(withApps.last?.contains("killall coreaudiod") == true, "Core Audio still last")
     check(plain.last == PrivilegedScript.restartCoreAudio, "no Core Audio running is not a failure")
 
     // Every path is quoted, and the whole thing survives the trip through
     // AppleScript.
-    check(UninstallPlan.script(removingApplications: true) != nil,
-          "the script can be built")
+    check(
+        UninstallPlan.script(removingApplications: true) != nil,
+        "the script can be built")
     check(PrivilegedScript.isCarryable(withApps), "and carried")
-    check(UninstallPlan.script(removingApplications: false)?
+    check(
+        UninstallPlan.script(removingApplications: false)?
             .hasPrefix("do shell script \"") == true,
-          "as one administrator prompt")
+        "as one administrator prompt")
 
     // The per-user settings are not in the privileged half: deleting a file in
     // the user's own home does not need a password.
-    check(!plain.contains { $0.contains("Library/Application Support/AES67Driver") &&
-                            $0.contains("~") },
-          "the user's own copy is removed without privileges")
+    check(
+        !plain.contains { $0.contains("Library/Application Support/AES67Driver") && $0.contains("~") },
+        "the user's own copy is removed without privileges")
 }

@@ -17,9 +17,16 @@ private final class Steps {
 
     var installer: DriverInstaller {
         DriverInstaller(
-            runAsRoot: { self.done.append("root"); self.scripts.append($0); return self.failure },
+            runAsRoot: {
+                self.done.append("root")
+                self.scripts.append($0)
+                return self.failure
+            },
             setLaunchAtLogin: { self.done.append($0 ? "login on" : "login off") },
-            registerDaemon: { completion in self.done.append("daemon"); completion() },
+            registerDaemon: { completion in
+                self.done.append("daemon")
+                completion()
+            },
             unregisterDaemon: { self.done.append("daemon off") },
             say: { title, message in self.done.append("\(title): \(message)") },
             refresh: { self.done.append($0 ? "replaced" : "status") })
@@ -34,9 +41,10 @@ func runDriverInstallerTests() {
     let cancelled = Steps()
     cancelled.failure = "User canceled."
     cancelled.installer.install(from: "/a", to: "/b") { cancelled.done.append("end") }
-    check(cancelled.done
-              == ["root", "Install Failed: Could not install the AES67 driver: User canceled.", "replaced", "end"],
-               "a cancelled install leaves the login item and the daemon")
+    check(
+        cancelled.done
+            == ["root", "Install Failed: Could not install the AES67 driver: User canceled.", "replaced", "end"],
+        "a cancelled install leaves the login item and the daemon")
 
     let removed = Steps()
     removed.installer.uninstall(at: "/b")
@@ -45,17 +53,20 @@ func runDriverInstallerTests() {
     let kept = Steps()
     kept.failure = "User canceled."
     kept.installer.uninstall(at: "/b")
-    check(kept.done == ["root", "Uninstall Failed: Could not remove the AES67 driver: User canceled.", "status"],
-               "a cancelled uninstall leaves the daemon and the login item")
+    check(
+        kept.done == ["root", "Uninstall Failed: Could not remove the AES67 driver: User canceled.", "status"],
+        "a cancelled uninstall leaves the daemon and the login item")
 
     let unbuildable = Steps()
     unbuildable.installer.install(from: "/a\nb", to: "/b") { unbuildable.done.append("end") }
     check(unbuildable.scripts.isEmpty && unbuildable.done.last == "end", "a path that no script carries")
 
-    check(DriverInstaller.uninstallCommands(of: "/b").last == PrivilegedScript.restartCoreAudio,
-          "no Core Audio running is not a failed uninstall")
-    check(DriverInstaller.installCommands(from: "/a", to: "/b").last == PrivilegedScript.restartCoreAudio,
-          "nor a failed install")
+    check(
+        DriverInstaller.uninstallCommands(of: "/b").last == PrivilegedScript.restartCoreAudio,
+        "no Core Audio running is not a failed uninstall")
+    check(
+        DriverInstaller.installCommands(from: "/a", to: "/b").last == PrivilegedScript.restartCoreAudio,
+        "nor a failed install")
 
     checkReplacedBundle()
 }
@@ -83,6 +94,7 @@ private func checkReplacedBundle() {
 
     check(shell.terminationStatus == 0, "the install commands run")
     check((try? manager.contentsOfDirectory(atPath: old.path)) == ["kept"], "only what the new version has")
-    check((try? manager.contentsOfDirectory(atPath: old.deletingLastPathComponent().path))
-              == ["AES67Driver.driver"], "and nothing left beside it")
+    check(
+        (try? manager.contentsOfDirectory(atPath: old.deletingLastPathComponent().path))
+            == ["AES67Driver.driver"], "and nothing left beside it")
 }

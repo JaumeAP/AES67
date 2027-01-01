@@ -4,9 +4,9 @@
 // First-run setup wizard for new users
 //
 
-import SwiftUI
 import Network
 import ServiceManagement
+import SwiftUI
 
 // MARK: - Main Quick Start View
 
@@ -137,10 +137,12 @@ struct WelcomeStep: View {
                     .multilineTextAlignment(.center)
                     .foregroundColor(.secondary)
 
-                Text("AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.")
-                    .multilineTextAlignment(.center)
-                    .foregroundColor(.secondary)
-                    .font(.callout)
+                Text(
+                    "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization."
+                )
+                .multilineTextAlignment(.center)
+                .foregroundColor(.secondary)
+                .font(.callout)
             }
             .padding(.horizontal, 40)
 
@@ -337,7 +339,6 @@ struct NetworkCheckStep: View {
         }
     }
 
-
     private func checkMulticastSupport() -> Bool {
         // Simplified check - in production, would test actual multicast routing
         return true
@@ -481,7 +482,10 @@ struct AddStreamStep: View {
                     .disabled(!isManualEntryValid)
                 }
 
-                Button(addMethod == .discover && selectedDiscoveredStream != nil ? "Add Selected & Continue" : "Skip & Continue") {
+                Button(
+                    addMethod == .discover && selectedDiscoveredStream != nil
+                        ? "Add Selected & Continue" : "Skip & Continue"
+                ) {
                     if addMethod == .discover, let stream = selectedDiscoveredStream {
                         addDiscoveredStream(stream)
                     }
@@ -719,8 +723,9 @@ struct SDPImportContent: View {
 
         provider.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
             guard let data = item as? Data,
-                  let url = URL(dataRepresentation: data, relativeTo: nil),
-                  url.pathExtension.lowercased() == "sdp" else { return }
+                let url = URL(dataRepresentation: data, relativeTo: nil),
+                url.pathExtension.lowercased() == "sdp"
+            else { return }
 
             DispatchQueue.main.async {
                 driverManager.importSDPFromURL(url)
@@ -768,9 +773,11 @@ struct FinishStep: View {
                         .multilineTextAlignment(.center)
                         .foregroundColor(.secondary)
                 } else {
-                    Text("You've added \(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s") with \(driverManager.totalChannelsUsed) total channels.")
-                        .multilineTextAlignment(.center)
-                        .foregroundColor(.secondary)
+                    Text(
+                        "You've added \(driverManager.streams.count) stream\(driverManager.streams.count == 1 ? "" : "s") with \(driverManager.totalChannelsUsed) total channels."
+                    )
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(.secondary)
                 }
             }
             .padding(.horizontal, 40)

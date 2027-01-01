@@ -18,14 +18,14 @@ enum InstallComponent: String, CaseIterable, Identifiable {
 
     var appName: String {
         switch self {
-        case .manager:    return "AES67Manager.app"
+        case .manager: return "AES67Manager.app"
         case .controller: return "AES67Controller.app"
         }
     }
 
     var title: String {
         switch self {
-        case .manager:    return "AES67 Manager"
+        case .manager: return "AES67 Manager"
         case .controller: return "AES67 Controller"
         }
     }
@@ -33,9 +33,11 @@ enum InstallComponent: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .manager:
-            return "This machine: installs the audio driver and the PTP daemon, activates the device, picks the compatibility profile and maps channels."
+            return
+                "This machine: installs the audio driver and the PTP daemon, activates the device, picks the compatibility profile and maps channels."
         case .controller:
-            return "The network: the sessions on it and the crosspoints between devices. Installs nothing and needs no driver."
+            return
+                "The network: the sessions on it and the crosspoints between devices. Installs nothing and needs no driver."
         }
     }
 
@@ -78,9 +80,11 @@ enum InstallPlan {
     /// remove what is unticked and is. Empty when the machine already matches
     /// what the window says, which is the case the button must not ask for a
     /// password in.
-    static func applyCommands(wanted: Set<InstallComponent>,
-                              installed: Set<InstallComponent>,
-                              resourcesPath: String) -> [String] {
+    static func applyCommands(
+        wanted: Set<InstallComponent>,
+        installed: Set<InstallComponent>,
+        resourcesPath: String
+    ) -> [String] {
         var commands: [String] = []
         for component in InstallComponent.allCases {
             let isWanted = wanted.contains(component)

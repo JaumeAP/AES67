@@ -4,9 +4,9 @@
 // Main interface for managing the AES67 driver
 //
 
+import CoreAudio
 import Foundation
 import SwiftUI
-import CoreAudio
 
 class DriverManager: ObservableObject {
     @Published var streams: [StreamInfo] = []
@@ -99,7 +99,7 @@ class DriverManager: ObservableObject {
     @Published var ptpDelayReqIntervalMs: Int = 1000
     @Published var ptpDelayMechanism: String = "e2e"
     @Published var ptpDscp: Int = -1
-    @Published var ptpClockSourceKind: String = "internal" // "internal" | "localAudioDevice"
+    @Published var ptpClockSourceKind: String = "internal"  // "internal" | "localAudioDevice"
     @Published var ptpLockToDeviceUID: String = ""
 
     // Two independent selections — input (RX, network -> Core Audio) and
@@ -141,7 +141,7 @@ class DriverManager: ObservableObject {
     // a channel count via DolbyModelCatalog. Keyed by the peer's clock id so
     // the choice sticks to that physical unit across refreshes. Persisted in
     // UserDefaults — a ManagerApp-side preference, not a driver setting.
-    @Published var peerModelAssignments: [String: String] = [:] // clockId -> modelId
+    @Published var peerModelAssignments: [String: String] = [:]  // clockId -> modelId
     let peerAssignmentsKey = "peerModelAssignments"
 
     init() {
@@ -169,31 +169,37 @@ class DriverManager: ObservableObject {
     /// Used for settings the driver reads from inside coreaudiod, whose HOME
     /// is not the logged-in user's, so an unprivileged copy under ~/Library
     /// would never be seen.
-    func writeConfigWithPrivileges(_ obj: [String: Any], to path: String,
-                                   failureTitle: String, failureVerb: String) {
+    func writeConfigWithPrivileges(
+        _ obj: [String: Any], to path: String,
+        failureTitle: String, failureVerb: String
+    ) {
         let staged = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("aes67-config-\(UUID().uuidString).json")
         do {
             let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted])
             try data.write(to: staged, options: .atomic)
         } catch {
-            showAlert(title: failureTitle,
-                     message: "Could not \(failureVerb): \(error.localizedDescription)")
+            showAlert(
+                title: failureTitle,
+                message: "Could not \(failureVerb): \(error.localizedDescription)")
             return
         }
         defer { try? FileManager.default.removeItem(at: staged) }
 
         let directory = (path as NSString).deletingLastPathComponent
         let q = PrivilegedScript.shellQuoted
-        guard let source = PrivilegedScript.adminShell([
-            "mkdir -p \(q(directory))",
-            "/bin/cp \(q(staged.path)) \(q(path))",
-            "chown root:wheel \(q(path))",
-            "chmod 644 \(q(path))",
-        ]) else {
-            showAlert(title: failureTitle,
-                     message: "The command could not be built. This is a defect, not something "
-                            + "to retry.")
+        guard
+            let source = PrivilegedScript.adminShell([
+                "mkdir -p \(q(directory))",
+                "/bin/cp \(q(staged.path)) \(q(path))",
+                "chown root:wheel \(q(path))",
+                "chmod 644 \(q(path))",
+            ])
+        else {
+            showAlert(
+                title: failureTitle,
+                message: "The command could not be built. This is a defect, not something "
+                    + "to retry.")
             return
         }
         let script = NSAppleScript(source: source)
@@ -201,8 +207,9 @@ class DriverManager: ObservableObject {
         script?.executeAndReturnError(&error)
 
         if let error = error {
-            showAlert(title: failureTitle,
-                     message: "Could not \(failureVerb): \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
+            showAlert(
+                title: failureTitle,
+                message: "Could not \(failureVerb): \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
         }
     }
 
@@ -243,7 +250,8 @@ class DriverManager: ObservableObject {
                 alert.addButton(withTitle: "Open Login Items")
                 alert.addButton(withTitle: "Later")
                 if alert.runModal() == .alertFirstButtonReturn,
-                   let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                    let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+                {
                     NSWorkspace.shared.open(url)
                 }
             } else {

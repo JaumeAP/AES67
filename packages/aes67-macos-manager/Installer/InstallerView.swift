@@ -28,65 +28,70 @@ struct InstallerView: View {
     }
 
     private var pendingCommands: [String] {
-        InstallPlan.applyCommands(wanted: wanted, installed: installed,
-                                  resourcesPath: resourcesPath)
+        InstallPlan.applyCommands(
+            wanted: wanted, installed: installed,
+            resourcesPath: resourcesPath)
     }
 
     var body: some View {
         ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("AES67 for macOS").font(.title2).fontWeight(.semibold)
-                Text("Choose what this machine should have. A tick installs; taking one away removes that application.")
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AES67 for macOS").font(.title2).fontWeight(.semibold)
+                    Text(
+                        "Choose what this machine should have. A tick installs; taking one away removes that application."
+                    )
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-
-            ForEach(InstallComponent.allCases) { component in
-                Toggle(isOn: binding(for: component)) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(component.title)
-                            if installed.contains(component) {
-                                Text("installed").font(.caption2).foregroundColor(.secondary)
-                            }
-                        }
-                        Text(component.summary)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                .toggleStyle(.checkbox)
-            }
 
-            Text("The Manager carries the audio driver and the PTP daemon and puts them down itself, from its own window, once it is installed.")
+                ForEach(InstallComponent.allCases) { component in
+                    Toggle(isOn: binding(for: component)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(component.title)
+                                if installed.contains(component) {
+                                    Text("installed").font(.caption2).foregroundColor(.secondary)
+                                }
+                            }
+                            Text(component.summary)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
+
+                Text(
+                    "The Manager carries the audio driver and the PTP daemon and puts them down itself, from its own window, once it is installed."
+                )
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let message {
-                Text(message)
-                    .font(.callout)
-                    .foregroundColor(failed ? .red : .green)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                if let message {
+                    Text(message)
+                        .font(.callout)
+                        .foregroundColor(failed ? .red : .green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            Divider()
+                Divider()
 
-            HStack {
-                Button("Remove everything") { removeEverything() }
-                    .disabled(working)
-                    .help("Both applications, the driver, the PTP daemon and the settings.")
-                Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
-                Button(working ? "Working…" : "Apply") { apply() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(working || pendingCommands.isEmpty)
+                HStack {
+                    Button("Remove everything") { removeEverything() }
+                        .disabled(working)
+                        .help("Both applications, the driver, the PTP daemon and the settings.")
+                    Spacer()
+                    Button("Quit") { NSApplication.shared.terminate(nil) }
+                    Button(working ? "Working…" : "Apply") { apply() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(working || pendingCommands.isEmpty)
+                }
             }
-        }
-        .padding(20)
+            .padding(20)
         }
         .frame(width: 560)
         .frame(maxHeight: 560)
@@ -94,30 +99,36 @@ struct InstallerView: View {
     }
 
     private func binding(for component: InstallComponent) -> Binding<Bool> {
-        Binding(get: { wanted.contains(component) },
-                set: { on in
-                    if on { wanted.insert(component) } else { wanted.remove(component) }
-                })
+        Binding(
+            get: { wanted.contains(component) },
+            set: { on in
+                if on { wanted.insert(component) } else { wanted.remove(component) }
+            })
     }
 
     /// What is actually in /Applications, which is what the ticks start as:
     /// a window that opens claiming to have installed nothing on a machine
     /// that has it all would remove it at the first Apply.
     private func readInstalled() {
-        installed = Set(InstallComponent.allCases.filter {
-            FileManager.default.fileExists(atPath: $0.installedPath)
-        })
+        installed = Set(
+            InstallComponent.allCases.filter {
+                FileManager.default.fileExists(atPath: $0.installedPath)
+            })
         if !installed.isEmpty { wanted = installed }
     }
 
     private func apply() {
-        run(commands: pendingCommands,
+        run(
+            commands: pendingCommands,
             success: "Done. What is ticked is what is on this machine.")
     }
 
     private func removeEverything() {
-        run(commands: InstallPlan.removeEverythingCommands(),
-            success: "Removed: both applications, the driver, the PTP daemon and the settings. Core Audio has been restarted.")
+        run(
+            commands: InstallPlan.removeEverythingCommands(),
+            success:
+                "Removed: both applications, the driver, the PTP daemon and the settings. Core Audio has been restarted."
+        )
         wanted = []
     }
 

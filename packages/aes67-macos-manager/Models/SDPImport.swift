@@ -84,7 +84,8 @@ enum SDPImport {
     /// one, for testing.
     private static func isUsableAddress(_ address: String) -> Bool {
         guard SDPLines.isIPv4(address[...]),
-              let first = address.split(separator: ".").first.flatMap({ Int($0) }) else { return false }
+            let first = address.split(separator: ".").first.flatMap({ Int($0) })
+        else { return false }
         return first >= 1 && first <= 239
     }
 }

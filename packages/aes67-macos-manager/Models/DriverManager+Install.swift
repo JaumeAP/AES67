@@ -18,9 +18,11 @@ extension DriverManager {
         let wasInstalled = isDriverInstalled
         isDriverInstalled = FileManager.default.fileExists(atPath: Self.driverInstallPath)
         guard replaced || isDriverInstalled != wasInstalled else { return }
-        isDriverUpdateAvailable = isDriverInstalled && DriverVersion.isUpdate(
-            carried: embeddedDriverURL.flatMap { Self.driverVersion(at: $0.path) },
-            installed: Self.driverVersion(at: Self.driverInstallPath))
+        isDriverUpdateAvailable =
+            isDriverInstalled
+            && DriverVersion.isUpdate(
+                carried: embeddedDriverURL.flatMap { Self.driverVersion(at: $0.path) },
+                installed: Self.driverVersion(at: Self.driverInstallPath))
     }
 
     /// Read from the file: Bundle keeps what it read first, and this one is
@@ -34,11 +36,13 @@ extension DriverManager {
         checkDriverStatus()
 
         if isDriverInstalled {
-            showAlert(title: "Driver Installed",
-                     message: "AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/")
+            showAlert(
+                title: "Driver Installed",
+                message: "AES67 driver is properly installed at /Library/Audio/Plug-Ins/HAL/")
         } else {
-            showAlert(title: "Driver Not Found",
-                     message: "Please install the AES67 driver package first.")
+            showAlert(
+                title: "Driver Not Found",
+                message: "Please install the AES67 driver package first.")
         }
     }
 
@@ -78,8 +82,9 @@ extension DriverManager {
 
         if let error = error {
             DispatchQueue.main.async {
-                self.showAlert(title: "Restart Failed",
-                             message: "Could not restart Core Audio: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
+                self.showAlert(
+                    title: "Restart Failed",
+                    message: "Could not restart Core Audio: \(error[NSAppleScript.errorMessage] ?? "Unknown error")")
             }
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -125,7 +130,8 @@ extension DriverManager {
 
     private func embeddedResourceURL(_ name: String) -> URL? {
         guard let url = Bundle.main.resourceURL?.appendingPathComponent(name),
-              FileManager.default.fileExists(atPath: url.path) else {
+            FileManager.default.fileExists(atPath: url.path)
+        else {
             return nil
         }
         return url
@@ -159,9 +165,10 @@ extension DriverManager {
     private func registerDaemon(completion: @escaping () -> Void) {
         guard carriesDaemon else { return completion() }
         guard #available(macOS 13.0, *) else {
-            showAlert(title: "PTP Daemon Not Registered",
-                     message: "The driver is installed. Registering a daemon needs macOS 13 or "
-                            + "later. \(Self.withoutDaemon)")
+            showAlert(
+                title: "PTP Daemon Not Registered",
+                message: "The driver is installed. Registering a daemon needs macOS 13 or "
+                    + "later. \(Self.withoutDaemon)")
             return completion()
         }
         let service = SMAppService.daemon(plistName: Self.daemonPlistName)
@@ -202,19 +209,22 @@ extension DriverManager {
             failure = error
         }
         if let notRemoved = notRemoved {
-            let registered = failure.map { "Registering the new one failed too: \($0.localizedDescription)" }
+            let registered =
+                failure.map { "Registering the new one failed too: \($0.localizedDescription)" }
                 ?? "Registering the new one gave no error."
-            showAlert(title: "PTP Daemon Not Updated",
-                     message: "The driver is installed. The PTP daemon that was running could "
-                            + "not be removed: \(notRemoved.localizedDescription) \(registered) "
-                            + "The driver goes on using the one that runs, unless that one is of a "
-                            + "version it does not understand. \(Self.withoutDaemon) "
-                            + "\(Self.howToTryAgain)")
+            showAlert(
+                title: "PTP Daemon Not Updated",
+                message: "The driver is installed. The PTP daemon that was running could "
+                    + "not be removed: \(notRemoved.localizedDescription) \(registered) "
+                    + "The driver goes on using the one that runs, unless that one is of a "
+                    + "version it does not understand. \(Self.withoutDaemon) "
+                    + "\(Self.howToTryAgain)")
         } else if let failure = failure {
-            showAlert(title: "PTP Daemon Not Registered",
-                     message: "The driver is installed. Registering the PTP daemon failed: "
-                            + "\(failure.localizedDescription) \(Self.withoutDaemon) "
-                            + "\(Self.howToTryAgain)")
+            showAlert(
+                title: "PTP Daemon Not Registered",
+                message: "The driver is installed. Registering the PTP daemon failed: "
+                    + "\(failure.localizedDescription) \(Self.withoutDaemon) "
+                    + "\(Self.howToTryAgain)")
         }
         if failure != nil { return }
 
@@ -224,12 +234,13 @@ extension DriverManager {
         // anywhere, which is how this looked like it had worked while PTP was
         // never running.
         if service.status == .requiresApproval {
-            showAlert(title: "PTP Daemon Needs Your Approval",
-                     message: "macOS is holding the PTP daemon in "
-                            + "System Settings > General > Login Items & Extensions, under "
-                            + "\"Allow in the Background\". Turn it on there and the driver "
-                            + "will use it within seconds. \(Self.withoutDaemon)",
-                     openLoginItems: true)
+            showAlert(
+                title: "PTP Daemon Needs Your Approval",
+                message: "macOS is holding the PTP daemon in "
+                    + "System Settings > General > Login Items & Extensions, under "
+                    + "\"Allow in the Background\". Turn it on there and the driver "
+                    + "will use it within seconds. \(Self.withoutDaemon)",
+                openLoginItems: true)
         }
     }
 
@@ -241,9 +252,10 @@ extension DriverManager {
         do {
             try service.unregister()
         } catch {
-            showAlert(title: "PTP Daemon Still Registered",
-                     message: "The driver was removed. Unregistering the PTP daemon failed: "
-                            + "\(error.localizedDescription)")
+            showAlert(
+                title: "PTP Daemon Still Registered",
+                message: "The driver was removed. Unregistering the PTP daemon failed: "
+                    + "\(error.localizedDescription)")
         }
     }
 
@@ -266,9 +278,10 @@ extension DriverManager {
     func installDriver() {
         guard !isInstalling else { return }
         guard let source = embeddedDriverURL else {
-            showAlert(title: "Driver Not Bundled",
-                     message: "This build of AES67 Manager doesn't carry a driver to install — "
-                             + "rebuild with AES67Driver.driver present before build.sh runs.")
+            showAlert(
+                title: "Driver Not Bundled",
+                message: "This build of AES67 Manager doesn't carry a driver to install — "
+                    + "rebuild with AES67Driver.driver present before build.sh runs.")
             return
         }
         runInstall { done in

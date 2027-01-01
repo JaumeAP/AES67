@@ -8,25 +8,32 @@
 import Foundation
 
 private func refusal(channels: UInt16, sampleRate: UInt32 = 48000, used: Int = 0) -> AddStreamResult? {
-    AddStreamResult.refusal(numChannels: channels, sampleRate: sampleRate,
-                            deviceRate: 48000, channelsUsed: used)
+    AddStreamResult.refusal(
+        numChannels: channels, sampleRate: sampleRate,
+        deviceRate: 48000, channelsUsed: used)
 }
 
 private func saved(_ name: String, channels: UInt16) -> (StreamConfig, ChannelMappingInfo) {
     let id = UUID()
-    return (StreamConfig(id: id.uuidString, name: name, multicastIP: "239.1.1.1", port: 5004,
-                         encoding: "L24", sampleRate: 48000, numChannels: channels,
-                         payloadType: 97, ptpDomain: 5),
-            ChannelMappingInfo(streamID: id, streamName: name, streamChannelCount: channels,
-                               deviceChannelStart: 0, deviceChannelCount: channels))
+    return (
+        StreamConfig(
+            id: id.uuidString, name: name, multicastIP: "239.1.1.1", port: 5004,
+            encoding: "L24", sampleRate: 48000, numChannels: channels,
+            payloadType: 97, ptpDomain: 5),
+        ChannelMappingInfo(
+            streamID: id, streamName: name, streamChannelCount: channels,
+            deviceChannelStart: 0, deviceChannelCount: channels)
+    )
 }
 
 func runStreamInfoTests() {
     check(refusal(channels: 8) == nil, "a stream that fits")
-    check(refusal(channels: 9, sampleRate: 96000, used: 120) == .channelLimitExceeded,
-          "no room, before asking for another sample rate")
-    check(refusal(channels: 2, sampleRate: 96000)
-              == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "another sample rate")
+    check(
+        refusal(channels: 9, sampleRate: 96000, used: 120) == .channelLimitExceeded,
+        "no room, before asking for another sample rate")
+    check(
+        refusal(channels: 2, sampleRate: 96000)
+            == .sampleRateMismatch(streamRate: 96000, deviceRate: 48000), "another sample rate")
     check(refusal(channels: 8, used: 120) == nil, "the last channels")
     check(refusal(channels: 9, used: 120) == .channelLimitExceeded, "one channel too many")
 
@@ -39,8 +46,9 @@ func runStreamInfoTests() {
     check(list.loadedStreams.first?.ptpDomain == 5, "and its domain")
 
     // The TTL outlives a restart, and a list saved without one still loads.
-    var stream = StreamInfo(id: UUID(), name: "Far", multicastIP: "239.1.1.1", port: 5004,
-                            encoding: "L24", sampleRate: 48000, numChannels: 2)
+    var stream = StreamInfo(
+        id: UUID(), name: "Far", multicastIP: "239.1.1.1", port: 5004,
+        encoding: "L24", sampleRate: 48000, numChannels: 2)
     stream.ttl = 7
     let written = try? JSONEncoder().encode(DriverConfiguration(streams: [StreamConfig(stream)]))
     let read = written.flatMap { try? JSONDecoder().decode(DriverConfiguration.self, from: $0) }
@@ -53,6 +61,7 @@ func runStreamInfoTests() {
     var high = wholeMapping
     high.deviceChannelStart = 65535
     check(high.lastDeviceChannel == 65542, "past what UInt16 holds")
-    check(emptyMapping.lastStreamChannel == -1 && wholeMapping.lastStreamChannel == 7,
-          "the same for the channels of the stream")
+    check(
+        emptyMapping.lastStreamChannel == -1 && wholeMapping.lastStreamChannel == 7,
+        "the same for the channels of the stream")
 }

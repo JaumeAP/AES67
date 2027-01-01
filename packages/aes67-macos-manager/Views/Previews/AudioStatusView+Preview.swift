@@ -58,16 +58,17 @@ import SwiftUI
     VStack {
         AudioStatusPanel()
         Divider()
-        StreamStatusView(stream: StreamInfo(
-            id: UUID(),
-            name: "Test Stream",
-            multicastIP: "239.1.2.3",
-            port: 5004,
-            encoding: "L24",
-            sampleRate: 48000,
-            numChannels: 2,
-            isActive: true
-        ))
+        StreamStatusView(
+            stream: StreamInfo(
+                id: UUID(),
+                name: "Test Stream",
+                multicastIP: "239.1.2.3",
+                port: 5004,
+                encoding: "L24",
+                sampleRate: 48000,
+                numChannels: 2,
+                isActive: true
+            ))
     }
     .padding()
 }

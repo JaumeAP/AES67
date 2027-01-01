@@ -4,8 +4,8 @@
 // Main window interface
 //
 
-import SwiftUI
 import AppKit
+import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var driverManager: DriverManager
@@ -49,9 +49,12 @@ struct ContentView: View {
             Toggle("Aux pair (+2)", isOn: auxBinding)
                 .toggleStyle(.checkbox)
                 .disabled(disabled || !auxFits)
-                .help(!auxFits
-                      ? "No room for the auxiliary group at 128 channels — the device's buffers are fixed at 128"
-                      : (disabledHelp ?? "Adds a group of 8 carrying a 2-channel auxiliary pair (6 reserved), keeping the total a multiple of 8"))
+                .help(
+                    !auxFits
+                        ? "No room for the auxiliary group at 128 channels — the device's buffers are fixed at 128"
+                        : (disabledHelp
+                            ?? "Adds a group of 8 carrying a 2-channel auxiliary pair (6 reserved), keeping the total a multiple of 8")
+                )
 
             Text("= \(total) usable")
                 .font(.callout)
@@ -89,16 +92,23 @@ struct ContentView: View {
                     label: "Input:",
                     countBinding: Binding(
                         get: { driverManager.rxChannelCount },
-                        set: { driverManager.rxChannelCount = $0; driverManager.saveDeviceChannelSettings() }
+                        set: {
+                            driverManager.rxChannelCount = $0
+                            driverManager.saveDeviceChannelSettings()
+                        }
                     ),
                     auxBinding: Binding(
                         get: { driverManager.rxAuxChannelEnabled },
-                        set: { driverManager.rxAuxChannelEnabled = $0; driverManager.saveDeviceChannelSettings() }
+                        set: {
+                            driverManager.rxAuxChannelEnabled = $0
+                            driverManager.saveDeviceChannelSettings()
+                        }
                     ),
                     auxFits: driverManager.rxAuxChannelFitsAtCurrentCount,
                     total: driverManager.totalRxChannelCount,
                     disabled: locked || rxRuledOut,
-                    disabledHelp: rxRuledOut ? "\(profileName) is transmit-only from this driver — input is unused" : nil
+                    disabledHelp: rxRuledOut
+                        ? "\(profileName) is transmit-only from this driver — input is unused" : nil
                 )
 
                 Divider()
@@ -108,16 +118,23 @@ struct ContentView: View {
                     label: "Output:",
                     countBinding: Binding(
                         get: { driverManager.txChannelCount },
-                        set: { driverManager.txChannelCount = $0; driverManager.saveDeviceChannelSettings() }
+                        set: {
+                            driverManager.txChannelCount = $0
+                            driverManager.saveDeviceChannelSettings()
+                        }
                     ),
                     auxBinding: Binding(
                         get: { driverManager.txAuxChannelEnabled },
-                        set: { driverManager.txAuxChannelEnabled = $0; driverManager.saveDeviceChannelSettings() }
+                        set: {
+                            driverManager.txAuxChannelEnabled = $0
+                            driverManager.saveDeviceChannelSettings()
+                        }
                     ),
                     auxFits: driverManager.txAuxChannelFitsAtCurrentCount,
                     total: driverManager.totalTxChannelCount,
                     disabled: locked || txRuledOut,
-                    disabledHelp: txRuledOut ? "\(profileName) is receive-only from this driver — output is unused" : nil
+                    disabledHelp: txRuledOut
+                        ? "\(profileName) is receive-only from this driver — output is unused" : nil
                 )
 
                 Spacer()
@@ -187,10 +204,16 @@ struct ContentView: View {
                     Text("Unit:")
                         .font(.callout)
 
-                    Picker("", selection: Binding(
-                        get: { driverManager.amplifierUnit },
-                        set: { driverManager.amplifierUnit = $0; driverManager.saveAmplifierUnit() }
-                    )) {
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { driverManager.amplifierUnit },
+                            set: {
+                                driverManager.amplifierUnit = $0
+                                driverManager.saveAmplifierUnit()
+                            }
+                        )
+                    ) {
                         ForEach(driverManager.amplifierUnitChoices, id: \.self) { unit in
                             Text(DriverManager.amplifierUnitLabel(unit)).tag(unit)
                         }
@@ -199,7 +222,9 @@ struct ContentView: View {
                     .labelsHidden()
                     .frame(width: 120)
                     .disabled(locked)
-                    .help("Which amplifier/interface in the chain this driver feeds — each unit takes the next block of channels and source ports")
+                    .help(
+                        "Which amplifier/interface in the chain this driver feeds — each unit takes the next block of channels and source ports"
+                    )
                 }
 
                 Spacer()
@@ -328,9 +353,10 @@ struct ContentView: View {
                     driverManager.setDriverInstalled(!driverManager.isDriverInstalled)
                 }
                 .disabled(driverManager.isInstalling)
-                .help(driverManager.isDriverInstalled
-                      ? "Remove the driver, the PTP daemon and its LaunchDaemon"
-                      : "Install the driver, the PTP daemon and its LaunchDaemon")
+                .help(
+                    driverManager.isDriverInstalled
+                        ? "Remove the driver, the PTP daemon and its LaunchDaemon"
+                        : "Install the driver, the PTP daemon and its LaunchDaemon")
 
                 if driverManager.isDriverUpdateAvailable {
                     Button("Update Driver") { driverManager.installDriver() }
@@ -339,19 +365,22 @@ struct ContentView: View {
                         .accessibilityLabel("Update Driver to the version in this app")
                 }
 
-                Toggle(isOn: Binding(
-                    get: { driverManager.isDeviceActive },
-                    set: { driverManager.setDeviceActive($0) }
-                )) {
+                Toggle(
+                    isOn: Binding(
+                        get: { driverManager.isDeviceActive },
+                        set: { driverManager.setDeviceActive($0) }
+                    )
+                ) {
                     Text(driverManager.isDeviceActive ? "Device Active" : "Device Inactive")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 .toggleStyle(.switch)
                 .disabled(!driverManager.isDriverInstalled)
-                .help(driverManager.isDriverInstalled
-                      ? "Show or hide the AES67 device in Core Audio. Parameters are editable only while it is inactive"
-                      : "Install the driver first")
+                .help(
+                    driverManager.isDriverInstalled
+                        ? "Show or hide the AES67 device in Core Audio. Parameters are editable only while it is inactive"
+                        : "Install the driver first")
             }
         }
         .sheet(isPresented: $driverManager.showAddStreamSheet) {
